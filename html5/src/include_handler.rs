@@ -84,24 +84,55 @@ pub(crate) struct FsIncludeFileHandler {
 
     /// The safe mode in force, which decides whether resolution is jailed.
     safe: SafeMode,
+
+    /// The directory that the parser's names of included files are relative to:
+    /// that of the primary document, or the base directory if there is none.
+    document_dir: PathBuf,
 }
 
 impl FsIncludeFileHandler {
     /// Creates a handler anchored at `base_dir` and confined according to
     /// `safe`.
     pub(crate) fn new(base_dir: PathBuf, safe: SafeMode) -> Self {
-        Self { base_dir, safe }
+        Self {
+            document_dir: base_dir.clone(),
+            base_dir,
+            safe,
+        }
+    }
+
+    /// Sets the directory of the primary document, which need not be the base
+    /// directory. Expected to be absolute and canonical, like the base
+    /// directory.
+    ///
+    /// A directory outside the jail is ignored, because the includes in the
+    /// primary document itself then resolve against the base directory.
+    pub(crate) fn with_document_dir(mut self, dir: &Path) -> Self {
+        if !jailed(self.safe) || dir.starts_with(&self.base_dir) {
+            self.document_dir = dir.to_path_buf();
+        }
+        self
     }
 
     /// Resolves the include `target` — as written in the directive of the file
     /// named by `source` — to a filesystem path.
     ///
-    /// `source` is the path of the including file (the primary document's path
-    /// for a top-level include, or a nested include's own target). Its
-    /// directory is the starting point for a relative `target`; when `source`
-    /// is `None` the base directory is used.
+    /// `source` is the path of the including file: the primary document's path
+    /// for a top-level include, or an included file's path relative to the
+    /// primary document for a nested one. Its directory is the starting point
+    /// for a relative `target`; when `source` is `None` the base directory is
+    /// used.
     fn resolve(&self, source: Option<&str>, target: &str) -> PathBuf {
-        resolve(&self.base_dir, self.safe, source, target)
+        let nested = source
+            .filter(|source| !is_absolute(source))
+            .map(|source| join_segments(&self.document_dir, source));
+        let nested = nested.as_deref().map(Path::to_string_lossy);
+        resolve(
+            &self.base_dir,
+            self.safe,
+            nested.as_deref().or(source),
+            target,
+        )
     }
 }
 
@@ -635,7 +666,7 @@ fn normalize(path: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use asciidoc_parser::SafeMode;
 
@@ -763,6 +794,39 @@ mod tests {
     fn free_relative_target_anchors_at_source_directory() {
         assert_eq!(
             resolve(SafeMode::Unsafe, Some("parts/intro.adoc"), "detail.adoc"),
+            "/home/user/project/parts/detail.adoc"
+        );
+    }
+
+    // The path of an included file is relative to the primary document, so a
+    // nested target anchors at its directory below the document's one.
+    #[test]
+    fn nested_target_anchors_below_the_document_directory() {
+        for safe in [SafeMode::Unsafe, SafeMode::Safe] {
+            let handler = handler(safe).with_document_dir(&Path::new(BASE).join("docs"));
+            let resolve = |source, target| {
+                let path = handler.resolve(Some(source), target);
+                path.to_string_lossy().replace('\\', "/")
+            };
+            assert_eq!(
+                resolve("parts/intro.adoc", "detail.adoc"),
+                "/home/user/project/docs/parts/detail.adoc"
+            );
+            assert_eq!(
+                resolve("../shared/intro.adoc", "detail.adoc"),
+                "/home/user/project/shared/detail.adoc"
+            );
+        }
+    }
+
+    // Outside the jail, the primary document's directory is not an anchor, for
+    // nested includes as well as for its own ones.
+    #[test]
+    fn jailed_nested_target_ignores_a_document_directory_outside_the_base() {
+        let handler = handler(SafeMode::Safe).with_document_dir(Path::new("/elsewhere"));
+        let path = handler.resolve(Some("parts/intro.adoc"), "detail.adoc");
+        assert_eq!(
+            path.to_string_lossy().replace('\\', "/"),
             "/home/user/project/parts/detail.adoc"
         );
     }
@@ -1279,6 +1343,35 @@ mod tests {
                 convert_file_with(&main, &Options::new().safe_mode(SafeMode::Unsafe)).unwrap();
             assert!(html.contains("Included from part."));
             assert!(!html.contains("include::"));
+        }
+
+        // A nested include is resolved relative to the file that contains it,
+        // also when the base directory is not the primary document's directory.
+        // A file with the same path relative to the base directory is not
+        // mistaken for it.
+        #[test]
+        fn nested_include_is_resolved_below_another_base_directory() {
+            let main = project("nested");
+            let dir = main.parent().expect("document dir");
+            let base = dir.parent().expect("base dir");
+
+            fs::create_dir_all(dir.join("sub")).expect("create sub dir");
+            fs::write(&main, "= Main\n\ninclude::sub/outer.adoc[]\n").expect("rewrite main");
+            fs::write(
+                dir.join("sub/outer.adoc"),
+                "include::inner.adoc[]\n\ninclude::../part.adoc[]\n",
+            )
+            .expect("write outer");
+            fs::write(dir.join("sub/inner.adoc"), "Included from inner.\n").expect("write inner");
+            fs::write(base.join("part.adoc"), "Wrong file.\n").expect("write other part");
+
+            for safe in [SafeMode::Unsafe, SafeMode::Safe] {
+                let options = Options::new().safe_mode(safe).base_dir(base);
+                let html = convert_file_with(&main, &options).unwrap();
+                assert!(html.contains("Included from inner."), "{html}");
+                assert!(html.contains("Included from part."), "{html}");
+                assert!(!html.contains("Wrong file."), "{html}");
+            }
         }
 
         // Under `unsafe` there is no jail, so an include that climbs out of the

@@ -1097,8 +1097,13 @@ impl Options {
                 parser = parser.with_include_file_handler(DynIncludeFileHandler(handler.clone()));
             }
             (None, Some(base)) => {
-                parser =
-                    parser.with_include_file_handler(FsIncludeFileHandler::new(base.clone(), mode));
+                let mut handler = FsIncludeFileHandler::new(base.clone(), mode);
+                if let Some(primary) = &self.primary_file {
+                    if let Some(dir) = canonicalize_or(primary).parent() {
+                        handler = handler.with_document_dir(dir);
+                    }
+                }
+                parser = parser.with_include_file_handler(handler);
             }
             (None, None) => {}
         }
