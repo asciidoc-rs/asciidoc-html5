@@ -619,8 +619,9 @@ fn normalize(path: &Path) -> PathBuf {
             Component::CurDir => {}
             Component::ParentDir => {
                 match normalized.components().next_back() {
-                    // Pop a preceding normal component; keep climbing when there
-                    // is nothing poppable (a root prefix or a leading `..`).
+                    // Pop a preceding normal component; keep climbing when
+                    // there is nothing poppable (a root prefix or a leading
+                    // `..`).
                     Some(Component::Normal(_)) => {
                         normalized.pop();
                     }

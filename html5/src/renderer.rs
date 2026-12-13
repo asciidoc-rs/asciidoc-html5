@@ -2862,9 +2862,10 @@ impl Renderer<'_> {
             Block::RawDelimited(_) => match block.resolved_context().as_ref() {
                 // A source-styled delimited listing renders like a source block
                 // (the `<pre class="highlight"><code …>` shape), matching
-                // Asciidoctor: `[source,ruby]` or the `[,ruby]` comma shorthand,
-                // or a bare `----` promoted by a document `source-language`.
-                // A plain `----` listing is a verbatim block.
+                // Asciidoctor: `[source,ruby]` or the `[,ruby]` comma
+                // shorthand, or a bare `----` promoted by a document
+                // `source-language`. A plain `----` listing is a verbatim
+                // block.
                 "listing" if is_promoted_source_listing(block, self.source_language.as_deref()) => {
                     self.source(block)
                 }
@@ -2875,21 +2876,23 @@ impl Renderer<'_> {
                 // The parser assigns a raw-delimited block one of exactly five
                 // contexts — `listing`, `literal`, `pass`, `stem`, `comment` —
                 // and a `comment` block is dropped by `renders_nothing` before
-                // it reaches here, so every value that arrives is matched above.
-                // This arm is the required catch-all on the `&str` match and is
-                // unreachable in practice (hence uncovered); it keeps the
-                // renderer well-formed should the parser ever add a context.
+                // it reaches here, so every value that arrives is matched
+                // above. This arm is the required catch-all on the `&str` match
+                // and is unreachable in practice (hence uncovered); it keeps
+                // the renderer well-formed should the parser ever add a
+                // context.
                 other => self.unsupported(other),
             },
             Block::CompoundDelimited(compound) => match compound.context_kind() {
                 // An open block (`--`) can masquerade as another structural
                 // container via its declared style. The parser already remaps
-                // the styles that change the block's *type* — `source`, `quote`,
-                // `verse`, `listing`, `literal`, and the admonition styles — into
-                // their own block kinds, so those never arrive here. The styles
-                // that keep the compound-open shape but still change the output —
-                // `sidebar`, `example`, and `abstract` (a quote-like abstract,
-                // matching Asciidoctor) — are resolved from the declared style.
+                // the styles that change the block's *type* — `source`,
+                // `quote`, `verse`, `listing`, `literal`, and the admonition
+                // styles — into their own block kinds, so those never arrive
+                // here. The styles that keep the compound-open shape but still
+                // change the output — `sidebar`, `example`, and `abstract` (a
+                // quote-like abstract, matching Asciidoctor) — are resolved
+                // from the declared style.
                 CompoundDelimitedContext::Open => match block.declared_style() {
                     Some("sidebar") => self.sidebar(block),
                     Some("example") => self.example(block),
@@ -4108,9 +4111,9 @@ impl Renderer<'_> {
                     CellTocConfig {
                         mode: ad.toc_mode(),
                         levels: ad.toc_levels(),
-                        // The cell's `sectnumlevels` is read from its own nested
-                        // document (default 3, or a cell-set override — the
-                        // parser has honored a cell-body assignment since
+                        // The cell's `sectnumlevels` is read from its own
+                        // nested document (default 3, or a cell-set override —
+                        // the parser has honored a cell-body assignment since
                         // asciidoc-parser#1102), like the outline module's
                         // `attribute_usize`; the cell type is un-nameable here,
                         // so this reads it inline. `sectnumlevels` always

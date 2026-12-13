@@ -160,10 +160,10 @@ fn run_steps<'a>(
             // Collect the nodes on the axis that satisfy only the *node test*
             // (the name/`text()` test) — not the value predicates yet.
             let candidates: Vec<&VirtualNode> = match step.axis {
-                // The `self::` axis is the context node itself, kept only when it
-                // satisfies the node test; the predicate loop below applies any
-                // value or positional predicates. The suite uses it to name the
-                // type of a positionally-selected node, e.g.
+                // The `self::` axis is the context node itself, kept only when
+                // it satisfies the node test; the predicate loop below applies
+                // any value or positional predicates. The suite uses it to name
+                // the type of a positionally-selected node, e.g.
                 // `((//ol/li)[1]/*)[2]/self::div[@class="ulist"]`.
                 Axis::Itself => {
                     if step.name_matches(node) {
@@ -401,10 +401,10 @@ impl Pred {
             Pred::Id(v) => node.id.as_deref() == Some(v.as_str()),
             // XPath `@class="v"` is exact string equality on the class
             // attribute, not CSS token containment: `[@class="paragraph"]` must
-            // not match `class="paragraph lead"` (that is what CSS `.paragraph`,
-            // via `assert_css`, is for). The projection split the attribute on
-            // whitespace, so rejoin with a single space to compare — faithful
-            // for the renderer's single-space-separated class lists.
+            // not match `class="paragraph lead"` (that is what CSS
+            // `.paragraph`, via `assert_css`, is for). The projection split the
+            // attribute on whitespace, so rejoin with a single space to compare
+            // — faithful for the renderer's single-space-separated class lists.
             Pred::Class(v) => node.classes.join(" ") == *v,
             Pred::Attr(k, v) => node.attributes.get(k).map(String::as_str) == Some(v.as_str()),
             Pred::AttrExists(k) => attr_exists(node, k),
@@ -415,8 +415,8 @@ impl Pred {
             // `contains(text(), "v")`: the element's direct text contains `v`.
             Pred::ContainsText(v) => node.text.as_deref().is_some_and(|t| t.contains(v.as_str())),
             // `normalize-space(text()) = "v"`: the element's direct text, with
-            // leading/trailing whitespace trimmed and internal runs collapsed to
-            // a single space, equals `v`.
+            // leading/trailing whitespace trimmed and internal runs collapsed
+            // to a single space, equals `v`.
             Pred::NormalizeSpaceText(v) => node
                 .text
                 .as_deref()
