@@ -7,7 +7,7 @@
 #
 # It sources content from the local working tree (branches: HEAD) so you can
 # preview uncommitted changes. A separate, published playbook that aggregates
-# this component into the larger asciidoc.rs site will be added later.
+# this component into the larger asciidoc-rs.org site will be added later.
 
 site:
   title: AsciiDoc HTML5
