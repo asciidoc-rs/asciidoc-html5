@@ -80,8 +80,8 @@ pub(crate) fn stylesheet_copy(
         None => Some(StylesheetCopy {
             dest: relative_web_path(&normalize_web_path(DEFAULT_STYLESHEET_NAME, &stylesdir))?,
             // Match Asciidoctor's `Stylesheets#primary_stylesheet_data`, which
-            // `rstrip`s the embedded CSS, so the copied `asciidoctor.css` has no
-            // trailing newline — mirroring the `<style>` embed path.
+            // `rstrip`s the embedded CSS, so the copied `asciidoctor.css` has
+            // no trailing newline — mirroring the `<style>` embed path.
             content: DEFAULT_STYLESHEET.trim_end().to_string(),
         }),
 
