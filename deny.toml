@@ -20,6 +20,14 @@ yanked = "deny"
 multiple-versions = "deny"
 wildcards = "deny"
 
+# `winapi-util` (via `walkdir`, used only by the internal `sdd` tool) caps
+# `windows-sys` at 0.61, while `clap`'s dependencies accept newer versions.
+# Remove these entries once `winapi-util` raises its cap.
+skip = [
+  { crate = "windows-link@0.2", reason = "required by windows-sys 0.61" },
+  { crate = "windows-sys@0.61", reason = "winapi-util does not accept newer versions yet" },
+]
+
 # List of allowed licenses.
 [licenses]
 allow = ["Apache-2.0", "MIT", "Unicode-DFS-2016", "Unicode-3.0"]
