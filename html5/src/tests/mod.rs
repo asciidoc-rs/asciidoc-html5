@@ -10,4 +10,5 @@ mod asciidoctor;
 mod asciidoctor_rb;
 mod assert_html;
 mod docs;
+mod neutralize_datetime;
 mod sdd;

@@ -1,6 +1,10 @@
 use std::fs;
 
-use crate::{convert_file, convert_with, tests::sdd::*, Options};
+use crate::{
+    convert_file, convert_with,
+    tests::{neutralize_datetime::neutralize_datetime, sdd::*},
+    Options,
+};
 
 track_file!("ref/asciidoctor/docs/modules/ROOT/pages/index.adoc");
 
@@ -89,7 +93,8 @@ Asciidoctor.convert_file \
     let html = convert_file(&path).expect("convert_file reads and renders");
     let _ = fs::remove_file(&path);
 
-    assert_eq!(html, convert_with(source, &Options::new().standalone(true)));
+    let standalone = convert_with(source, &Options::new().standalone(true));
+    assert_eq!(neutralize_datetime(&html), neutralize_datetime(&standalone));
     assert!(html.starts_with("<!DOCTYPE html>"));
     assert!(html.contains("<title>Hello</title>"));
     assert!(html.trim_end().ends_with("</body>\n</html>"));

@@ -654,7 +654,7 @@ mod writer_tests {
 
     use crate::{
         asset_writer::RecordingAssetWriter, convert_file_with_writer, convert_with,
-        convert_with_writer, AssetWriter, Options, SafeMode,
+        convert_with_writer, AssetWriter, Options, ReferenceTime, SafeMode,
     };
 
     /// An [`AssetWriter`] whose every write fails, so a test can check that a
@@ -676,10 +676,13 @@ mod writer_tests {
         let source = "= Doc\n\nBody.";
 
         // A copied stylesheet accompanies a standalone document (the string API
-        // is embedded by default, which emits no stylesheet to copy).
+        // is embedded by default, which emits no stylesheet to copy). The
+        // pinned reference time keeps the footer's "Last updated" line the same
+        // across the two conversions compared below.
         let options = Options::new()
             .standalone(true)
             .safe_mode(SafeMode::Safe)
+            .reference_time(ReferenceTime::from_unix_timestamp(0))
             .set("linkcss");
 
         let mut writer = RecordingAssetWriter::default();
