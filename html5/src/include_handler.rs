@@ -123,14 +123,24 @@ impl FsIncludeFileHandler {
     /// for a relative `target`; when `source` is `None` the base directory is
     /// used.
     fn resolve(&self, source: Option<&str>, target: &str) -> PathBuf {
-        let nested = source
-            .filter(|source| !is_absolute(source))
-            .map(|source| join_segments(&self.document_dir, source));
-        let nested = nested.as_deref().map(Path::to_string_lossy);
+        let Some(nested) = source.filter(|source| !is_absolute(source)) else {
+            return resolve(&self.base_dir, self.safe, source, target);
+        };
+
+        // Without a jail, anchor directly at the document directory, so that a
+        // directory name that is not valid UTF-8 keeps its exact bytes.
+        if !jailed(self.safe) {
+            return resolve_free(&self.document_dir, directory_of(nested), target);
+        }
+
+        // In the jail, the source is only used to find the segments below the
+        // base directory, which are then joined onto the base directory itself.
+        let nested = join_segments(&self.document_dir, nested);
+
         resolve(
             &self.base_dir,
             self.safe,
-            nested.as_deref().or(source),
+            Some(&nested.to_string_lossy()),
             target,
         )
     }
@@ -829,6 +839,27 @@ mod tests {
             path.to_string_lossy().replace('\\', "/"),
             "/home/user/project/parts/detail.adoc"
         );
+    }
+
+    // A base directory whose name is not valid UTF-8 keeps its exact bytes when
+    // it anchors a nested target. This checks resolution only, since some
+    // filesystems (such as APFS) refuse to create such a directory.
+    #[cfg(unix)]
+    #[test]
+    fn nested_target_preserves_a_non_utf8_base_directory() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+        let base = Path::new(OsStr::from_bytes(b"/home/user/caf\xe9"));
+
+        for safe in [SafeMode::Unsafe, SafeMode::Safe] {
+            let handler = FsIncludeFileHandler::new(base.to_path_buf(), safe);
+
+            assert_eq!(
+                handler.resolve(Some("parts/intro.adoc"), "detail.adoc"),
+                base.join("parts/detail.adoc"),
+                "under {safe:?}"
+            );
+        }
     }
 
     // Under `unsafe`, a target may climb above the base directory.
