@@ -1,6 +1,10 @@
 use std::fs;
 
-use crate::{convert_file, convert_with, tests::sdd::*, Options};
+use crate::{
+    convert_file, convert_with,
+    tests::{neutralize_datetime::neutralize_datetime, sdd::*},
+    Options,
+};
 
 track_file!("ref/asciidoctor/docs/modules/get-started/pages/index.adoc");
 
@@ -90,18 +94,6 @@ fn converts_a_file_to_html5() {
     // conversions straddling a second boundary differs in exactly that
     // line. Neutralize it before comparing: the assertion pins identical
     // *rendering*, not identical clocks.
-    let neutralize_datetime = |html: &str| -> String {
-        html.lines()
-            .map(|line| {
-                if line.starts_with("Last updated ") {
-                    "Last updated <run-dependent>"
-                } else {
-                    line
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
     assert_eq!(neutralize_datetime(&html), neutralize_datetime(&standalone));
     assert!(html.starts_with("<!DOCTYPE html>"));
     assert!(html.contains("<title>The Dangers of Wolpertingers</title>"));
