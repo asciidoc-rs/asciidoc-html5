@@ -1032,7 +1032,7 @@ fn dlist_col(width: Option<&str>) -> String {
 /// Parses the leading integer of `value`, matching Ruby's `String#to_i`: an
 /// optional sign followed by ASCII digits, with any trailing text ignored, and
 /// `0` when no digits lead the string. This is how Asciidoctor coerces the
-/// `tabsize`, `indent`, and `source-indent` attributes.
+/// `tabsize` and `indent` attributes.
 fn ruby_to_i(value: &str) -> i64 {
     let value = value.trim_start();
     let (sign, digits) = match value.strip_prefix('-') {
@@ -1111,27 +1111,17 @@ fn expand_tabs(line: &str, tab_size: usize, full_tab_space: &str) -> String {
     result
 }
 
-/// The largest reindent margin (`indent`/`source-indent`) this crate will act
-/// on. These values come from document-supplied attributes, so an absurd one
-/// (e.g. `:source-indent: 999999999999`) would otherwise saturate to `i64::MAX`
-/// and drive an unbounded space allocation, aborting the process on untrusted
-/// input.
+/// The largest `indent` margin or `tabsize` this crate acts on when it
+/// reindents an implicit literal paragraph. These values come from
+/// document-supplied attributes, so an absurd one (e.g.
+/// `[indent=999999999999]`) would otherwise drive an unbounded space
+/// allocation, aborting the process on untrusted input.
 ///
-/// No real verbatim block needs anywhere near this much of a margin (100 spaces
-/// is already well past plausible), so this is a deliberate divergence from
-/// Asciidoctor (which bounds neither), guarding availability while leaving
+/// This matches the limit asciidoc-parser applies when it adjusts every other
+/// verbatim block, so all verbatim shapes clamp alike. Like the parser's, it is
+/// a deliberate divergence from Asciidoctor (which bounds neither) that leaves
 /// every realistic document byte-identical.
-const MAX_VERBATIM_INDENT: i64 = 100;
-
-/// The largest `tabsize` this crate will act on — the number of spaces a single
-/// tab expands to. Unlike a block margin, this is the width of *one* tab, and
-/// no real document uses more than a handful (2/4/8, occasionally 16); a value
-/// like `:tabsize: 100` — let alone `i64::MAX` — is nonsensical. Capping it
-/// here both avoids the unbounded allocation and keeps tab expansion's
-/// amplification (one tab → `tabsize` spaces) to a small, sane factor. As with
-/// the margin cap this is a deliberate divergence from Asciidoctor, invisible
-/// to any real document.
-const MAX_TAB_SIZE: i64 = 16;
+const MAX_INDENT_WIDTH: i64 = 256;
 
 /// Restores the original leading indentation of an *implicit* literal
 /// paragraph's content `lines` from its raw source span.
@@ -1323,11 +1313,10 @@ fn adjust_indentation(lines: &mut [String], indent_size: i64, tab_size: i64) {
     }
 
     // Clamp the document-supplied sizes so they cannot drive an unbounded
-    // allocation. The margin and a single tab's width are bounded separately
-    // (see [`MAX_VERBATIM_INDENT`] and [`MAX_TAB_SIZE`]). `min` preserves a
-    // negative `indent_size`, which is the "leave indentation as-is" sentinel.
-    let indent_size = indent_size.min(MAX_VERBATIM_INDENT);
-    let tab_size = tab_size.min(MAX_TAB_SIZE);
+    // allocation (see [`MAX_INDENT_WIDTH`]). `min` preserves a negative
+    // `indent_size`, which is the "leave indentation as-is" sentinel.
+    let indent_size = indent_size.min(MAX_INDENT_WIDTH);
+    let tab_size = tab_size.min(MAX_INDENT_WIDTH);
 
     if tab_size > 0 && lines.iter().any(|line| line.contains('\t')) {
         let full_tab_space = " ".repeat(tab_size as usize);
@@ -1547,7 +1536,6 @@ pub(crate) fn render_document<'a>(
         asset_uri_scheme: attribute_str(document, "asset-uri-scheme")
             .unwrap_or_else(|| "https".to_string()),
         doc_tabsize: ruby_to_i(&attribute_str(document, "tabsize").unwrap_or_default()),
-        source_indent: attribute_str(document, "source-indent").map(|value| ruby_to_i(&value)),
         prewrap: document.is_attribute_set("prewrap"),
         source_highlighter: Highlighter::from_document(document),
         source_language: attribute_str(document, "source-language"),
@@ -1711,7 +1699,6 @@ struct CellRenderConfig {
     imagesdir: String,
     asset_uri_scheme: String,
     doc_tabsize: i64,
-    source_indent: Option<i64>,
     prewrap: bool,
     source_highlighter: Option<Highlighter>,
     source_language: Option<String>,
@@ -1859,12 +1846,10 @@ struct Renderer<'a> {
     /// The document `tabsize` attribute as an integer (Asciidoctor's
     /// `String#to_i`, so `0` when absent or non-numeric). A verbatim block's
     /// own `tabsize` attribute overrides this; a positive value expands tabs.
+    /// The parser already applies it to every verbatim block except an
+    /// implicit literal paragraph, whose indentation the renderer rebuilds
+    /// (see [`Renderer::verbatim_content`]).
     doc_tabsize: i64,
-
-    /// The document `source-indent` attribute as an integer, when present. It
-    /// supplies the `indent` for *source* verbatim blocks that carry no
-    /// explicit `indent` attribute, matching Asciidoctor.
-    source_indent: Option<i64>,
 
     /// Whether the document `prewrap` attribute is set. Asciidoctor sets it by
     /// default; when it is unset (`:prewrap!:`) every verbatim `<pre>` gains
@@ -2958,8 +2943,7 @@ impl Renderer<'_> {
         self.open_block_wrapper(block, wrapper_class);
         self.captioned_title(block);
         self.line("<div class=\"content\">");
-        let is_source = block.declared_style() == Some("source");
-        let content = self.verbatim_content(block, is_source);
+        let content = self.verbatim_content(block);
         self.line(&format!("<pre{}>{content}</pre>", self.nowrap_class(block)));
         self.line("</div>");
         self.line("</div>");
@@ -2986,7 +2970,7 @@ impl Renderer<'_> {
         self.captioned_title(block);
         self.line("<div class=\"content\">");
 
-        let content = self.verbatim_content(block, true);
+        let content = self.verbatim_content(block);
 
         // The language is the second positional attribute of `[source, lang]`
         // (the first is the `source` style itself), or an explicit `language=`.
@@ -3162,60 +3146,47 @@ impl Renderer<'_> {
         self.line("</div>");
     }
 
-    /// The reindented, blank-line-trimmed inner text of a verbatim block's
-    /// `<pre>`, applying Asciidoctor's `tabsize`/`indent`/`source-indent`
-    /// handling and its leading/trailing blank-line trimming.
+    /// The blank-line-trimmed inner text of a verbatim block's `<pre>`, with
+    /// Asciidoctor's indentation handling for an implicit literal paragraph.
     ///
     /// The parser has already applied inline substitutions (so special
-    /// characters are escaped), but leaves indentation and surrounding blank
-    /// lines untouched; those are normalized here. `is_source` selects whether
-    /// the document `source-indent` attribute supplies a default indent, which
-    /// Asciidoctor applies only to source blocks.
-    fn verbatim_content<'src>(&self, block: &'src Block<'src>, is_source: bool) -> String {
+    /// characters are escaped) and, for every other verbatim shape, the
+    /// `tabsize`/`indent`/`source-indent` attributes. Surrounding blank lines
+    /// are trimmed here.
+    fn verbatim_content<'src>(&self, block: &'src Block<'src>) -> String {
         let content = block.rendered_html_content().unwrap_or_default();
         let mut lines: Vec<String> = content.split('\n').map(str::to_string).collect();
 
         // An *implicit* literal paragraph — one detected from indentation
-        // rather than an explicit `[literal]`/`[source]`/`[listing]`
-        // style — is the one verbatim shape Asciidoctor reindents by
-        // common (minimum) indent even without an `indent` attribute.
-        // The parser instead flattens it, stripping the first line's
-        // indent from every line before the renderer sees it (#168);
-        // restore each line's true leading whitespace from the raw span
-        // so the common-indent removal below can match Asciidoctor. A
-        // delimited or explicitly-styled block preserves its indentation as-is,
-        // so it is left untouched.
+        // rather than an explicit `[literal]`/`[source]`/`[listing]` style —
+        // is the one verbatim shape Asciidoctor reindents by common (minimum)
+        // indent even without an `indent` attribute. The parser instead
+        // flattens it, stripping the first line's indent from every line before
+        // the renderer sees it (#168), so restore each line's true leading
+        // whitespace from the raw span and redo the reindent here. Every other
+        // verbatim block arrives already adjusted by the parser.
         let is_implicit_literal_paragraph = matches!(block, Block::Simple(simple)
             if simple.style() == SimpleBlockStyle::Literal)
             && block.declared_style().is_none();
 
         if is_implicit_literal_paragraph {
             restore_literal_paragraph_indent(&mut lines, block.span().data());
-        }
 
-        // A block-level `tabsize` overrides the document one; `indent` (falling
-        // back to `source-indent` for source blocks) drives reindentation.
-        let tab_size = block
-            .attrlist()
-            .and_then(|attrlist| attrlist.named_attribute("tabsize"))
-            .map(|attr| ruby_to_i(attr.value()))
-            .unwrap_or(self.doc_tabsize);
+            // A block-level `tabsize` overrides the document one. An `indent`
+            // attribute sets the margin; without one the common indent is
+            // simply removed (indent 0).
+            let tab_size = block
+                .attrlist()
+                .and_then(|attrlist| attrlist.named_attribute("tabsize"))
+                .map(|attr| ruby_to_i(attr.value()))
+                .unwrap_or(self.doc_tabsize);
 
-        let indent_size = block
-            .attrlist()
-            .and_then(|attrlist| attrlist.named_attribute("indent"))
-            .map(|attr| ruby_to_i(attr.value()))
-            .or(if is_source { self.source_indent } else { None });
+            let indent_size = block
+                .attrlist()
+                .and_then(|attrlist| attrlist.named_attribute("indent"))
+                .map_or(0, |attr| ruby_to_i(attr.value()));
 
-        // Asciidoctor reindents when an indent is in force, when an implicit
-        // literal paragraph has its common indent removed (indent 0, which also
-        // expands tabs), or (to expand tabs only) when a positive tabsize is
-        // set with the indentation otherwise preserved.
-        match indent_size {
-            Some(indent) => adjust_indentation(&mut lines, indent, tab_size),
-            None if is_implicit_literal_paragraph => adjust_indentation(&mut lines, 0, tab_size),
-            None if tab_size > 0 => adjust_indentation(&mut lines, -1, tab_size),
-            None => {}
+            adjust_indentation(&mut lines, indent_size, tab_size);
         }
 
         strip_surrounding_blank_lines(&mut lines);
@@ -4142,7 +4113,6 @@ impl Renderer<'_> {
                         imagesdir: self.imagesdir.clone(),
                         asset_uri_scheme: self.asset_uri_scheme.clone(),
                         doc_tabsize: self.doc_tabsize,
-                        source_indent: self.source_indent,
                         prewrap: self.prewrap,
                         source_highlighter: self.source_highlighter,
                         // The cell inherits the enclosing document's
@@ -5411,7 +5381,7 @@ fn render_cell_document<'s>(
     };
 
     // The cell is a nested document that inherits the parent's verbatim-layout
-    // attributes (`tabsize`, `source-indent`, `prewrap`) and section-heading
+    // attributes (`tabsize`, `prewrap`) and section-heading
     // toggles (`sectanchors`, `sectlinks`), so the sub-renderer carries them
     // forward.
     let mut renderer = Renderer {
@@ -5437,7 +5407,6 @@ fn render_cell_document<'s>(
         imagesdir: config.imagesdir.clone(),
         asset_uri_scheme: config.asset_uri_scheme.clone(),
         doc_tabsize: config.doc_tabsize,
-        source_indent: config.source_indent,
         prewrap: config.prewrap,
         source_highlighter: config.source_highlighter,
         source_language: config.source_language,
@@ -8343,7 +8312,7 @@ mod tests {
     #[test]
     fn verbatim_expands_tabs_without_an_indent_attribute() {
         // A positive `tabsize` expands tabs even with no `indent` set; the
-        // indentation is otherwise preserved (`indent_size` of -1).
+        // indentation is otherwise preserved.
         let html = convert(":tabsize: 4\n\n----\n\tx\n----");
         assert!(html.contains("<pre>    x</pre>"), "{html}");
     }
@@ -8505,23 +8474,38 @@ mod tests {
     fn verbatim_clamps_a_pathological_indent() {
         // A document-supplied `indent` far beyond any real use is clamped so it
         // cannot drive an unbounded space allocation; rendering still completes
-        // rather than aborting the process. (Would OOM before the clamp.)
-        let html = convert("[indent=\"999999999999\"]\n----\n  x\n----");
+        // rather than aborting the process. A delimited block is adjusted by
+        // the parser and an implicit literal paragraph by the renderer; both
+        // clamp to the same width.
+        let delimited = convert("[indent=\"999999999999\"]\n----\n  x\n----");
         assert_eq!(
-            pre_leading_spaces(&html),
-            super::MAX_VERBATIM_INDENT as usize
+            pre_leading_spaces(&delimited),
+            super::MAX_INDENT_WIDTH as usize
+        );
+
+        let paragraph = convert("[indent=\"999999999999\"]\n  x");
+        assert_eq!(
+            pre_leading_spaces(&paragraph),
+            super::MAX_INDENT_WIDTH as usize
         );
     }
 
     #[test]
     fn verbatim_clamps_a_pathological_tabsize() {
         // Likewise for a huge `tabsize`: a single leading tab expands to a
-        // bounded width, not gigabytes of spaces. Since asciidoc-parser 0.32
-        // the parser expands a verbatim block's tabs itself, clamping
-        // `tabsize` to its own limit of 256, so no tab is left for the
-        // renderer's narrower `MAX_TAB_SIZE` to act on.
+        // bounded width, not gigabytes of spaces. The parser expands a
+        // delimited block's tabs itself, to the same limit the renderer uses.
         let html = convert(":tabsize: 999999999999\n\n----\n\tx\n----");
-        assert_eq!(pre_leading_spaces(&html), 256);
+        assert_eq!(pre_leading_spaces(&html), super::MAX_INDENT_WIDTH as usize);
+
+        // The renderer's own pass (used for implicit literal paragraphs)
+        // clamps a tab the same way.
+        let mut lines = vec!["\tx".to_string()];
+        super::adjust_indentation(&mut lines, -1, i64::MAX);
+        assert_eq!(
+            lines[0],
+            format!("{}x", " ".repeat(super::MAX_INDENT_WIDTH as usize))
+        );
     }
 
     #[test]
@@ -9449,7 +9433,6 @@ mod tests {
             imagesdir: String::new(),
             asset_uri_scheme: String::new(),
             doc_tabsize: 0,
-            source_indent: None,
             prewrap: false,
             source_highlighter: None,
             source_language: None,
