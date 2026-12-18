@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0](https://github.com/asciidoc-rs/asciidoc-html5/compare/asciidoc-html5-v0.2.3...asciidoc-html5-v0.3.0)
+_18 December 2026_
+
+### Fixed
+
+* *(html5)* Resolve nested includes with a separate base directory ([#360](https://github.com/asciidoc-rs/asciidoc-html5/pull/360))
+
+### Other
+
+* Pin actions to commit SHAs and fix formatting ([#365](https://github.com/asciidoc-rs/asciidoc-html5/pull/365))
+
+### Updated dependencies
+
+* [**breaking**] Bump asciidoc-parser to 0.32.0 ([#369](https://github.com/asciidoc-rs/asciidoc-html5/pull/369))
+* *(deps)* Bump codspeed-criterion-compat from 5.0.1 to 6.1.0 ([#357](https://github.com/asciidoc-rs/asciidoc-html5/pull/357))
+
 ## [0.2.3](https://github.com/asciidoc-rs/asciidoc-html5/compare/asciidoc-html5-v0.2.2...asciidoc-html5-v0.2.3)
 _13 September 2026_
 
