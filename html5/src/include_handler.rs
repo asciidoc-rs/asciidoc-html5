@@ -61,8 +61,8 @@ use std::{
 
 use asciidoc_parser::{
     attributes::Attrlist,
-    parser::{IncludeContent, IncludeFileHandler, IncludeResolution},
-    Parser, SafeMode,
+    parser::{IncludeContent, IncludeContext, IncludeFileHandler, IncludeResolution},
+    SafeMode,
 };
 
 /// Resolves `include::` targets against the filesystem, anchored at a base
@@ -489,14 +489,9 @@ fn legacy_encoding(attrlist: &Attrlist) -> Option<LegacyEncoding> {
 }
 
 impl IncludeFileHandler for FsIncludeFileHandler {
-    fn resolve_target<'src>(
-        &self,
-        source: Option<&str>,
-        target: &str,
-        attrlist: &Attrlist<'src>,
-        _parser: &Parser,
-    ) -> IncludeResolution {
-        let path = self.resolve(source, target);
+    fn resolve_target(&self, context: &IncludeContext<'_>) -> IncludeResolution {
+        let attrlist = context.attrlist();
+        let path = self.resolve(context.source(), context.target());
 
         // A non-UTF-8 `encoding` this handler recognizes (e.g. `iso-8859-1`) is
         // honored by reading the raw bytes and transcoding them to UTF-8; the

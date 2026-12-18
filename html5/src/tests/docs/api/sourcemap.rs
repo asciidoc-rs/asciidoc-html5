@@ -2,7 +2,6 @@ use std::fs;
 
 use asciidoc_parser::{
     blocks::{FindBlocks, IsBlock},
-    parser::SourceLine,
     HasSpan, SafeMode,
 };
 
@@ -165,8 +164,8 @@ includes are spliced in. To recover the original file and line, pass that line t
 https://docs.rs/asciidoc-parser/latest/asciidoc_parser/parser/struct.SourceMap.html[`Document::source_map`]
 and call `original_file_and_line`. It returns a
 https://docs.rs/asciidoc-parser/latest/asciidoc_parser/parser/struct.SourceLine.html[`SourceLine`],
-whose first field is the include's path (or `None` for the top-level input) and
-whose second field is the 1-based line within that file.
+whose `file` field is the include's path (or `None` for the top-level input) and
+whose `line` field is the 1-based line within that file.
 
 Include resolution runs only outside the most restrictive safe modes, so load the
 file under `SafeMode::Safe` (the counterpart to Asciidoctor's `safe: :safe`):
@@ -175,7 +174,6 @@ file under `SafeMode::Safe` (the counterpart to Asciidoctor's `safe: :safe`):
 ----
 use asciidoc_parser::{
     blocks::{FindBlocks, IsBlock},
-    parser::SourceLine,
     HasSpan, SafeMode,
 };
 
@@ -190,10 +188,9 @@ let paragraph = doc
     .unwrap();
 
 let line = paragraph.span().line();
-assert_eq!(
-    doc.source_map().original_file_and_line(line),
-    Some(SourceLine(Some("partials/section.adoc".to_string()), 3)),
-);
+let origin = doc.source_map().original_file_and_line(line).unwrap();
+assert_eq!(origin.file.as_deref(), Some("partials/section.adoc"));
+assert_eq!(origin.line, 3);
 ----
 
 The paragraph's location follows it into the include file, just as Asciidoctor's
@@ -228,10 +225,9 @@ sourcemap reports `partials/section.adoc`, line 3.
     let paragraph = first_paragraph(&doc);
 
     let line = paragraph.span().line();
-    assert_eq!(
-        doc.source_map().original_file_and_line(line),
-        Some(SourceLine(Some("partials/section.adoc".to_string()), 3)),
-    );
+    let origin = doc.source_map().original_file_and_line(line).unwrap();
+    assert_eq!(origin.file.as_deref(), Some("partials/section.adoc"));
+    assert_eq!(origin.line, 3);
 
     let _ = fs::remove_dir_all(&dir);
 }

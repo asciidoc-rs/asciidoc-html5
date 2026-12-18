@@ -509,8 +509,10 @@ mod assignment {
         // version"; asciidoc-parser surfaces the same as a
         // SkippingReferenceToMissingAttribute warning (asciidoc-parser
         // 0.29.1, #1011).
-        assert!(doc.warnings().any(|w| w.warning
-            == WarningType::SkippingReferenceToMissingAttribute("version".to_string())));
+        assert!(doc
+            .warnings()
+            .any(|w| w.kind
+                == WarningType::SkippingReferenceToMissingAttribute("version".to_string())));
     }
 
     #[test]
@@ -536,8 +538,10 @@ mod assignment {
             &Options::new().attribute("attribute-missing", "drop-line"),
         );
         assert_eq!(doc.attribute_value("release"), val(""));
-        assert!(doc.warnings().any(|w| w.warning
-            == WarningType::SkippingReferenceToMissingAttribute("version".to_string())));
+        assert!(doc
+            .warnings()
+            .any(|w| w.kind
+                == WarningType::SkippingReferenceToMissingAttribute("version".to_string())));
     }
 
     #[test]
@@ -1552,8 +1556,10 @@ mod interpolation {
         // asciidoc-parser records the same diagnostic Asciidoctor logs
         // at INFO level (asciidoc-parser 0.29.1, #1011).
         refute_includes(&output, "blah blah");
-        assert!(load(input).warnings().any(|w| w.warning
-            == WarningType::SkippingReferenceToMissingAttribute("foobarbaz".to_string())));
+        assert!(load(input)
+            .warnings()
+            .any(|w| w.kind
+                == WarningType::SkippingReferenceToMissingAttribute("foobarbaz".to_string())));
     }
 
     #[test]
@@ -1606,7 +1612,7 @@ mod interpolation {
         let output = convert(input);
         assert_includes(&output, "Line 1");
         refute_includes(&output, "Line 2");
-        assert!(load(input).warnings().any(|w| w.warning
+        assert!(load(input).warnings().any(|w| w.kind
             == WarningType::SkippingReferenceToMissingAttribute("bogus-attribute".to_string())));
     }
 
@@ -1884,7 +1890,7 @@ mod interpolation {
         // warning.
         assert!(doc
             .warnings()
-            .any(|w| w.warning == WarningType::UnterminatedDelimitedBlock));
+            .any(|w| w.kind == WarningType::UnterminatedDelimitedBlock));
     }
 
     #[test]

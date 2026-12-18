@@ -3,7 +3,7 @@ use crate::{convert, load, load_with, tests::sdd::*, Options};
 track_file!("docs/modules/api/pages/catalog-assets.adoc");
 
 // This crate's "Catalog Assets" page. It documents `Options::catalog_assets`
-// and the `Catalog::images`/`links`/`ids`/`get_ref` accessors it gates (or, for
+// and the `Catalog::images`/`links`/`ids`/`entry` accessors it gates (or, for
 // IDs, does not gate). Each shown Rust snippet is verified here; the
 // surrounding prose and the closing "Known limitations" section are
 // non-normative.
@@ -226,7 +226,7 @@ fn ids_are_always_cataloged() {
 let doc = load("[#target]\n== A Section\n\nBody.");
 assert!(doc.catalog().contains_id("target"));
 
-let entry = doc.catalog().get_ref("target").unwrap();
+let entry = doc.catalog().entry("target").unwrap();
 assert_eq!(entry.reftext.as_deref(), Some("A Section"));
 ----
 
@@ -236,7 +236,7 @@ assert_eq!(entry.reftext.as_deref(), Some("A Section"));
     let doc = load("[#target]\n== A Section\n\nBody.");
     assert!(doc.catalog().contains_id("target"));
 
-    let entry = doc.catalog().get_ref("target").unwrap();
+    let entry = doc.catalog().entry("target").unwrap();
     assert_eq!(entry.reftext.as_deref(), Some("A Section"));
 }
 

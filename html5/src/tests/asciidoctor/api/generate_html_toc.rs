@@ -51,7 +51,7 @@ const EXPECTED_OUTLINE: &str = r##"<ul class="sectlevel1">
 // mode and the file read the snippet performs bear only on attributes like
 // `docfile`, which do not affect the outline, so we load the same source
 // directly.
-fn sample_doc() -> Document<'static> {
+fn sample_doc() -> Document {
     load(SAMPLE)
 }
 

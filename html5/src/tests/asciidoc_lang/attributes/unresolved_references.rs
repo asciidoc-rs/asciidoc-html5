@@ -122,8 +122,9 @@ Here's how the line is handled in each case, assuming the `name` attribute is no
             "Hello, {name}!",
         );
         assert!(
-            doc.warnings().any(|w| w.warning
-                == WarningType::SkippingReferenceToMissingAttribute("name".to_string())),
+            doc.warnings()
+                .any(|w| w.kind
+                    == WarningType::SkippingReferenceToMissingAttribute("name".to_string())),
             "the `warn` setting should emit a missing-attribute warning",
         );
     }
@@ -185,8 +186,8 @@ It's up to the application code to decide how and when to terminate the applicat
         let doc = load_with(src, &options);
         assert!(
             doc.warnings()
-                .any(|w| w.warning.severity() == WarningSeverity::Warning
-                    && w.warning
+                .any(|w| w.kind.severity() == WarningSeverity::Warning
+                    && w.kind
                         == WarningType::SkippingReferenceToMissingAttribute("name".to_string())),
             "a Warning-severity missing-attribute diagnostic should be reported",
         );

@@ -1857,10 +1857,7 @@ fn inline_ref() {
     // anchor is present but empty.
     for anchor in ["[[tigers]]", "anchor:tigers[]"] {
         let doc = load(&format!("Here you can read about tigers.{anchor}"));
-        let entry = doc
-            .catalog()
-            .get_ref("tigers")
-            .expect("tigers is registered");
+        let entry = doc.catalog().entry("tigers").expect("tigers is registered");
         assert_eq!(entry.reftext, None);
         let output = convert_document(&doc);
         assert_xpath(&output, r####"//a[@id="tigers"]"####, 1);
@@ -2005,10 +2002,7 @@ fn inline_ref_with_reftext() {
     // anchor itself carries no text.
     for anchor in ["[[tigers,Tigers]]", "anchor:tigers[Tigers]"] {
         let doc = load(&format!("Here you can read about tigers.{anchor}"));
-        let entry = doc
-            .catalog()
-            .get_ref("tigers")
-            .expect("tigers is registered");
+        let entry = doc.catalog().entry("tigers").expect("tigers is registered");
         assert_eq!(entry.reftext.as_deref(), Some("Tigers"));
         let output = convert_document(&doc);
         assert_xpath(&output, r####"//a[@id="tigers"]"####, 1);
@@ -2052,10 +2046,7 @@ fn should_substitute_attribute_references_in_reftext_when_registering_inline_ref
             &format!("Here you can read about tigers.{anchor}"),
             &Options::new().attribute("label-tigers", "Tigers"),
         );
-        let entry = doc
-            .catalog()
-            .get_ref("tigers")
-            .expect("tigers is registered");
+        let entry = doc.catalog().entry("tigers").expect("tigers is registered");
         assert_eq!(entry.reftext.as_deref(), Some("Tigers"));
     }
 }
@@ -2910,7 +2901,7 @@ fn xref_using_angled_bracket_syntax_with_path_which_has_been_included_in_this_do
     );
     assert!(doc
         .warnings()
-        .any(|w| w.warning == WarningType::PossibleInvalidReference("about".to_string())));
+        .any(|w| w.kind == WarningType::PossibleInvalidReference("about".to_string())));
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -2962,7 +2953,7 @@ fn xref_using_angled_bracket_syntax_with_nested_path_which_has_been_included_in_
     );
     assert!(doc
         .warnings()
-        .any(|w| w.warning == WarningType::PossibleInvalidReference("about".to_string())));
+        .any(|w| w.kind == WarningType::PossibleInvalidReference("about".to_string())));
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -3375,7 +3366,7 @@ fn should_warn_and_create_link_if_verbose_flag_is_set_and_reference_is_not_found
     );
     assert!(doc
         .warnings()
-        .any(|w| w.warning == WarningType::PossibleInvalidReference("foobaz".to_string())));
+        .any(|w| w.kind == WarningType::PossibleInvalidReference("foobaz".to_string())));
 }
 
 #[test]
@@ -3452,7 +3443,7 @@ fn should_warn_and_create_link_if_verbose_flag_is_set_and_reference_using_notati
     );
     assert!(doc
         .warnings()
-        .any(|w| w.warning == WarningType::PossibleInvalidReference("foobaz".to_string())));
+        .any(|w| w.kind == WarningType::PossibleInvalidReference("foobaz".to_string())));
 }
 
 #[test]
@@ -3654,7 +3645,7 @@ fn should_warn_and_create_link_if_debug_mode_is_enabled_inter_document_xref_poin
     );
     assert!(doc
         .warnings()
-        .any(|w| w.warning == WarningType::PossibleInvalidReference("foobaz".to_string())));
+        .any(|w| w.kind == WarningType::PossibleInvalidReference("foobaz".to_string())));
 }
 
 #[test]
@@ -4244,10 +4235,7 @@ fn anchor_creates_reference() {
     );
 
     let doc = load("[[tigers]]Tigers roam here.");
-    let entry = doc
-        .catalog()
-        .get_ref("tigers")
-        .expect("tigers is registered");
+    let entry = doc.catalog().entry("tigers").expect("tigers is registered");
     assert_eq!(entry.reftext, None);
 }
 
@@ -4266,10 +4254,7 @@ fn anchor_with_label_creates_reference() {
     );
 
     let doc = load("[[tigers,Tigers]]Tigers roam here.");
-    let entry = doc
-        .catalog()
-        .get_ref("tigers")
-        .expect("tigers is registered");
+    let entry = doc.catalog().entry("tigers").expect("tigers is registered");
     assert_eq!(entry.reftext.as_deref(), Some("Tigers"));
 }
 
@@ -4288,10 +4273,7 @@ fn anchor_with_quoted_label_creates_reference_with_quoted_label_text() {
     );
 
     let doc = load(r####"[[tigers,"Tigers roam here"]]Tigers roam here."####);
-    let entry = doc
-        .catalog()
-        .get_ref("tigers")
-        .expect("tigers is registered");
+    let entry = doc.catalog().entry("tigers").expect("tigers is registered");
     assert_eq!(entry.reftext.as_deref(), Some("\"Tigers roam here\""));
 }
 
@@ -4309,10 +4291,7 @@ fn anchor_with_label_containing_a_comma_creates_reference() {
     );
 
     let doc = load("[[tigers,Tigers, scary tigers, roam here]]Tigers roam here.");
-    let entry = doc
-        .catalog()
-        .get_ref("tigers")
-        .expect("tigers is registered");
+    let entry = doc.catalog().entry("tigers").expect("tigers is registered");
     assert_eq!(
         entry.reftext.as_deref(),
         Some("Tigers, scary tigers, roam here")

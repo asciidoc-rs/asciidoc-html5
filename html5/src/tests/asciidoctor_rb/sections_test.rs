@@ -53,7 +53,7 @@ fn convert_standalone(input: &str) -> String {
 /// @logger, :WARN, …`. (The parser reflects these diagnostics in the document's
 /// warnings inventory.)
 fn count_warnings(input: &str, pred: impl Fn(&WarningType) -> bool) -> usize {
-    load(input).warnings().filter(|w| pred(&w.warning)).count()
+    load(input).warnings().filter(|w| pred(&w.kind)).count()
 }
 
 non_normative!(
@@ -561,7 +561,7 @@ mod ids {
         assert_xpath(&out, r#"//h2[@id="one"][text()="Section One"]"#, 1);
         let doc = load(src);
         assert_eq!(
-            doc.catalog().get_ref("one").and_then(|r| r.reftext.clone()),
+            doc.catalog().entry("one").and_then(|r| r.reftext.clone()),
             Some("Section Uno".to_string())
         );
     }
@@ -608,7 +608,7 @@ mod ids {
         assert_xpath(&out, r#"//h2[@id="one"][text()="Section One"]"#, 1);
         let doc = load(src);
         assert_eq!(
-            doc.catalog().get_ref("one").and_then(|r| r.reftext.clone()),
+            doc.catalog().entry("one").and_then(|r| r.reftext.clone()),
             Some("Section,Uno".to_string())
         );
     }
@@ -695,7 +695,7 @@ mod ids {
             "That's all, folks!\n"
         );
         let doc = load(input);
-        assert!(doc.catalog().get_ref("_section_baz").is_some());
+        assert!(doc.catalog().entry("_section_baz").is_some());
         let out = convert(input);
         assert_xpath(
             &out,
@@ -744,7 +744,7 @@ mod ids {
             "That's all, folks!\n"
         );
         let doc = load(input);
-        assert!(doc.catalog().get_ref("explicit").is_some());
+        assert!(doc.catalog().entry("explicit").is_some());
         let out = convert(input);
         assert_xpath(&out, r##"//a[@href="#explicit"][text()="Section baz"]"##, 1);
         assert_xpath(&out, r#"//h2[@id="explicit"][text()="Section baz"]"#, 1);
@@ -853,13 +853,10 @@ mod ids {
         let doc = load(input);
         let cat = doc.catalog();
         assert_eq!(
-            cat.get_ref("install").and_then(|r| r.reftext.clone()),
+            cat.entry("install").and_then(|r| r.reftext.clone()),
             Some("Install Procedure".to_string())
         );
-        assert_eq!(
-            cat.resolve_id("Install Procedure"),
-            Some("install".to_string())
-        );
+        assert_eq!(cat.resolve_id("Install Procedure"), Some("install"));
     }
 
     #[test]
@@ -888,13 +885,10 @@ mod ids {
         let doc = load(input);
         let cat = doc.catalog();
         assert_eq!(
-            cat.get_ref("_install").and_then(|r| r.reftext.clone()),
+            cat.entry("_install").and_then(|r| r.reftext.clone()),
             Some("Install Procedure".to_string())
         );
-        assert_eq!(
-            cat.resolve_id("Install Procedure"),
-            Some("_install".to_string())
-        );
+        assert_eq!(cat.resolve_id("Install Procedure"), Some("_install"));
     }
 
     #[test]
@@ -939,11 +933,8 @@ mod ids {
         );
         let doc = load(input);
         let cat = doc.catalog();
-        assert!(cat.get_ref("install-win32").is_some());
-        assert_eq!(
-            cat.resolve_id("Install on Windows"),
-            Some("install-win32".to_string())
-        );
+        assert!(cat.entry("install-win32").is_some());
+        assert_eq!(cat.resolve_id("Install on Windows"), Some("install-win32"));
         // The title's attribute reference resolves in the rendered heading.
         let out = convert(input);
         assert_xpath(
@@ -988,13 +979,10 @@ mod ids {
         let doc = load(input);
         let cat = doc.catalog();
         assert_eq!(
-            cat.get_ref("install").and_then(|r| r.reftext.clone()),
+            cat.entry("install").and_then(|r| r.reftext.clone()),
             Some("install on Linux".to_string())
         );
-        assert_eq!(
-            cat.resolve_id("install on Linux"),
-            Some("install".to_string())
-        );
+        assert_eq!(cat.resolve_id("install on Linux"), Some("install"));
     }
 
     #[test]
@@ -1036,8 +1024,8 @@ mod ids {
         let cat = doc.catalog();
         // The first section keeps the id (its title still resolves to it); the
         // duplicate raises a warning rather than overwriting the entry.
-        assert!(cat.get_ref("install").is_some());
-        assert_eq!(cat.resolve_id("First Install"), Some("install".to_string()));
+        assert!(cat.entry("install").is_some());
+        assert_eq!(cat.resolve_id("First Install"), Some("install"));
         assert_eq!(
             count_warnings(
                 input,
@@ -1083,7 +1071,7 @@ mod ids {
             "[#_do_not_repeat_yourself]\n== Do Not Repeat Yourself\n\ncontent\n"
         );
         let doc = load(input);
-        assert!(doc.catalog().get_ref("_do_not_repeat_yourself").is_some());
+        assert!(doc.catalog().entry("_do_not_repeat_yourself").is_some());
         assert_eq!(
             count_warnings(
                 input,
@@ -1132,7 +1120,7 @@ mod ids {
         let doc = load(input);
         // The section's id entry is kept; the duplicate block id raises a
         // warning rather than overwriting it.
-        assert!(doc.catalog().get_ref("install").is_some());
+        assert!(doc.catalog().entry("install").is_some());
         assert_eq!(
             count_warnings(
                 input,
@@ -1511,7 +1499,7 @@ mod levels {
             // with the explicit reftext from the block anchor.
             assert_eq!(
                 doc.catalog()
-                    .get_ref("manual")
+                    .entry("manual")
                     .and_then(|r| r.reftext.clone()),
                 Some("Manual".to_string())
             );
@@ -2322,7 +2310,7 @@ mod nesting {
         assert_eq!(
             load_with(input, &opts)
                 .warnings()
-                .filter(|w| matches!(w.warning, WarningType::SectionHeadingLevelSkipped(2, 4)))
+                .filter(|w| matches!(w.kind, WarningType::SectionHeadingLevelSkipped(2, 4)))
                 .count(),
             1
         );
@@ -3113,13 +3101,10 @@ mod discrete_heading {
         let doc = load(input);
         let cat = doc.catalog();
         assert_eq!(
-            cat.get_ref("install").and_then(|r| r.reftext.clone()),
+            cat.entry("install").and_then(|r| r.reftext.clone()),
             Some("Install Procedure".to_string())
         );
-        assert_eq!(
-            cat.resolve_id("Install Procedure"),
-            Some("install".to_string())
-        );
+        assert_eq!(cat.resolve_id("Install Procedure"), Some("install"));
     }
 
     #[test]
@@ -3149,13 +3134,10 @@ mod discrete_heading {
         let doc = load(input);
         let cat = doc.catalog();
         assert_eq!(
-            cat.get_ref("_install").and_then(|r| r.reftext.clone()),
+            cat.entry("_install").and_then(|r| r.reftext.clone()),
             Some("Install Procedure".to_string())
         );
-        assert_eq!(
-            cat.resolve_id("Install Procedure"),
-            Some("_install".to_string())
-        );
+        assert_eq!(cat.resolve_id("Install Procedure"), Some("_install"));
     }
 
     #[test]

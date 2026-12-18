@@ -557,7 +557,7 @@ If you see image:green-check.png[], it means the job was successful.\n",
 }
 
 // `Catalog::ids` are unique by construction (`register_ref` rejects a
-// duplicate). `Catalog::get_ref` is the counterpart lookup, returning a
+// duplicate). `Catalog::entry` is the counterpart lookup, returning a
 // `RefEntry` rather than a full element node; its `reftext` field is the
 // "most common property" the page describes.
 #[test]
@@ -587,19 +587,15 @@ image::screenshot.png[]\n\
 
     let catalog = doc.catalog();
     assert_eq!(
-        catalog
-            .get_ref("_quickstart")
-            .and_then(|r| r.reftext.clone()),
+        catalog.entry("_quickstart").and_then(|r| r.reftext.clone()),
         Some("Quickstart".to_string())
     );
     assert_eq!(
-        catalog
-            .get_ref("screenshot")
-            .and_then(|r| r.reftext.clone()),
+        catalog.entry("screenshot").and_then(|r| r.reftext.clone()),
         Some("Screenshot".to_string())
     );
     assert_eq!(
-        catalog.get_ref("_ci").and_then(|r| r.reftext.clone()),
+        catalog.entry("_ci").and_then(|r| r.reftext.clone()),
         Some("CI".to_string())
     );
 }

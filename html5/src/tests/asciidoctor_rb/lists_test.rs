@@ -64,9 +64,9 @@ fn assert_out_of_sequence_warning(input: &str, line: usize, expected: &str, actu
     let count = doc
         .warnings()
         .filter(|w| {
-            w.source.line() == line
+            w.location.line() == line
                 && matches!(
-                    &w.warning,
+                    &w.kind,
                     WarningType::ListItemOutOfSequence(e, a) if e == expected && a == actual
                 )
         })
@@ -86,8 +86,8 @@ fn assert_no_callout_warning(input: &str, line: usize, number: usize) {
     let count = doc
         .warnings()
         .filter(|w| {
-            w.source.line() == line
-                && matches!(&w.warning, WarningType::NoCalloutFound(n) if *n == number)
+            w.location.line() == line
+                && matches!(&w.kind, WarningType::NoCalloutFound(n) if *n == number)
         })
         .count();
     assert_eq!(
@@ -105,9 +105,9 @@ fn assert_callout_out_of_sequence_warning(input: &str, line: usize, expected: us
     let count = doc
         .warnings()
         .filter(|w| {
-            w.source.line() == line
+            w.location.line() == line
                 && matches!(
-                    &w.warning,
+                    &w.kind,
                     WarningType::CalloutListItemOutOfSequence(e, g) if *e == expected && *g == got
                 )
         })
@@ -3883,8 +3883,8 @@ Item one, paragraph two"]"#,
                 1,
             );
             let doc = load(input);
-            assert!(doc.warnings().any(|w| w.source.line() == 3
-                && matches!(w.warning, WarningType::UnterminatedDelimitedBlock)));
+            assert!(doc.warnings().any(|w| w.location.line() == 3
+                && matches!(w.kind, WarningType::UnterminatedDelimitedBlock)));
         }
 
         non_normative!(
