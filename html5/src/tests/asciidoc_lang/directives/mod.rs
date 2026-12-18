@@ -85,6 +85,6 @@ fn include_warnings(src: &str) -> Vec<(WarningType, usize)> {
     );
 
     doc.warnings()
-        .map(|w| (w.warning.clone(), w.source.line()))
+        .map(|w| (w.kind.clone(), w.location.line()))
         .collect()
 }

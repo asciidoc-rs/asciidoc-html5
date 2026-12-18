@@ -88,7 +88,7 @@ But there's a reason for it.
     let doc = crate::load("1. Protons\n2. Electrons\n5. Neutrons\n");
     let out_of_sequence = doc.warnings().any(|w| {
         matches!(
-            &w.warning,
+            &w.kind,
             asciidoc_parser::warnings::WarningType::ListItemOutOfSequence(expected, actual)
                 if expected == "3" && actual == "5"
         )

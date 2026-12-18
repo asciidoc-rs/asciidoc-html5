@@ -63,7 +63,7 @@ See <<foobar>>.
     let doc = load("See <<foobar>>.\n\n[#foobaz]\n== Foobaz\n");
     assert!(doc
         .warnings()
-        .any(|w| w.warning == WarningType::PossibleInvalidReference("foobar".to_string())));
+        .any(|w| w.kind == WarningType::PossibleInvalidReference("foobar".to_string())));
 }
 
 // Asciidoctor's exact logger message format and the same-document scope of

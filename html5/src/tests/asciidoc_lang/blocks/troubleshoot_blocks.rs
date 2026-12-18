@@ -89,7 +89,7 @@ However, the processor will issue a warning if a matching closing delimiter is n
     let doc = load(source);
     assert!(
         doc.warnings()
-            .any(|w| w.warning == WarningType::UnterminatedDelimitedBlock),
+            .any(|w| w.kind == WarningType::UnterminatedDelimitedBlock),
         "an unterminated delimited block should emit a warning",
     );
 }

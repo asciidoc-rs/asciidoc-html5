@@ -34,12 +34,12 @@ use asciidoc_parser::{
     blocks::{
         AdmonitionBlock, Block, Break, BreakType, ColumnStyle, CompoundDelimitedContext,
         ContentModel, FindBlocks, Frame, Grid, HorizontalAlignment, IsBlock, ListBlock, ListItem,
-        ListItemMarker, ListType, MediaBlock, MediaType, QuoteBlock, QuoteType, SectionBlock,
+        ListItemMarker, ListType, MediaBlock, MediaType, QuoteBlock, QuoteBlockType, SectionBlock,
         SectionType, SimpleBlockStyle, Stripes, TableBlock, TableCell, TableCellContent,
         TableColumn, TableRow, TocBlock, VerticalAlignment,
     },
     content::{SubstitutionGroup, SubstitutionStep},
-    document::{DocinfoLocation, Footnote, Header, InterpretedValue, TocMode},
+    document::{DocinfoLocation, FootnoteEntry, Header, InterpretedValue, TocMode},
     Document, HasSpan, Parser, SafeMode,
 };
 
@@ -110,7 +110,7 @@ impl Highlighter {
     /// enable a highlighter and steer its asset origin) is applied upstream in
     /// [`Options::apply`](crate::Options), so by the time this reads the
     /// resolved attribute a disallowed value has already been dropped.
-    fn from_document(document: &Document<'_>) -> Option<Self> {
+    fn from_document(document: &Document) -> Option<Self> {
         match attribute_str(document, "source-highlighter").as_deref() {
             Some("highlightjs" | "highlight.js") => Some(Self::HighlightJs),
             Some("prettify") => Some(Self::Prettify),
@@ -269,7 +269,7 @@ fn is_line_comment_paragraph(source: &str) -> bool {
 
 /// Reads a document attribute as an explicit string value, if it has one.
 /// `Set`/`Unset`/absent all yield `None` (use `is_attribute_set` for booleans).
-pub(crate) fn attribute_str(document: &Document<'_>, name: &str) -> Option<String> {
+pub(crate) fn attribute_str(document: &Document, name: &str) -> Option<String> {
     match document.attribute_value(name) {
         InterpretedValue::Value(value) => Some(value),
         InterpretedValue::Set | InterpretedValue::Unset => None,
@@ -282,7 +282,7 @@ pub(crate) fn attribute_str(document: &Document<'_>, name: &str) -> Option<Strin
 /// is not. The value is emitted whenever the attribute is *present* — matching
 /// Asciidoctor's `node.attr? 'max-width'` gate, which treats a bare
 /// `:max-width:` (no value) as present, yielding an empty length.
-fn max_width_style(document: &Document<'_>) -> String {
+fn max_width_style(document: &Document) -> String {
     match document.attribute_value("max-width") {
         InterpretedValue::Value(value) => {
             format!(" style=\"max-width: {};\"", escape_attribute(&value))
@@ -374,7 +374,7 @@ fn link_constraint_attrs(window: Option<&str>, nofollow: bool, noopener: bool) -
 /// absent or explicitly unset falls back to `https`, while a bare
 /// `:asset-uri-scheme:` (or an explicit empty value) yields a protocol-relative
 /// `//…` URL.
-fn cdn_base_url(document: &Document<'_>) -> String {
+fn cdn_base_url(document: &Document) -> String {
     let scheme = match document.attribute_value("asset-uri-scheme") {
         InterpretedValue::Value(scheme) if !scheme.is_empty() => format!("{scheme}:"),
         InterpretedValue::Unset => "https:".to_string(),
@@ -396,7 +396,7 @@ fn cdn_base_url(document: &Document<'_>) -> String {
 /// is normalized to image mode). So `:icons: jpg` renders `tip.jpg`, while an
 /// explicit `:icontype:` always wins. `asciidoc-parser` does not perform this
 /// normalization, so the renderer replicates it here.
-fn icontype(document: &Document<'_>) -> String {
+fn icontype(document: &Document) -> String {
     if !document.has_attribute("icontype") {
         if let Some(value) = attribute_str(document, "icons") {
             if !value.is_empty() && value != "font" && value != "image" {
@@ -410,7 +410,7 @@ fn icontype(document: &Document<'_>) -> String {
 
 /// The base directory `highlightjs` assets load from: the `highlightjsdir`
 /// attribute, or `{cdn}/highlight.js/{version}` by default.
-fn highlightjs_dir(document: &Document<'_>) -> String {
+fn highlightjs_dir(document: &Document) -> String {
     attribute_str(document, "highlightjsdir").map_or_else(
         || {
             format!(
@@ -424,7 +424,7 @@ fn highlightjs_dir(document: &Document<'_>) -> String {
 
 /// The base directory `prettify` assets load from: the `prettifydir`
 /// attribute, or `{cdn}/prettify/r298` by default.
-fn prettify_dir(document: &Document<'_>) -> String {
+fn prettify_dir(document: &Document) -> String {
     attribute_str(document, "prettifydir").map_or_else(
         || format!("{}/prettify/r298", cdn_base_url(document)),
         |dir| escape_attribute(&dir),
@@ -474,7 +474,7 @@ fn leading_anchors_len(title: &str) -> usize {
 ///   [`Options`](crate::Options); keying off the safe mode here means
 ///   [`convert_document`](crate::convert_document) on a document parsed under
 ///   `Secure` links it too, so the two paths stay consistent.
-pub(crate) fn links_stylesheet(document: &Document<'_>) -> bool {
+pub(crate) fn links_stylesheet(document: &Document) -> bool {
     if document.is_attribute_set("linkcss") {
         return true;
     }
@@ -495,7 +495,7 @@ pub(crate) fn links_stylesheet(document: &Document<'_>) -> bool {
 /// non-empty value other than `DEFAULT` that is not an explicit unset
 /// (`:stylesheet!:`). The default stylesheet and an unset stylesheet both yield
 /// `None`.
-pub(crate) fn custom_stylesheet_value(document: &Document<'_>) -> Option<String> {
+pub(crate) fn custom_stylesheet_value(document: &Document) -> Option<String> {
     match document.attribute_value("stylesheet") {
         InterpretedValue::Unset if document.has_attribute("stylesheet") => None,
         InterpretedValue::Value(value) if !value.is_empty() && value != "DEFAULT" => Some(value),
@@ -513,7 +513,7 @@ pub(crate) fn custom_stylesheet_value(document: &Document<'_>) -> Option<String>
 /// Reading the file is left to [`convert_with`](crate::convert_with), which
 /// holds the base directory and safe mode; the renderer itself stays free of
 /// filesystem access.
-pub(crate) fn embeddable_stylesheet_target(document: &Document<'_>) -> Option<String> {
+pub(crate) fn embeddable_stylesheet_target(document: &Document) -> Option<String> {
     let stylesheet = custom_stylesheet_value(document)?;
 
     // A linked stylesheet needs no file read; a URI cannot be read from disk.
@@ -530,7 +530,7 @@ pub(crate) fn embeddable_stylesheet_target(document: &Document<'_>) -> Option<St
 /// to copy it under `copycss`). A trailing separator on `stylesdir` is dropped
 /// so the join never doubles the `/`; an empty `stylesdir` leaves the
 /// stylesheet untouched.
-pub(crate) fn stylesdir_join(document: &Document<'_>, stylesheet: &str) -> String {
+pub(crate) fn stylesdir_join(document: &Document, stylesheet: &str) -> String {
     let stylesdir = attribute_str(document, "stylesdir").unwrap_or_default();
     if stylesdir.is_empty() {
         stylesheet.to_string()
@@ -542,7 +542,7 @@ pub(crate) fn stylesdir_join(document: &Document<'_>, stylesheet: &str) -> Strin
 /// Whether the document has *disabled* its stylesheet with an explicit
 /// `:stylesheet!:` (unset). When it has, no stylesheet block is emitted and the
 /// `linkcss`/`copycss` attributes are ignored, matching Asciidoctor.
-pub(crate) fn stylesheet_disabled(document: &Document<'_>) -> bool {
+pub(crate) fn stylesheet_disabled(document: &Document) -> bool {
     matches!(
         document.attribute_value("stylesheet"),
         InterpretedValue::Unset
@@ -666,7 +666,7 @@ pub(crate) fn looks_like_uri(value: &str) -> bool {
 /// The parser seeds the `safe-mode-level` intrinsic attribute on every
 /// document; a document with none (or an unparseable level) is treated as
 /// `Secure`.
-fn safe_mode_below_secure(document: &Document<'_>) -> bool {
+fn safe_mode_below_secure(document: &Document) -> bool {
     attribute_str(document, "safe-mode-level")
         .and_then(|level| level.parse::<u32>().ok())
         .is_some_and(|level| level < SafeMode::Secure as u32)
@@ -805,7 +805,7 @@ fn data_uri_mimetype(target: &str) -> String {
 /// value is used verbatim as the `href`; the type comes from its file
 /// extension (`.ico` maps to `image/x-icon`; any other extension becomes
 /// `image/<ext>`; no extension also falls back to `image/x-icon`).
-fn favicon_link(document: &Document<'_>) -> Option<(String, String)> {
+fn favicon_link(document: &Document) -> Option<(String, String)> {
     let href = match document.attribute_value("favicon") {
         InterpretedValue::Value(href) if !href.is_empty() => href,
         InterpretedValue::Value(_) | InterpretedValue::Set => {
@@ -1032,7 +1032,7 @@ fn dlist_col(width: Option<&str>) -> String {
 /// Parses the leading integer of `value`, matching Ruby's `String#to_i`: an
 /// optional sign followed by ASCII digits, with any trailing text ignored, and
 /// `0` when no digits lead the string. This is how Asciidoctor coerces the
-/// `tabsize`, `indent`, and `source-indent` attributes.
+/// `tabsize` and `indent` attributes.
 fn ruby_to_i(value: &str) -> i64 {
     let value = value.trim_start();
     let (sign, digits) = match value.strip_prefix('-') {
@@ -1111,27 +1111,17 @@ fn expand_tabs(line: &str, tab_size: usize, full_tab_space: &str) -> String {
     result
 }
 
-/// The largest reindent margin (`indent`/`source-indent`) this crate will act
-/// on. These values come from document-supplied attributes, so an absurd one
-/// (e.g. `:source-indent: 999999999999`) would otherwise saturate to `i64::MAX`
-/// and drive an unbounded space allocation, aborting the process on untrusted
-/// input.
+/// The largest `indent` margin or `tabsize` this crate acts on when it
+/// reindents an implicit literal paragraph. These values come from
+/// document-supplied attributes, so an absurd one (e.g.
+/// `[indent=999999999999]`) would otherwise drive an unbounded space
+/// allocation, aborting the process on untrusted input.
 ///
-/// No real verbatim block needs anywhere near this much of a margin (100 spaces
-/// is already well past plausible), so this is a deliberate divergence from
-/// Asciidoctor (which bounds neither), guarding availability while leaving
+/// This matches the limit asciidoc-parser applies when it adjusts every other
+/// verbatim block, so all verbatim shapes clamp alike. Like the parser's, it is
+/// a deliberate divergence from Asciidoctor (which bounds neither) that leaves
 /// every realistic document byte-identical.
-const MAX_VERBATIM_INDENT: i64 = 100;
-
-/// The largest `tabsize` this crate will act on — the number of spaces a single
-/// tab expands to. Unlike a block margin, this is the width of *one* tab, and
-/// no real document uses more than a handful (2/4/8, occasionally 16); a value
-/// like `:tabsize: 100` — let alone `i64::MAX` — is nonsensical. Capping it
-/// here both avoids the unbounded allocation and keeps tab expansion's
-/// amplification (one tab → `tabsize` spaces) to a small, sane factor. As with
-/// the margin cap this is a deliberate divergence from Asciidoctor, invisible
-/// to any real document.
-const MAX_TAB_SIZE: i64 = 16;
+const MAX_INDENT_WIDTH: i64 = 256;
 
 /// Restores the original leading indentation of an *implicit* literal
 /// paragraph's content `lines` from its raw source span.
@@ -1323,11 +1313,10 @@ fn adjust_indentation(lines: &mut [String], indent_size: i64, tab_size: i64) {
     }
 
     // Clamp the document-supplied sizes so they cannot drive an unbounded
-    // allocation. The margin and a single tab's width are bounded separately
-    // (see [`MAX_VERBATIM_INDENT`] and [`MAX_TAB_SIZE`]). `min` preserves a
-    // negative `indent_size`, which is the "leave indentation as-is" sentinel.
-    let indent_size = indent_size.min(MAX_VERBATIM_INDENT);
-    let tab_size = tab_size.min(MAX_TAB_SIZE);
+    // allocation (see [`MAX_INDENT_WIDTH`]). `min` preserves a negative
+    // `indent_size`, which is the "leave indentation as-is" sentinel.
+    let indent_size = indent_size.min(MAX_INDENT_WIDTH);
+    let tab_size = tab_size.min(MAX_INDENT_WIDTH);
 
     if tab_size > 0 && lines.iter().any(|line| line.contains('\t')) {
         let full_tab_space = " ".repeat(tab_size as usize);
@@ -1408,7 +1397,7 @@ fn strip_surrounding_blank_lines(lines: &mut Vec<String>) {
 /// while embeddable output always passes `toc`, since the side-column layout
 /// isn't available there (matching Asciidoctor's `convert_embedded`, which
 /// hardcodes the class). This function only builds the block.
-fn render_toc(document: &Document<'_>, class: &str) -> String {
+fn render_toc(document: &Document, class: &str) -> String {
     let outline = crate::outline::render_outline(document, &crate::OutlineOptions::default());
     if outline.is_empty() {
         return String::new();
@@ -1483,7 +1472,7 @@ impl SvgSource {
 /// unreadable — so it falls back to its alt text — and a `data-uri` image
 /// embedded as an empty data URI. See [`SvgSource`].
 pub(crate) fn render_document<'a>(
-    document: &'a Document<'a>,
+    document: &'a Document,
     custom_stylesheet: Option<&'a str>,
     standalone: bool,
     svg_source: Option<SvgSource>,
@@ -1524,6 +1513,10 @@ pub(crate) fn render_document<'a>(
         | TocMode::Preamble => render_toc(document, toc_class),
 
         TocMode::Disabled | TocMode::Macro => String::new(),
+
+        // `TocMode` is non-exhaustive; a placement this renderer does not know
+        // emits no TOC.
+        _ => String::new(),
     };
 
     let mut renderer = Renderer {
@@ -1543,7 +1536,6 @@ pub(crate) fn render_document<'a>(
         asset_uri_scheme: attribute_str(document, "asset-uri-scheme")
             .unwrap_or_else(|| "https".to_string()),
         doc_tabsize: ruby_to_i(&attribute_str(document, "tabsize").unwrap_or_default()),
-        source_indent: attribute_str(document, "source-indent").map(|value| ruby_to_i(&value)),
         prewrap: document.is_attribute_set("prewrap"),
         source_highlighter: Highlighter::from_document(document),
         source_language: attribute_str(document, "source-language"),
@@ -1614,7 +1606,7 @@ impl StemType {
 
 /// Resolves the document's default STEM type from its `stem` attribute, the
 /// notation a bare `[stem]` block renders in.
-fn resolve_stem_type(document: &Document<'_>) -> StemType {
+fn resolve_stem_type(document: &Document) -> StemType {
     StemType::from_value(&attribute_str(document, "stem").unwrap_or_default())
 }
 
@@ -1707,7 +1699,6 @@ struct CellRenderConfig {
     imagesdir: String,
     asset_uri_scheme: String,
     doc_tabsize: i64,
-    source_indent: Option<i64>,
     prewrap: bool,
     source_highlighter: Option<Highlighter>,
     source_language: Option<String>,
@@ -1790,7 +1781,7 @@ struct Renderer<'a> {
     /// sub-renderer (which is handed a block slice rather than a `Document`).
     /// The `toc::[]` block macro reads it to build its outline and resolve the
     /// TOC defaults; every other construct is self-contained in its block.
-    document: Option<&'a Document<'a>>,
+    document: Option<&'a Document>,
 
     /// The CSS to embed for a custom, embedded stylesheet, if the caller
     /// supplied any.
@@ -1855,12 +1846,10 @@ struct Renderer<'a> {
     /// The document `tabsize` attribute as an integer (Asciidoctor's
     /// `String#to_i`, so `0` when absent or non-numeric). A verbatim block's
     /// own `tabsize` attribute overrides this; a positive value expands tabs.
+    /// The parser already applies it to every verbatim block except an
+    /// implicit literal paragraph, whose indentation the renderer rebuilds
+    /// (see [`Renderer::verbatim_content`]).
     doc_tabsize: i64,
-
-    /// The document `source-indent` attribute as an integer, when present. It
-    /// supplies the `indent` for *source* verbatim blocks that carry no
-    /// explicit `indent` attribute, matching Asciidoctor.
-    source_indent: Option<i64>,
 
     /// Whether the document `prewrap` attribute is set. Asciidoctor sets it by
     /// default; when it is unset (`:prewrap!:`) every verbatim `<pre>` gains
@@ -1942,7 +1931,7 @@ impl Renderer<'_> {
     /// the `<head>` preamble, the `<div id="header">`, the `<div id="content">`
     /// body, and the footer; in embedded mode it is the body-only output
     /// emitted by [`embedded_document`](Self::embedded_document).
-    fn document(&mut self, document: &Document<'_>) {
+    fn document(&mut self, document: &Document) {
         // The `inline` doctype converts a fragment, not a document: it emits
         // only the first block's inline content, ignoring the standalone /
         // embedded distinction entirely.
@@ -2237,7 +2226,7 @@ impl Renderer<'_> {
     /// defaults off for embedded output — the canonical resolution of the
     /// linked `showtitle`/`notitle` pair, rather than a raw read of either
     /// attribute (see its doc comment and asciidoc-rs/asciidoc-parser#1148).
-    fn embedded_document(&mut self, document: &Document<'_>) {
+    fn embedded_document(&mut self, document: &Document) {
         if document.show_title(false) {
             if let Some(title) = document.doctitle() {
                 self.line(&format!("<h1>{title}</h1>"));
@@ -2276,11 +2265,11 @@ impl Renderer<'_> {
     /// back to its reference — when the document has footnotes and they are not
     /// suppressed by the `nofootnotes` attribute.
     ///
-    /// Each footnote's [`text`](asciidoc_parser::document::Footnote::text) is
+    /// Each footnote's [`text`](asciidoc_parser::document::FootnoteEntry::text) is
     /// already a substituted inline HTML fragment (with cross references
     /// resolved once the document's references are), so it is emitted verbatim,
     /// like all other block content.
-    fn footnotes(&mut self, document: &Document<'_>) {
+    fn footnotes(&mut self, document: &Document) {
         let footnotes = document.catalog().footnotes();
         if footnotes.is_empty() || document.is_attribute_set("nofootnotes") {
             return;
@@ -2304,7 +2293,7 @@ impl Renderer<'_> {
     /// and `nofootnotes` checks; this assumes there is at least one footnote to
     /// list. `max_width` is the ` style="max-width: …;"` fragment for the
     /// standalone `#footnotes` div (empty for the cell-local block).
-    fn footnotes_block(&mut self, footnotes: &[Footnote], max_width: &str) {
+    fn footnotes_block(&mut self, footnotes: &[FootnoteEntry], max_width: &str) {
         self.line(&format!("<div id=\"footnotes\"{max_width}>"));
         self.line("<hr>");
 
@@ -2337,7 +2326,7 @@ impl Renderer<'_> {
     /// `nil` in that case; this crate has no logger, so it produces the
     /// empty output without the warning.) Any blocks after the first are
     /// ignored, as in Asciidoctor.
-    fn inline_document(&mut self, document: &Document<'_>) {
+    fn inline_document(&mut self, document: &Document) {
         if let Some(content) = document
             .child_blocks()
             .next()
@@ -2352,7 +2341,7 @@ impl Renderer<'_> {
     /// of contents. `max_width` is the ` style="max-width: …;"` fragment
     /// applied to the opening `<div id="header">` when the `max-width`
     /// attribute is set.
-    fn header(&mut self, document: &Document<'_>, max_width: &str) {
+    fn header(&mut self, document: &Document, max_width: &str) {
         let header: &Header<'_> = document.header();
 
         // A standalone document shows its title as the header `<h1>` by
@@ -2476,7 +2465,7 @@ impl Renderer<'_> {
     /// nothing.
     ///
     /// [`DocinfoFileHandler`]: asciidoc_parser::parser::DocinfoFileHandler
-    fn docinfo(&mut self, document: &Document<'_>, location: DocinfoLocation) {
+    fn docinfo(&mut self, document: &Document, location: DocinfoLocation) {
         let content = document.docinfo(location);
         if !content.is_empty() {
             self.line(content);
@@ -2505,7 +2494,7 @@ impl Renderer<'_> {
     /// is attribute-driven rather than gated a second time in the renderer
     /// — mirroring how the syntax highlighter's CDN `<link>` follows its
     /// (safe-mode-locked) attribute.
-    fn iconfont_head(&mut self, document: &Document<'_>) {
+    fn iconfont_head(&mut self, document: &Document) {
         if !self.icons_font {
             return;
         }
@@ -2540,7 +2529,7 @@ impl Renderer<'_> {
     /// (`{prettifydir}/{prettify-theme}.min.css`, default theme `prettify`),
     /// or, when `prettify-theme` is itself an `http(s)` URL, that URL
     /// directly.
-    fn highlighter_head(&mut self, document: &Document<'_>) {
+    fn highlighter_head(&mut self, document: &Document) {
         let href = match self.source_highlighter {
             // No client-side highlighter, and the server-side ones
             // (`coderay`/`pygments`/`rouge`) are not supported — they emit no
@@ -2584,7 +2573,7 @@ impl Renderer<'_> {
     /// `highlightjs` loads the core script, then one script per
     /// `highlightjs-languages` entry, then an inline initializer;
     /// `prettify` loads its single `run_prettify.min.js`.
-    fn highlighter_footer(&mut self, document: &Document<'_>) {
+    fn highlighter_footer(&mut self, document: &Document) {
         match self.source_highlighter {
             None => {}
 
@@ -2643,7 +2632,7 @@ impl Renderer<'_> {
     /// The `eqnums` attribute controls TeX equation numbering: absent, it
     /// defaults to `none`; set with no value, it becomes `AMS`; otherwise its
     /// value passes through.
-    fn mathjax_footer(&mut self, document: &Document<'_>) {
+    fn mathjax_footer(&mut self, document: &Document) {
         if !document.is_attribute_set("stem") {
             return;
         }
@@ -2709,7 +2698,7 @@ impl Renderer<'_> {
     /// - Explicitly unset (`:stylesheet!:`): no stylesheet block at all.
     /// - Any other value: a *custom* stylesheet, handled by
     ///   [`custom_stylesheet`](Self::custom_stylesheet).
-    fn stylesheet(&mut self, document: &Document<'_>) {
+    fn stylesheet(&mut self, document: &Document) {
         // Explicitly unset (`:stylesheet!:`): no stylesheet block at all.
         if stylesheet_disabled(document) {
             return;
@@ -2769,7 +2758,7 @@ impl Renderer<'_> {
     ///   neither produced any CSS — as for the string-only
     ///   [`convert`](crate::convert) entry point, which has no base directory
     ///   to read from — the block is omitted.
-    fn custom_stylesheet(&mut self, document: &Document<'_>, stylesheet: &str) {
+    fn custom_stylesheet(&mut self, document: &Document, stylesheet: &str) {
         if links_stylesheet(document) {
             let stylesdir = attribute_str(document, "stylesdir").unwrap_or_default();
             let href = normalize_web_path(stylesheet, &stylesdir);
@@ -2788,7 +2777,7 @@ impl Renderer<'_> {
     /// stylesheet prefers, unless the `webfonts` attribute has been explicitly
     /// unset (`:webfonts!:`). A non-empty `webfonts` value replaces the default
     /// font family; an empty value (or a bare `:webfonts:`) keeps the default.
-    fn webfonts_link(&mut self, document: &Document<'_>) {
+    fn webfonts_link(&mut self, document: &Document) {
         // Present but unset means the user opted out of web fonts.
         if document.has_attribute("webfonts") && !document.is_attribute_set("webfonts") {
             return;
@@ -2910,6 +2899,10 @@ impl Renderer<'_> {
                 ListType::Ordered => self.olist(block, list),
                 ListType::Description => self.dlist(block, list),
                 ListType::Callout => self.colist(block, list),
+
+                // `ListType` is non-exhaustive; a list type this renderer does
+                // not know falls back to the placeholder comment.
+                _ => self.unsupported(&block.resolved_context()),
             },
             Block::Table(table) => self.table(block, table),
             Block::Toc(toc) => self.toc_macro(block, toc),
@@ -2950,8 +2943,7 @@ impl Renderer<'_> {
         self.open_block_wrapper(block, wrapper_class);
         self.captioned_title(block);
         self.line("<div class=\"content\">");
-        let is_source = block.declared_style() == Some("source");
-        let content = self.verbatim_content(block, is_source);
+        let content = self.verbatim_content(block);
         self.line(&format!("<pre{}>{content}</pre>", self.nowrap_class(block)));
         self.line("</div>");
         self.line("</div>");
@@ -2978,7 +2970,7 @@ impl Renderer<'_> {
         self.captioned_title(block);
         self.line("<div class=\"content\">");
 
-        let content = self.verbatim_content(block, true);
+        let content = self.verbatim_content(block);
 
         // The language is the second positional attribute of `[source, lang]`
         // (the first is the `source` style itself), or an explicit `language=`.
@@ -3154,60 +3146,47 @@ impl Renderer<'_> {
         self.line("</div>");
     }
 
-    /// The reindented, blank-line-trimmed inner text of a verbatim block's
-    /// `<pre>`, applying Asciidoctor's `tabsize`/`indent`/`source-indent`
-    /// handling and its leading/trailing blank-line trimming.
+    /// The blank-line-trimmed inner text of a verbatim block's `<pre>`, with
+    /// Asciidoctor's indentation handling for an implicit literal paragraph.
     ///
     /// The parser has already applied inline substitutions (so special
-    /// characters are escaped), but leaves indentation and surrounding blank
-    /// lines untouched; those are normalized here. `is_source` selects whether
-    /// the document `source-indent` attribute supplies a default indent, which
-    /// Asciidoctor applies only to source blocks.
-    fn verbatim_content<'src>(&self, block: &'src Block<'src>, is_source: bool) -> String {
+    /// characters are escaped) and, for every other verbatim shape, the
+    /// `tabsize`/`indent`/`source-indent` attributes. Surrounding blank lines
+    /// are trimmed here.
+    fn verbatim_content<'src>(&self, block: &'src Block<'src>) -> String {
         let content = block.rendered_html_content().unwrap_or_default();
         let mut lines: Vec<String> = content.split('\n').map(str::to_string).collect();
 
         // An *implicit* literal paragraph — one detected from indentation
-        // rather than an explicit `[literal]`/`[source]`/`[listing]`
-        // style — is the one verbatim shape Asciidoctor reindents by
-        // common (minimum) indent even without an `indent` attribute.
-        // The parser instead flattens it, stripping the first line's
-        // indent from every line before the renderer sees it (#168);
-        // restore each line's true leading whitespace from the raw span
-        // so the common-indent removal below can match Asciidoctor. A
-        // delimited or explicitly-styled block preserves its indentation as-is,
-        // so it is left untouched.
+        // rather than an explicit `[literal]`/`[source]`/`[listing]` style —
+        // is the one verbatim shape Asciidoctor reindents by common (minimum)
+        // indent even without an `indent` attribute. The parser instead
+        // flattens it, stripping the first line's indent from every line before
+        // the renderer sees it (#168), so restore each line's true leading
+        // whitespace from the raw span and redo the reindent here. Every other
+        // verbatim block arrives already adjusted by the parser.
         let is_implicit_literal_paragraph = matches!(block, Block::Simple(simple)
             if simple.style() == SimpleBlockStyle::Literal)
             && block.declared_style().is_none();
 
         if is_implicit_literal_paragraph {
             restore_literal_paragraph_indent(&mut lines, block.span().data());
-        }
 
-        // A block-level `tabsize` overrides the document one; `indent` (falling
-        // back to `source-indent` for source blocks) drives reindentation.
-        let tab_size = block
-            .attrlist()
-            .and_then(|attrlist| attrlist.named_attribute("tabsize"))
-            .map(|attr| ruby_to_i(attr.value()))
-            .unwrap_or(self.doc_tabsize);
+            // A block-level `tabsize` overrides the document one. An `indent`
+            // attribute sets the margin; without one the common indent is
+            // simply removed (indent 0).
+            let tab_size = block
+                .attrlist()
+                .and_then(|attrlist| attrlist.named_attribute("tabsize"))
+                .map(|attr| ruby_to_i(attr.value()))
+                .unwrap_or(self.doc_tabsize);
 
-        let indent_size = block
-            .attrlist()
-            .and_then(|attrlist| attrlist.named_attribute("indent"))
-            .map(|attr| ruby_to_i(attr.value()))
-            .or(if is_source { self.source_indent } else { None });
+            let indent_size = block
+                .attrlist()
+                .and_then(|attrlist| attrlist.named_attribute("indent"))
+                .map_or(0, |attr| ruby_to_i(attr.value()));
 
-        // Asciidoctor reindents when an indent is in force, when an implicit
-        // literal paragraph has its common indent removed (indent 0, which also
-        // expands tabs), or (to expand tabs only) when a positive tabsize is
-        // set with the indentation otherwise preserved.
-        match indent_size {
-            Some(indent) => adjust_indentation(&mut lines, indent, tab_size),
-            None if is_implicit_literal_paragraph => adjust_indentation(&mut lines, 0, tab_size),
-            None if tab_size > 0 => adjust_indentation(&mut lines, -1, tab_size),
-            None => {}
+            adjust_indentation(&mut lines, indent_size, tab_size);
         }
 
         strip_surrounding_blank_lines(&mut lines);
@@ -3314,14 +3293,14 @@ impl Renderer<'_> {
     /// `<blockquote>`. Both render an optional attribution footer.
     fn quote<'src>(&mut self, block: &'src Block<'src>, quote: &'src QuoteBlock<'src>) {
         match quote.type_() {
-            QuoteType::Quote => {
+            QuoteBlockType::Quote => {
                 self.open_block_wrapper(block, "quoteblock");
                 self.block_title(block);
                 self.line("<blockquote>");
                 self.wrapped_content(block);
                 self.line("</blockquote>");
             }
-            QuoteType::Verse => {
+            QuoteBlockType::Verse => {
                 self.open_block_wrapper(block, "verseblock");
                 self.block_title(block);
                 let content = block.rendered_html_content().unwrap_or_default();
@@ -3386,7 +3365,7 @@ impl Renderer<'_> {
             "<div{}{}{}>",
             id_attribute(block.id()),
             class_attribute(
-                &format!("admonitionblock {}", admonition.name()),
+                &format!("admonitionblock {}", admonition.variant().as_str()),
                 &block.roles()
             ),
             source_line_attribute(self.source_line(block))
@@ -3424,7 +3403,7 @@ impl Renderer<'_> {
             return format!("<div class=\"title\">{label}</div>");
         }
 
-        let name = admonition.name();
+        let name = admonition.variant().as_str();
         let custom_icon = block
             .attrlist()
             .and_then(|attrlist| attrlist.named_attribute("icon"))
@@ -4134,7 +4113,6 @@ impl Renderer<'_> {
                         imagesdir: self.imagesdir.clone(),
                         asset_uri_scheme: self.asset_uri_scheme.clone(),
                         doc_tabsize: self.doc_tabsize,
-                        source_indent: self.source_indent,
                         prewrap: self.prewrap,
                         source_highlighter: self.source_highlighter,
                         // The cell inherits the enclosing document's
@@ -4169,6 +4147,10 @@ impl Renderer<'_> {
                     cell_paragraphs(cell, simple.rendered_html())
                 }
             }
+
+            // `TableCellContent` is non-exhaustive; a content variant this
+            // renderer does not know renders an empty cell.
+            _ => String::new(),
         };
 
         let tag = if is_head || cell.style() == ColumnStyle::Header {
@@ -4502,6 +4484,10 @@ impl Renderer<'_> {
             BreakType::Page => self.line(&format!(
                 "<div style=\"page-break-after: always;\"{source_line}></div>"
             )),
+
+            // `BreakType` is non-exhaustive; a break type this renderer does
+            // not know falls back to the placeholder comment.
+            _ => self.unsupported("break"),
         }
     }
 
@@ -5356,7 +5342,7 @@ fn render_cell_document<'s>(
     blocks: &'s [Block<'s>],
     title: Option<&str>,
     inline: bool,
-    footnotes: &[Footnote],
+    footnotes: &[FootnoteEntry],
     toc: CellTocConfig,
     config: CellRenderConfig,
 ) -> String {
@@ -5395,7 +5381,7 @@ fn render_cell_document<'s>(
     };
 
     // The cell is a nested document that inherits the parent's verbatim-layout
-    // attributes (`tabsize`, `source-indent`, `prewrap`) and section-heading
+    // attributes (`tabsize`, `prewrap`) and section-heading
     // toggles (`sectanchors`, `sectlinks`), so the sub-renderer carries them
     // forward.
     let mut renderer = Renderer {
@@ -5421,7 +5407,6 @@ fn render_cell_document<'s>(
         imagesdir: config.imagesdir.clone(),
         asset_uri_scheme: config.asset_uri_scheme.clone(),
         doc_tabsize: config.doc_tabsize,
-        source_indent: config.source_indent,
         prewrap: config.prewrap,
         source_highlighter: config.source_highlighter,
         source_language: config.source_language,
@@ -8327,7 +8312,7 @@ mod tests {
     #[test]
     fn verbatim_expands_tabs_without_an_indent_attribute() {
         // A positive `tabsize` expands tabs even with no `indent` set; the
-        // indentation is otherwise preserved (`indent_size` of -1).
+        // indentation is otherwise preserved.
         let html = convert(":tabsize: 4\n\n----\n\tx\n----");
         assert!(html.contains("<pre>    x</pre>"), "{html}");
     }
@@ -8489,20 +8474,38 @@ mod tests {
     fn verbatim_clamps_a_pathological_indent() {
         // A document-supplied `indent` far beyond any real use is clamped so it
         // cannot drive an unbounded space allocation; rendering still completes
-        // rather than aborting the process. (Would OOM before the clamp.)
-        let html = convert("[indent=\"999999999999\"]\n----\n  x\n----");
+        // rather than aborting the process. A delimited block is adjusted by
+        // the parser and an implicit literal paragraph by the renderer; both
+        // clamp to the same width.
+        let delimited = convert("[indent=\"999999999999\"]\n----\n  x\n----");
         assert_eq!(
-            pre_leading_spaces(&html),
-            super::MAX_VERBATIM_INDENT as usize
+            pre_leading_spaces(&delimited),
+            super::MAX_INDENT_WIDTH as usize
+        );
+
+        let paragraph = convert("[indent=\"999999999999\"]\n  x");
+        assert_eq!(
+            pre_leading_spaces(&paragraph),
+            super::MAX_INDENT_WIDTH as usize
         );
     }
 
     #[test]
     fn verbatim_clamps_a_pathological_tabsize() {
-        // Likewise for a huge `tabsize`: a single leading tab expands to at
-        // most the tab-size clamp, not gigabytes of spaces.
+        // Likewise for a huge `tabsize`: a single leading tab expands to a
+        // bounded width, not gigabytes of spaces. The parser expands a
+        // delimited block's tabs itself, to the same limit the renderer uses.
         let html = convert(":tabsize: 999999999999\n\n----\n\tx\n----");
-        assert_eq!(pre_leading_spaces(&html), super::MAX_TAB_SIZE as usize);
+        assert_eq!(pre_leading_spaces(&html), super::MAX_INDENT_WIDTH as usize);
+
+        // The renderer's own pass (used for implicit literal paragraphs)
+        // clamps a tab the same way.
+        let mut lines = vec!["\tx".to_string()];
+        super::adjust_indentation(&mut lines, -1, i64::MAX);
+        assert_eq!(
+            lines[0],
+            format!("{}x", " ".repeat(super::MAX_INDENT_WIDTH as usize))
+        );
     }
 
     #[test]
@@ -9430,7 +9433,6 @@ mod tests {
             imagesdir: String::new(),
             asset_uri_scheme: String::new(),
             doc_tabsize: 0,
-            source_indent: None,
             prewrap: false,
             source_highlighter: None,
             source_language: None,

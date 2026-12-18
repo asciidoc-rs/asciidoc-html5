@@ -33,7 +33,7 @@ track_file!("ref/asciidoctor/test/parser_test.rb");
 
 /// Loads `= T` followed by `header_lines`, so an author or revision line (which
 /// only exists beneath a document title) is parsed as document header metadata.
-fn header(header_lines: &str) -> Document<'static> {
+fn header(header_lines: &str) -> Document {
     load(&format!("= T\n{header_lines}\n"))
 }
 
@@ -1587,7 +1587,7 @@ fn should_warn_if_inline_anchor_is_already_in_use() {
     // the offending paragraph rather than the anchor line).
     let n = load(input)
         .warnings()
-        .filter(|w| matches!(&w.warning, WarningType::DuplicateId(id) if id == "in-use"))
+        .filter(|w| matches!(&w.kind, WarningType::DuplicateId(id) if id == "in-use"))
         .count();
     assert_eq!(n, 1);
 }

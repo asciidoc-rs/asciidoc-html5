@@ -390,7 +390,7 @@ non_normative!(
 // extensions, adjust attributes -- before invoking `document.parse`. This crate
 // has no counterpart because that mutate-then-parse gap does not exist here:
 // all parse-time configuration is supplied up front through `Options` before
-// `load`/`load_file` runs, and the returned `Document<'static>` is a fully
+// `load`/`load_file` runs, and the returned `Document` is a fully
 // owned, already-parsed, immutable model rather than a two-phase object. (The
 // `asciidoc-parser` `parse_deferred` method is unrelated: it defers only
 // cross-reference resolution for multi-document workflows, not block parsing.)

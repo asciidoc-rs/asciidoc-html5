@@ -57,7 +57,7 @@ source ──► Parser::parse ──► Document ──► convert_document ─
   merges catalogs, and calls [`Document::resolve_references`] with a combined
   index before rendering each one).
 - [`load`]/[`load_file`] are the *load* half — parse only, returning the owned
-  `Document<'static>` without rendering — so the two steps above the arrow can be
+  `Document` without rendering — so the two steps above the arrow can be
   run separately: `load` then `convert_document`. They exist because the load
   step has to honor [`Options`] (attributes, safe mode, the `include::`/docinfo
   jail), which the bare `asciidoc-parser` [`Parser`] exposes only as scattered
@@ -67,11 +67,12 @@ source ──► Parser::parse ──► Document ──► convert_document ─
 - [`load_deferred`] is the *load* half for a multi-document pipeline (e.g. that
   future Antora-style generator): it applies the same `Options` bundle as
   `load_with` but parses with `Parser::parse_deferred`, so the returned
-  `Document` leaves cross-references unresolved, and hands back the `Parser`
-  that parsed it — `Document::resolve_references` needs that same parser to
-  re-render an affected block's images and paths. Building that `Parser`
-  by hand instead (as a caller could before this existed) silently drops
-  everything `Options::apply` seeds, so `load_deferred` is the supported seam.
+  `Document` leaves cross-references unresolved. The document retains the
+  handlers and attributes its parse was configured with, so
+  `Document::resolve_references` needs no `Parser` to re-render an affected
+  block's images and paths. Parsing with a hand-built `Parser` instead silently
+  drops everything `Options::apply` seeds, so `load_deferred` is the supported
+  seam.
 
 ## The walker
 

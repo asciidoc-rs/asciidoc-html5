@@ -2375,7 +2375,7 @@ fn security_max_include_depth_curtails_nested_includes() {
 
     let doc = load_with(main, &opts);
     assert!(doc.warnings().any(|w| matches!(
-        w.warning,
+        w.kind,
         asciidoc_parser::warnings::WarningType::MaxIncludeDepthExceeded(_)
     )));
 

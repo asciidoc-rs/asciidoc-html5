@@ -74,7 +74,7 @@ impl OutlineOptions {
 /// [`convert_outline`](crate::convert_outline)/
 /// [`convert_outline_with`](crate::convert_outline_with); see those for the
 /// full contract.
-pub(crate) fn render_outline(document: &Document<'_>, options: &OutlineOptions) -> String {
+pub(crate) fn render_outline(document: &Document, options: &OutlineOptions) -> String {
     let toclevels = options.toclevels.unwrap_or_else(|| document.toc_levels());
     let sectnumlevels = options
         .sectnumlevels
@@ -234,7 +234,7 @@ fn anchor_open_len(rest: &str) -> Option<usize> {
 
 /// Reads an unsigned-integer document attribute, falling back to `default` when
 /// it is unset or does not parse.
-fn attribute_usize(document: &Document<'_>, name: &str, default: usize) -> usize {
+fn attribute_usize(document: &Document, name: &str, default: usize) -> usize {
     match document.attribute_value(name) {
         InterpretedValue::Value(value) => value.parse().unwrap_or(default),
         _ => default,

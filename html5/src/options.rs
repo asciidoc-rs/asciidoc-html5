@@ -56,10 +56,9 @@ use std::{
 };
 
 use asciidoc_parser::{
-    attributes::Attrlist,
     parser::{
-        DocinfoFileHandler, IncludeFileHandler, IncludeResolution, ModificationContext,
-        RenderContext, SvgFileHandler,
+        DocinfoContext, DocinfoFileHandler, IncludeContext, IncludeFileHandler, IncludeResolution,
+        IntrinsicAttributeOptions, ModificationContext, RenderContext, SvgFileHandler,
     },
     Parser, ReferenceTime, SafeMode,
 };
@@ -68,6 +67,12 @@ use crate::{
     docinfo_handler::FsDocinfoFileHandler, include_handler::FsIncludeFileHandler,
     svg_file_handler::FsSvgFileHandler,
 };
+
+/// Options for an intrinsic attribute that is locked against the document and
+/// drops any document assignment *silently* (no `AttributeValueIsLocked`
+/// warning), mirroring Asciidoctor's silent safe-mode restrictions.
+const SILENT_API_ONLY: IntrinsicAttributeOptions =
+    IntrinsicAttributeOptions::new(ModificationContext::ApiOnly).silent_when_locked(true);
 
 /// The Asciidoctor release this crate targets for output parity, reported
 /// through the `asciidoctor-version` intrinsic attribute. It matches the
@@ -269,14 +274,8 @@ impl Precedence {
 struct DynIncludeFileHandler(Arc<dyn IncludeFileHandler + Send + Sync>);
 
 impl IncludeFileHandler for DynIncludeFileHandler {
-    fn resolve_target<'src>(
-        &self,
-        source: Option<&str>,
-        target: &str,
-        attrlist: &Attrlist<'src>,
-        parser: &Parser,
-    ) -> IncludeResolution {
-        self.0.resolve_target(source, target, attrlist, parser)
+    fn resolve_target(&self, context: &IncludeContext<'_>) -> IncludeResolution {
+        self.0.resolve_target(context)
     }
 }
 
@@ -286,13 +285,8 @@ impl IncludeFileHandler for DynIncludeFileHandler {
 struct DynDocinfoFileHandler(Arc<dyn DocinfoFileHandler + Send + Sync>);
 
 impl DocinfoFileHandler for DynDocinfoFileHandler {
-    fn resolve_docinfo(
-        &self,
-        docinfodir: Option<&str>,
-        file_name: &str,
-        parser: &Parser,
-    ) -> Option<String> {
-        self.0.resolve_docinfo(docinfodir, file_name, parser)
+    fn resolve_docinfo(&self, context: &DocinfoContext<'_>) -> Option<String> {
+        self.0.resolve_docinfo(context)
     }
 }
 
@@ -825,18 +819,16 @@ impl Options {
         // `Secure` the parser drops docinfo resolution outright, so the value
         // locked here is moot there.)
         if mode >= SafeMode::Server {
-            let ctx = ModificationContext::ApiOnly;
+            let ctx = SILENT_API_ONLY;
             parser = match self.last_action("docinfo") {
                 Some(Action::Value(value)) => {
-                    parser.with_intrinsic_attribute_silent("docinfo", value, ctx)
+                    parser.with_intrinsic_attribute("docinfo", value, ctx)
                 }
-                Some(Action::Set) => {
-                    parser.with_intrinsic_attribute_bool_silent("docinfo", true, ctx)
-                }
+                Some(Action::Set) => parser.with_intrinsic_attribute_bool("docinfo", true, ctx),
                 // An explicit API unset, or no API mention at all: docinfo off,
                 // locked against the document.
                 Some(Action::Unset) | None => {
-                    parser.with_intrinsic_attribute_bool_silent("docinfo", false, ctx)
+                    parser.with_intrinsic_attribute_bool("docinfo", false, ctx)
                 }
             };
         }
@@ -858,18 +850,18 @@ impl Options {
         // highlighter under `Secure` (verified against the oracle), so neither
         // does this crate.
         if mode >= SafeMode::Server {
-            let ctx = ModificationContext::ApiOnly;
+            let ctx = SILENT_API_ONLY;
             parser = match self.last_action("source-highlighter") {
                 Some(Action::Value(value)) => {
-                    parser.with_intrinsic_attribute_silent("source-highlighter", value, ctx)
+                    parser.with_intrinsic_attribute("source-highlighter", value, ctx)
                 }
                 Some(Action::Set) => {
-                    parser.with_intrinsic_attribute_bool_silent("source-highlighter", true, ctx)
+                    parser.with_intrinsic_attribute_bool("source-highlighter", true, ctx)
                 }
                 // An explicit API unset, or no API mention at all: no
                 // highlighter, locked against the document.
                 Some(Action::Unset) | None => {
-                    parser.with_intrinsic_attribute_bool_silent("source-highlighter", false, ctx)
+                    parser.with_intrinsic_attribute_bool("source-highlighter", false, ctx)
                 }
             };
         }
@@ -890,18 +882,14 @@ impl Options {
         // `Secure`, not `Server` — `Server` still allows the document
         // to enable icons, matching the oracle.
         if mode >= SafeMode::Secure {
-            let ctx = ModificationContext::ApiOnly;
+            let ctx = SILENT_API_ONLY;
             parser = match self.last_action("icons") {
-                Some(Action::Value(value)) => {
-                    parser.with_intrinsic_attribute_silent("icons", value, ctx)
-                }
-                Some(Action::Set) => {
-                    parser.with_intrinsic_attribute_bool_silent("icons", true, ctx)
-                }
+                Some(Action::Value(value)) => parser.with_intrinsic_attribute("icons", value, ctx),
+                Some(Action::Set) => parser.with_intrinsic_attribute_bool("icons", true, ctx),
                 // An explicit API unset, or no API mention at all: no icons,
                 // locked against the document.
                 Some(Action::Unset) | None => {
-                    parser.with_intrinsic_attribute_bool_silent("icons", false, ctx)
+                    parser.with_intrinsic_attribute_bool("icons", false, ctx)
                 }
             };
         }
@@ -953,11 +941,7 @@ impl Options {
             } else {
                 source.clone()
             };
-            parser = parser.with_intrinsic_attribute_silent(
-                "docfile",
-                docfile,
-                ModificationContext::ApiOnly,
-            );
+            parser = parser.with_intrinsic_attribute("docfile", docfile, SILENT_API_ONLY);
 
             // `docfilesuffix` is the file extension (leading dot included,
             // empty when the name has none) and `docname` the
@@ -972,16 +956,9 @@ impl Options {
                 .last_value("docname")
                 .map(str::to_owned)
                 .unwrap_or_else(|| document_name(source, &docfilesuffix));
-            parser = parser.with_intrinsic_attribute_silent(
-                "docfilesuffix",
-                docfilesuffix,
-                ModificationContext::ApiOnly,
-            );
-            parser = parser.with_intrinsic_attribute_silent(
-                "docname",
-                docname,
-                ModificationContext::ApiOnly,
-            );
+            parser =
+                parser.with_intrinsic_attribute("docfilesuffix", docfilesuffix, SILENT_API_ONLY);
+            parser = parser.with_intrinsic_attribute("docname", docname, SILENT_API_ONLY);
         }
 
         // `docdir` is the source document's directory. Under concealment it is
@@ -1002,8 +979,7 @@ impl Options {
                         .unwrap_or_default()
                 })
         };
-        parser =
-            parser.with_intrinsic_attribute_silent("docdir", docdir, ModificationContext::ApiOnly);
+        parser = parser.with_intrinsic_attribute("docdir", docdir, SILENT_API_ONLY);
 
         // html5 is the only backend this crate produces, so `backend` is pinned
         // to `html5` in *every* safe mode and locked against the document.
@@ -1017,11 +993,7 @@ impl Options {
         // document `:backend:` — precisely because a non-html5 backend
         // is out of scope here: the `{backend}` intrinsic always reflects what
         // is actually rendered.
-        parser = parser.with_intrinsic_attribute_silent(
-            "backend",
-            "html5",
-            ModificationContext::ApiOnly,
-        );
+        parser = parser.with_intrinsic_attribute("backend", "html5", SILENT_API_ONLY);
 
         // `article` is the structural doctype this renderer models, so
         // `doctype` is pinned to it by default in *every* safe mode and locked
@@ -1042,11 +1014,7 @@ impl Options {
         // A caller-set doctype still overrides and locks out the document, so
         // the intrinsic remains API-controlled either way.
         let doctype = self.doctype.as_deref().unwrap_or("article");
-        parser = parser.with_intrinsic_attribute_silent(
-            "doctype",
-            doctype,
-            ModificationContext::ApiOnly,
-        );
+        parser = parser.with_intrinsic_attribute("doctype", doctype, SILENT_API_ONLY);
 
         // Seed the processor-version intrinsics documents use to detect the
         // toolchain converting them. `asciidoctor-version` names the
@@ -1058,15 +1026,15 @@ impl Options {
         // reflects the actual renderer. Both are locked (`ApiOnly`) and seeded
         // silently so a document cannot reassign them and re-seeding raises no
         // lock warning.
-        parser = parser.with_intrinsic_attribute_silent(
+        parser = parser.with_intrinsic_attribute(
             "asciidoctor-version",
             ASCIIDOCTOR_COMPAT_VERSION,
-            ModificationContext::ApiOnly,
+            SILENT_API_ONLY,
         );
-        parser = parser.with_intrinsic_attribute_silent(
+        parser = parser.with_intrinsic_attribute(
             "asciidoc-html5-version",
             env!("CARGO_PKG_VERSION"),
-            ModificationContext::ApiOnly,
+            SILENT_API_ONLY,
         );
 
         // Anchor filesystem-relative resources: `include::` targets, docinfo
@@ -1348,12 +1316,9 @@ mod tests {
         struct NoopHandler;
 
         impl asciidoc_parser::parser::IncludeFileHandler for NoopHandler {
-            fn resolve_target<'src>(
+            fn resolve_target(
                 &self,
-                _source: Option<&str>,
-                _target: &str,
-                _attrlist: &asciidoc_parser::attributes::Attrlist<'src>,
-                _parser: &asciidoc_parser::Parser,
+                _context: &asciidoc_parser::parser::IncludeContext<'_>,
             ) -> asciidoc_parser::parser::IncludeResolution {
                 asciidoc_parser::parser::IncludeResolution::NotFound
             }
@@ -2515,12 +2480,11 @@ mod tests {
         use std::fmt::Debug;
 
         use asciidoc_parser::{
-            attributes::Attrlist,
             parser::{
-                DocinfoFileHandler, IncludeContent, IncludeFileHandler, IncludeResolution,
-                RenderContext, SvgFileHandler,
+                DocinfoContext, DocinfoFileHandler, IncludeContent, IncludeContext,
+                IncludeFileHandler, IncludeResolution, RenderContext, SvgFileHandler,
             },
-            Parser, SafeMode,
+            SafeMode,
         };
 
         use crate::Options;
@@ -2529,14 +2493,8 @@ mod tests {
         struct CatalogIncludeHandler;
 
         impl IncludeFileHandler for CatalogIncludeHandler {
-            fn resolve_target<'src>(
-                &self,
-                _source: Option<&str>,
-                target: &str,
-                _attrlist: &Attrlist<'src>,
-                _parser: &Parser,
-            ) -> IncludeResolution {
-                if target == "partial$note.adoc" {
+            fn resolve_target(&self, context: &IncludeContext<'_>) -> IncludeResolution {
+                if context.target() == "partial$note.adoc" {
                     IncludeResolution::Found(IncludeContent::new("Included from catalog."))
                 } else {
                     IncludeResolution::NotFound
@@ -2581,13 +2539,9 @@ mod tests {
         struct MapDocinfoHandler;
 
         impl DocinfoFileHandler for MapDocinfoHandler {
-            fn resolve_docinfo(
-                &self,
-                _docinfodir: Option<&str>,
-                file_name: &str,
-                _parser: &Parser,
-            ) -> Option<String> {
-                (file_name == "docinfo.html").then(|| "<meta name=\"catalog\">".to_owned())
+            fn resolve_docinfo(&self, context: &DocinfoContext<'_>) -> Option<String> {
+                (context.file_name() == "docinfo.html")
+                    .then(|| "<meta name=\"catalog\">".to_owned())
             }
         }
 

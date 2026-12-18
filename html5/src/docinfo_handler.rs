@@ -17,7 +17,10 @@
 
 use std::path::PathBuf;
 
-use asciidoc_parser::{parser::DocinfoFileHandler, Parser, SafeMode};
+use asciidoc_parser::{
+    parser::{DocinfoContext, DocinfoFileHandler},
+    SafeMode,
+};
 
 use crate::include_handler::{read_confined, resolve, ReadOutcome};
 
@@ -55,12 +58,16 @@ impl FsDocinfoFileHandler {
 }
 
 impl DocinfoFileHandler for FsDocinfoFileHandler {
-    fn resolve_docinfo(
-        &self,
-        docinfodir: Option<&str>,
-        file_name: &str,
-        _parser: &Parser,
-    ) -> Option<String> {
+    fn resolve_docinfo(&self, context: &DocinfoContext<'_>) -> Option<String> {
+        self.resolve_docinfo_file(context.docinfodir(), context.file_name())
+    }
+}
+
+impl FsDocinfoFileHandler {
+    /// Reads the docinfo file `file_name`, searched for in `docinfodir` (when
+    /// given) relative to the base directory. Returns `None` when the file is
+    /// missing, unreadable, or outside the jail.
+    fn resolve_docinfo_file(&self, docinfodir: Option<&str>, file_name: &str) -> Option<String> {
         // The file name is resolved against the base directory. A `docinfodir`
         // relocates the search: a relative value is a subdirectory of the base
         // directory, an absolute one replaces it — and, when jailed, either is
@@ -102,7 +109,7 @@ mod tests {
         sync::atomic::{AtomicU64, Ordering},
     };
 
-    use asciidoc_parser::{parser::DocinfoFileHandler, Parser, SafeMode};
+    use asciidoc_parser::SafeMode;
 
     use super::FsDocinfoFileHandler;
 
@@ -140,11 +147,7 @@ mod tests {
     fn reads_a_file_from_the_base_directory_and_chomps_the_trailing_newline() {
         let dir = scratch(&[("docinfo.html", "<meta name=\"x\">\n")]);
 
-        let got = handler(&dir, SafeMode::Server).resolve_docinfo(
-            None,
-            "docinfo.html",
-            &Parser::default(),
-        );
+        let got = handler(&dir, SafeMode::Server).resolve_docinfo_file(None, "docinfo.html");
 
         assert_eq!(got.as_deref(), Some("<meta name=\"x\">"));
         let _ = fs::remove_dir_all(&dir);
@@ -154,11 +157,8 @@ mod tests {
     fn a_relative_docinfodir_is_a_subdirectory_of_the_base() {
         let dir = scratch(&[("meta/docinfo.html", "IN-META")]);
 
-        let got = handler(&dir, SafeMode::Server).resolve_docinfo(
-            Some("meta"),
-            "docinfo.html",
-            &Parser::default(),
-        );
+        let got =
+            handler(&dir, SafeMode::Server).resolve_docinfo_file(Some("meta"), "docinfo.html");
 
         assert_eq!(got.as_deref(), Some("IN-META"));
         let _ = fs::remove_dir_all(&dir);
@@ -168,11 +168,7 @@ mod tests {
     fn a_missing_file_resolves_to_none() {
         let dir = scratch(&[]);
 
-        let got = handler(&dir, SafeMode::Server).resolve_docinfo(
-            None,
-            "docinfo.html",
-            &Parser::default(),
-        );
+        let got = handler(&dir, SafeMode::Server).resolve_docinfo_file(None, "docinfo.html");
 
         assert_eq!(got, None);
         let _ = fs::remove_dir_all(&dir);
@@ -186,11 +182,8 @@ mod tests {
         // read.
         let dir = scratch(&[("docinfo.html", "IN-BASE")]);
 
-        let got = handler(&dir, SafeMode::Server).resolve_docinfo(
-            Some("../.."),
-            "docinfo.html",
-            &Parser::default(),
-        );
+        let got =
+            handler(&dir, SafeMode::Server).resolve_docinfo_file(Some("../.."), "docinfo.html");
 
         assert_eq!(got.as_deref(), Some("IN-BASE"));
         let _ = fs::remove_dir_all(&dir);
@@ -204,11 +197,8 @@ mod tests {
         let base = scratch(&[]);
         let other = scratch(&[("docinfo.html", "OUTSIDE")]);
 
-        let got = handler(&base, SafeMode::Server).resolve_docinfo(
-            Some(other.to_str().unwrap()),
-            "docinfo.html",
-            &Parser::default(),
-        );
+        let got = handler(&base, SafeMode::Server)
+            .resolve_docinfo_file(Some(other.to_str().unwrap()), "docinfo.html");
 
         assert_eq!(got, None);
         let _ = fs::remove_dir_all(&base);
@@ -222,11 +212,8 @@ mod tests {
         let base = scratch(&[]);
         let other = scratch(&[("docinfo.html", "OUTSIDE")]);
 
-        let got = handler(&base, SafeMode::Unsafe).resolve_docinfo(
-            Some(other.to_str().unwrap()),
-            "docinfo.html",
-            &Parser::default(),
-        );
+        let got = handler(&base, SafeMode::Unsafe)
+            .resolve_docinfo_file(Some(other.to_str().unwrap()), "docinfo.html");
 
         assert_eq!(got.as_deref(), Some("OUTSIDE"));
         let _ = fs::remove_dir_all(&base);

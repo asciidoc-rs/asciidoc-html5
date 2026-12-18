@@ -3294,10 +3294,7 @@ mod document_catalog {
         let doc = load(
             "= Document Title\n\n== Section A\n\nContent\n\n== Section B\n\nContent.footnote:[commentary]\n",
         );
-        assert_eq!(
-            doc.catalog().resolve_id("Section A"),
-            Some("_section_a".to_string())
-        );
+        assert_eq!(doc.catalog().resolve_id("Section A"), Some("_section_a"));
         assert_eq!(doc.catalog().footnotes().len(), 1);
     }
 
@@ -3317,7 +3314,7 @@ mod document_catalog {
 
         let doc = load("");
         assert!(doc.catalog().is_empty());
-        assert!(doc.catalog().get_ref("foobar").is_none());
+        assert!(doc.catalog().entry("foobar").is_none());
     }
 
     // `Document#register` — directly registering a catalog entry without

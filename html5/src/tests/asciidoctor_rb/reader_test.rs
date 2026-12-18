@@ -88,7 +88,7 @@ fn fixture_warnings(src: &str) -> Vec<(WarningType, usize)> {
             .base_dir(fixtures_base_dir()),
     );
     doc.warnings()
-        .map(|w| (w.warning.clone(), w.source.line()))
+        .map(|w| (w.kind.clone(), w.location.line()))
         .collect()
 }
 
@@ -102,7 +102,7 @@ fn conditional_warnings(src: &str, attrs: &[(&str, &str)]) -> Vec<(WarningType, 
     }
     let doc = load_with(src, &options);
     doc.warnings()
-        .map(|w| (w.warning.clone(), w.source.line()))
+        .map(|w| (w.kind.clone(), w.location.line()))
         .collect()
 }
 
@@ -1668,7 +1668,7 @@ mod preprocessor_reader {
             let html = convert_with(src, &options);
             let warnings: Vec<_> = load_with(src, &options)
                 .warnings()
-                .map(|w| w.warning.clone())
+                .map(|w| w.kind.clone())
                 .collect();
 
             // Restore permissions so the scratch directory can be removed.

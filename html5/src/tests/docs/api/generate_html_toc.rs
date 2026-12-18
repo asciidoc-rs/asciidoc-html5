@@ -34,7 +34,7 @@ const EXPECTED_OUTLINE: &str = r##"<ul class="sectlevel1">
 <li><a href="#_section_c">Section C</a></li>
 </ul>"##;
 
-fn sample_doc() -> Document<'static> {
+fn sample_doc() -> Document {
     load(SAMPLE)
 }
 

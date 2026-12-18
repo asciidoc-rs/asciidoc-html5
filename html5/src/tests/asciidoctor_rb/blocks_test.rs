@@ -59,7 +59,7 @@ fn assert_warning(input: &str, line: usize, pred: impl Fn(&WarningType) -> bool)
     let doc = load(input);
     let count = doc
         .warnings()
-        .filter(|w| w.source.line() == line && pred(&w.warning))
+        .filter(|w| w.location.line() == line && pred(&w.kind))
         .count();
     assert_eq!(
         count, 1,
@@ -4471,7 +4471,7 @@ mod custom_blocks {
         let input = "[foo]\n--\nbar\n--\n";
         let warn_level = load(input)
             .warnings()
-            .filter(|w| w.warning.severity() == WarningSeverity::Warning)
+            .filter(|w| w.kind.severity() == WarningSeverity::Warning)
             .count();
 
         assert_eq!(warn_level, 0);
@@ -5945,10 +5945,9 @@ width="500px" height="500px">
         // Asciidoctor logs an INFO "dropping line ... missing attribute:
         // bogus"; asciidoc-parser surfaces the same as a
         // SkippingReferenceToMissingAttribute.
-        assert!(load(input)
-            .warnings()
-            .any(|w| w.warning
-                == WarningType::SkippingReferenceToMissingAttribute("bogus".to_string())));
+        assert!(load(input).warnings().any(
+            |w| w.kind == WarningType::SkippingReferenceToMissingAttribute("bogus".to_string())
+        ));
     }
 
     #[test]
@@ -6004,10 +6003,9 @@ width="500px" height="500px">
         assert_css(&html, "img", 0);
         assert_css(&html, "h2", 1);
         assert!(!html.contains("== Section Title"), "{html}");
-        assert!(load(input)
-            .warnings()
-            .any(|w| w.warning
-                == WarningType::SkippingReferenceToMissingAttribute("bogus".to_string())));
+        assert!(load(input).warnings().any(
+            |w| w.kind == WarningType::SkippingReferenceToMissingAttribute("bogus".to_string())
+        ));
     }
 
     #[test]
@@ -8498,13 +8496,10 @@ mod references {
         let doc = load(
             "[[debian,Debian Install]]\n.Installation on Debian\n----\n$ apt-get install asciidoctor\n----\n",
         );
-        let entry = doc.catalog().get_ref("debian");
+        let entry = doc.catalog().entry("debian");
         assert!(entry.is_some());
         assert_eq!(entry.unwrap().reftext.as_deref(), Some("Debian Install"));
-        assert_eq!(
-            doc.catalog().resolve_id("Debian Install"),
-            Some("debian".to_string())
-        );
+        assert_eq!(doc.catalog().resolve_id("Debian Install"), Some("debian"));
     }
 
     #[test]
@@ -8533,13 +8528,10 @@ mod references {
         let doc = load(
             "[[debian,[Debian] Install]]\n.Installation on Debian\n----\n$ apt-get install asciidoctor\n----\n",
         );
-        let entry = doc.catalog().get_ref("debian");
+        let entry = doc.catalog().entry("debian");
         assert!(entry.is_some());
         assert_eq!(entry.unwrap().reftext.as_deref(), Some("[Debian] Install"));
-        assert_eq!(
-            doc.catalog().resolve_id("[Debian] Install"),
-            Some("debian".to_string())
-        );
+        assert_eq!(doc.catalog().resolve_id("[Debian] Install"), Some("debian"));
     }
 
     #[test]
@@ -8568,13 +8560,10 @@ mod references {
         let doc = load(
             "[[debian, Debian, Ubuntu]]\n.Installation on Debian\n----\n$ apt-get install asciidoctor\n----\n",
         );
-        let entry = doc.catalog().get_ref("debian");
+        let entry = doc.catalog().entry("debian");
         assert!(entry.is_some());
         assert_eq!(entry.unwrap().reftext.as_deref(), Some("Debian, Ubuntu"));
-        assert_eq!(
-            doc.catalog().resolve_id("Debian, Ubuntu"),
-            Some("debian".to_string())
-        );
+        assert_eq!(doc.catalog().resolve_id("Debian, Ubuntu"), Some("debian"));
     }
 
     #[test]
@@ -8616,10 +8605,7 @@ mod references {
         // lookup and the rendered output are driven here.
         let input = "= Document Title\n:foo: baz\n\nintro paragraph. see <<free-standing>>.\n\n:foo: bar\n\n.foo is {foo}\n[#formal-para]\nparagraph with title\n\n[discrete#free-standing]\n== foo is still {foo}\n";
         let doc = load(input);
-        assert_eq!(
-            doc.catalog().resolve_id("foo is bar"),
-            Some("formal-para".to_string())
-        );
+        assert_eq!(doc.catalog().resolve_id("foo is bar"), Some("formal-para"));
 
         let output = convert(input);
         assert!(
@@ -8659,7 +8645,7 @@ mod references {
         let doc = load(
             ":label-tiger: Tiger\n\n[[tiger-evolution,Evolution of the {label-tiger}]]\n****\nInformation about the evolution of the tiger.\n****\n",
         );
-        let entry = doc.catalog().get_ref("tiger-evolution");
+        let entry = doc.catalog().entry("tiger-evolution");
         assert!(entry.is_some());
         assert_eq!(
             entry.unwrap().reftext.as_deref(),
@@ -8667,7 +8653,7 @@ mod references {
         );
         assert_eq!(
             doc.catalog().resolve_id("Evolution of the Tiger"),
-            Some("tiger-evolution".to_string())
+            Some("tiger-evolution")
         );
     }
 
@@ -8699,12 +8685,9 @@ end
         let doc = load(
             "[[debian]]\n[reftext=\"Debian Install\"]\n.Installation on Debian\n----\n$ apt-get install asciidoctor\n----\n",
         );
-        let entry = doc.catalog().get_ref("debian");
+        let entry = doc.catalog().entry("debian");
         assert!(entry.is_some());
         assert_eq!(entry.unwrap().reftext.as_deref(), Some("Debian Install"));
-        assert_eq!(
-            doc.catalog().resolve_id("Debian Install"),
-            Some("debian".to_string())
-        );
+        assert_eq!(doc.catalog().resolve_id("Debian Install"), Some("debian"));
     }
 }

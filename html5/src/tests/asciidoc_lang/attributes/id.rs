@@ -75,7 +75,7 @@ All the language requires in this case is that the value be non-empty.
 
         assert!(
             doc.warnings()
-                .any(|w| w.warning == WarningType::EmptyBlockAnchorName),
+                .any(|w| w.kind == WarningType::EmptyBlockAnchorName),
             "an empty block anchor should be rejected with a warning",
         );
 
@@ -141,7 +141,7 @@ install the gem
         let doc = load("[[3 blind mice]]\nThis paragraph gets a lot of attention.");
         assert!(
             doc.warnings()
-                .any(|w| w.warning == WarningType::InvalidBlockAnchorName),
+                .any(|w| w.kind == WarningType::InvalidBlockAnchorName),
             "a block anchor containing spaces should be rejected with a warning",
         );
 
@@ -636,12 +636,12 @@ include::example$id.adoc[tag=anchor-dlist-item]
 
         let doc = load(source);
         assert_eq!(
-            doc.catalog().get_ref("cpu").unwrap().reftext.as_deref(),
+            doc.catalog().entry("cpu").unwrap().reftext.as_deref(),
             Some("CPU"),
         );
         assert_eq!(
             doc.catalog()
-                .get_ref("hard-drive")
+                .entry("hard-drive")
                 .unwrap()
                 .reftext
                 .as_deref(),
@@ -873,7 +873,7 @@ include::example$id.adoc[tag=anchor-xreflabel]
         assert_eq!(
             load(source)
                 .catalog()
-                .get_ref("tiger-image")
+                .entry("tiger-image")
                 .unwrap()
                 .reftext
                 .as_deref(),

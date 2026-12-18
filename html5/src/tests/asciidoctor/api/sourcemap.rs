@@ -2,7 +2,6 @@ use std::fs;
 
 use asciidoc_parser::{
     blocks::{Block, FindBlocks, IsBlock},
-    parser::SourceLine,
     HasSpan, SafeMode,
 };
 
@@ -24,8 +23,8 @@ track_file!("ref/asciidoctor/docs/modules/api/pages/sourcemap.adoc");
 //   Ruby-specific and non-normative here.
 // * The file/line split is recovered differently. `span().line()` is the line
 //   in the preprocessed source; `Document::source_map().original_file_and_line`
-//   maps that back to a `SourceLine(Option<file>, line)` -- the counterpart to
-//   the Cursor's `path`/`lineno`, with `None` standing in for a string input's
+//   maps that back to a `SourceLine { file, line }` -- the counterpart to the
+//   Cursor's `path`/`lineno`, with `None` standing in for a string input's
 //   `nil` file.
 //
 // One behavioral divergence is called out where it appears below: a block's
@@ -153,7 +152,7 @@ Now that the sourcemap is enabled, your extension can access the source location
 // The worked example: the first paragraph of the sample document starts on line
 // 5, which `span().line()` reports. For a string input the source map has no
 // file (the counterpart to the Cursor's `nil` file), so
-// `original_file_and_line` yields `SourceLine(None, 5)`.
+// `original_file_and_line` yields a `SourceLine` with no file and line 5.
 #[test]
 fn use_the_sourcemap_reports_the_start_line() {
     verifies!(
@@ -210,10 +209,9 @@ doc.adoc: line 5
 
     // For a string input there is no file (the Cursor's `nil`); the source map
     // translates the line to itself with no file.
-    assert_eq!(
-        doc.source_map().original_file_and_line(5),
-        Some(SourceLine(None, 5)),
-    );
+    let origin = doc.source_map().original_file_and_line(5).unwrap();
+    assert_eq!(origin.file, None);
+    assert_eq!(origin.line, 5);
 }
 
 // The `pp` Cursor representation and the `file`/`lineno` block accessors are
@@ -302,10 +300,9 @@ then the source location will follow the paragraph into that file:
     let paragraph = first_paragraph(&doc);
     let line = paragraph.span().line();
 
-    assert_eq!(
-        doc.source_map().original_file_and_line(line),
-        Some(SourceLine(Some("partials/section.adoc".to_string()), 3)),
-    );
+    let origin = doc.source_map().original_file_and_line(line).unwrap();
+    assert_eq!(origin.file.as_deref(), Some("partials/section.adoc"));
+    assert_eq!(origin.line, 3);
 
     let _ = fs::remove_dir_all(&dir);
 }

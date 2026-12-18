@@ -1628,13 +1628,13 @@ impl WarningReporter {
     /// Returns any [`io::Error`] raised while writing to `stderr`.
     fn report(
         &self,
-        document: &Document<'_>,
+        document: &Document,
         doc_name: String,
         stderr: &mut dyn Write,
     ) -> io::Result<bool> {
         let mut failure_reached = false;
         for warning in document.warnings() {
-            let severity = warning_severity(&warning.warning);
+            let severity = warning_severity(&warning.kind);
 
             // The failure code follows every diagnostic's severity, even one
             // `-q` keeps off the screen — matching Asciidoctor,
@@ -1653,7 +1653,7 @@ impl WarningReporter {
                 stderr,
                 "adoc: {label}: {file}: line {line}: {message}",
                 label = severity.label(),
-                message = warning.warning,
+                message = warning.kind,
             )?;
         }
         Ok(failure_reached)
@@ -1669,17 +1669,13 @@ impl WarningReporter {
 /// resolved through the document's source map: an `include::`d file reports
 /// that file's name, and the root document (which the map leaves unnamed)
 /// reports `doc_name` — the input path, or `<stdin>`.
-fn warning_location(
-    document: &Document<'_>,
-    warning: &Warning<'_>,
-    doc_name: &str,
-) -> (String, usize) {
-    if let Some(SourceLine(file, line)) = &warning.origin {
+fn warning_location(document: &Document, warning: &Warning<'_>, doc_name: &str) -> (String, usize) {
+    if let Some(SourceLine { file, line, .. }) = &warning.origin {
         let file = file.clone().unwrap_or_else(|| doc_name.to_string());
         return (file, *line);
     }
 
-    let origin = document.origin_of(warning.source);
+    let origin = document.origin_of(warning.location);
     let file = origin
         .file
         .map(str::to_string)

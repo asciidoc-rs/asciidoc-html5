@@ -101,7 +101,7 @@ one up by ID, or list every registered ID:
 let doc = load("[#target]\n== A Section\n\nBody.");
 assert!(doc.catalog().contains_id("target"));
 
-let entry = doc.catalog().get_ref("target").unwrap();
+let entry = doc.catalog().entry("target").unwrap();
 assert_eq!(entry.reftext.as_deref(), Some("A Section"));
 ----
 

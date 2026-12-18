@@ -156,7 +156,7 @@ pub fn convert_with_writer(
 /// Renders `document` to HTML, resolving the embedded custom stylesheet the way
 /// [`convert_with`] does. Shared by the string entry points with and without an
 /// [`AssetWriter`].
-fn render(document: &Document<'_>, options: &Options) -> String {
+fn render(document: &Document, options: &Options) -> String {
     // A custom, embedded stylesheet takes its CSS from the caller when
     // supplied, otherwise from disk. Keeping this a separate binding keeps
     // the borrow of `document` from the read helper separate from the
@@ -193,7 +193,7 @@ fn render(document: &Document<'_>, options: &Options) -> String {
 /// CodeRay's), but the server-side highlighters are not supported here (see the
 /// project README), so there is no highlighter stylesheet to copy.
 fn emit_stylesheet_copy(
-    document: &Document<'_>,
+    document: &Document,
     options: &Options,
     writer: &mut impl AssetWriter,
 ) -> io::Result<()> {
@@ -210,7 +210,7 @@ fn emit_stylesheet_copy(
 /// `None` when there is nothing to read — the stylesheet is linked, a URI, the
 /// default, or unset — or when no base directory anchors the lookup (the plain
 /// [`convert`] case) or the file cannot be read.
-fn read_embedded_stylesheet(document: &Document<'_>, options: &Options) -> Option<String> {
+fn read_embedded_stylesheet(document: &Document, options: &Options) -> Option<String> {
     let target = renderer::embeddable_stylesheet_target(document)?;
     let base_dir = options.effective_base_dir()?;
     let safe = options.safe_mode_or_default();
@@ -316,7 +316,7 @@ pub fn convert_file_with_writer<P: AsRef<Path>>(
 /// or transform before rendering it with [`convert_document`]. It mirrors
 /// Asciidoctor's `load` entry point.
 ///
-/// The returned document is fully owned (`Document<'static>`): the parser
+/// The returned document is fully owned (`Document`): the parser
 /// copies what it needs from `source`, so the document does not borrow from it
 /// and can be returned, stored, or moved freely.
 ///
@@ -331,7 +331,7 @@ pub fn convert_file_with_writer<P: AsRef<Path>>(
 /// let doc = asciidoc_html5::load("= Hello\n\nWorld.");
 /// assert_eq!(doc.doctitle(), Some("Hello"));
 /// ```
-pub fn load(source: &str) -> Document<'static> {
+pub fn load(source: &str) -> Document {
     load_with(source, &Options::default())
 }
 
@@ -353,7 +353,7 @@ pub fn load(source: &str) -> Document<'static> {
 /// `load_with` does not render. When those matter, render with [`convert_with`]
 /// (passing the same `options`) rather than [`convert_document`], which renders
 /// without them.
-pub fn load_with(source: &str, options: &Options) -> Document<'static> {
+pub fn load_with(source: &str, options: &Options) -> Document {
     let mut parser = options.apply(Parser::default());
     parser.parse(source)
 }
@@ -374,21 +374,18 @@ pub fn load_with(source: &str, options: &Options) -> Document<'static> {
 /// [`Parser::parse_deferred`] instead of [`Parser::parse`], so the returned
 /// [`Document`] carries its cross-references unresolved.
 ///
-/// Alongside the [`Document`], this also returns the [`Parser`] that parsed
-/// it: resolving a cross-reference re-renders the content around it, which
-/// needs the same parse-wide configuration (the path resolver and the
-/// image/SVG file handlers) [`Document::resolve_references`] takes as its
-/// `parser` argument. Building that `Parser` yourself — rather than getting it
-/// back from this function — would silently forgo everything [`Options::apply`]
-/// seeds (safe-mode attribute locks, the version intrinsics, the doctype pin,
-/// and so on), so `load_deferred` is the only supported way to get an
-/// `Options`-configured `Parser` for later resolution.
+/// Resolving a cross-reference re-renders the content around it. The
+/// [`Document`] retains everything that re-rendering needs (the document
+/// attributes in force where each block was written, and the path resolver and
+/// image/SVG file handlers [`Options`] installed for the parse), so
+/// [`Document::resolve_references`] needs no `Parser`, and a deferred document
+/// can be resolved at any later point, on any thread.
 ///
 /// The typical flow: call `load_deferred` for every page, merge the pages'
 /// [`catalog`](Document::catalog)s into a combined index, then for each page
-/// call `document.resolve_references(&resolver, &renderer, &parser)` with a
-/// resolver backed by that index (and an [`HtmlInlineRenderer`], the
-/// [`InlineRenderer`] this crate always parses with) before rendering with
+/// call `document.resolve_references(&resolver, &renderer)` with a resolver
+/// backed by that index (and an [`HtmlInlineRenderer`], the [`InlineRenderer`]
+/// this crate always parses with) before rendering with
 /// [`convert_document_with`].
 ///
 /// `load_deferred` plus resolving with a default,
@@ -402,7 +399,7 @@ pub fn load_with(source: &str, options: &Options) -> Document<'static> {
 /// use asciidoc_html5::{convert_document_with, Options};
 /// use asciidoc_parser::parser::{CatalogResolver, HtmlInlineRenderer};
 ///
-/// let (mut doc, parser) = asciidoc_html5::load_deferred(
+/// let mut doc = asciidoc_html5::load_deferred(
 ///     "[#target]\n== Section\n\nSee <<target>>.",
 ///     &Options::default(),
 /// );
@@ -411,7 +408,7 @@ pub fn load_with(source: &str, options: &Options) -> Document<'static> {
 /// // site-wide index in a real multi-document pipeline.
 /// let catalog = doc.catalog().clone();
 /// let resolver = CatalogResolver::new(&catalog);
-/// doc.resolve_references(&resolver, &HtmlInlineRenderer {}, &parser);
+/// doc.resolve_references(&resolver, &HtmlInlineRenderer::new());
 ///
 /// let html = convert_document_with(&doc, &Options::default());
 /// assert!(html.contains("<a href=\"#target\">Section</a>"));
@@ -422,10 +419,8 @@ pub fn load_with(source: &str, options: &Options) -> Document<'static> {
 /// [`CatalogResolver`]: asciidoc_parser::parser::CatalogResolver
 /// [`HtmlInlineRenderer`]: asciidoc_parser::parser::HtmlInlineRenderer
 /// [`InlineRenderer`]: asciidoc_parser::parser::InlineRenderer
-pub fn load_deferred(source: &str, options: &Options) -> (Document<'static>, Parser) {
-    let mut parser = options.apply(Parser::default());
-    let document = parser.parse_deferred(source);
-    (document, parser)
+pub fn load_deferred(source: &str, options: &Options) -> Document {
+    options.apply(Parser::default()).parse_deferred(source)
 }
 
 /// Reads the AsciiDoc file at `path` and parses it into a [`Document`] — the
@@ -448,7 +443,7 @@ pub fn load_deferred(source: &str, options: &Options) -> (Document<'static>, Par
 /// println!("{:?}", doc.doctitle());
 /// # Ok::<(), std::io::Error>(())
 /// ```
-pub fn load_file<P: AsRef<Path>>(path: P) -> io::Result<Document<'static>> {
+pub fn load_file<P: AsRef<Path>>(path: P) -> io::Result<Document> {
     load_file_with(path, &Options::default())
 }
 
@@ -467,7 +462,7 @@ pub fn load_file<P: AsRef<Path>>(path: P) -> io::Result<Document<'static>> {
 ///
 /// Returns the [`io::Error`] from reading `path` — for example, when the file
 /// does not exist or does not contain valid UTF-8.
-pub fn load_file_with<P: AsRef<Path>>(path: P, options: &Options) -> io::Result<Document<'static>> {
+pub fn load_file_with<P: AsRef<Path>>(path: P, options: &Options) -> io::Result<Document> {
     let path = path.as_ref();
     let source = fs::read_to_string(path)?;
     Ok(load_with(&source, &options.clone().input_file(path)))
@@ -537,7 +532,7 @@ pub fn load_file_with<P: AsRef<Path>>(path: P, options: &Options) -> io::Result<
 /// [`InlineRenderer`]: asciidoc_parser::parser::InlineRenderer
 /// [`rendered_html_content`]: asciidoc_parser::blocks::IsBlock::rendered_html_content
 /// [`title`]: asciidoc_parser::blocks::IsBlock::title
-pub fn convert_document(document: &Document<'_>) -> String {
+pub fn convert_document(document: &Document) -> String {
     renderer::render_document(document, None, false, None, false)
 }
 
@@ -556,7 +551,7 @@ pub fn convert_document(document: &Document<'_>) -> String {
 /// custom stylesheet exactly as [`convert_with`] does — see that function for
 /// how the stylesheet's CSS is resolved. It does not emit the `copycss`
 /// companion file; for that, render with [`convert_document_with_writer`].
-pub fn convert_document_with(document: &Document<'_>, options: &Options) -> String {
+pub fn convert_document_with(document: &Document, options: &Options) -> String {
     render(document, options)
 }
 
@@ -577,7 +572,7 @@ pub fn convert_document_with(document: &Document<'_>, options: &Options) -> Stri
 /// Returns any [`io::Error`] raised while writing a companion file through
 /// `writer`.
 pub fn convert_document_with_writer(
-    document: &Document<'_>,
+    document: &Document,
     options: &Options,
     writer: &mut impl AssetWriter,
 ) -> io::Result<String> {
@@ -618,7 +613,7 @@ pub fn convert_document_with_writer(
 /// let toc = asciidoc_html5::convert_outline(&doc);
 /// assert!(toc.starts_with("<ul class=\"sectlevel1\">"));
 /// ```
-pub fn convert_outline(document: &Document<'_>) -> String {
+pub fn convert_outline(document: &Document) -> String {
     outline::render_outline(document, &OutlineOptions::default())
 }
 
@@ -641,7 +636,7 @@ pub fn convert_outline(document: &Document<'_>) -> String {
 /// let toc = asciidoc_html5::convert_outline_with(&doc, &OutlineOptions::new().toclevels(1));
 /// assert!(!toc.contains("sectlevel2"));
 /// ```
-pub fn convert_outline_with(document: &Document<'_>, options: &OutlineOptions) -> String {
+pub fn convert_outline_with(document: &Document, options: &OutlineOptions) -> String {
     outline::render_outline(document, options)
 }
 
@@ -1026,7 +1021,7 @@ mod load_tests {
             .safe_mode(SafeMode::Server)
             .attribute("author", "Ada Lovelace");
 
-        let (doc, _parser) = load_deferred(source, &opts);
+        let doc = load_deferred(source, &opts);
         assert_eq!(
             doc.attribute_value("author"),
             InterpretedValue::Value("Ada Lovelace".to_string())
@@ -1035,9 +1030,8 @@ mod load_tests {
     }
 
     // A same-document cross-reference is left unresolved by `load_deferred`.
-    // Resolving it back against the document's own catalog — using the
-    // returned `Parser`, the seam `Document::resolve_references` needs since
-    // asciidoc-parser 0.31 — with the default `CatalogResolver` reproduces
+    // Resolving it back against the document's own catalog with the default
+    // `CatalogResolver` reproduces
     // `load`'s auto-resolved output. This is the equivalence the deferred
     // path promises: `load_deferred` + default-resolver `resolve_references`
     // equals `load`.
@@ -1047,10 +1041,10 @@ mod load_tests {
 
         let source = "[#target]\n== Section\n\nSee <<target>>.";
 
-        let (mut deferred_doc, parser) = load_deferred(source, &Options::default());
+        let mut deferred_doc = load_deferred(source, &Options::default());
         let catalog = deferred_doc.catalog().clone();
         let resolver = CatalogResolver::new(&catalog);
-        deferred_doc.resolve_references(&resolver, &HtmlInlineRenderer {}, &parser);
+        deferred_doc.resolve_references(&resolver, &HtmlInlineRenderer::new());
 
         assert_eq!(
             convert_document(&deferred_doc),
@@ -1058,24 +1052,17 @@ mod load_tests {
         );
     }
 
-    // The `Parser` `load_deferred` hands back is not a formality: resolving a
-    // cross-reference re-renders the whole content it appears in (a *refold*
-    // of the inline tree), and that refold consults the file handlers of
-    // *whichever* `Parser` is passed to `resolve_references` —
-    // `asciidoc-parser`'s `Content::refold` rebuilds its `RenderContext` from
-    // that argument, not from whatever parsed the document originally. A
-    // paragraph mixing an inline `opts=inline` SVG image with a
+    // Resolving a cross-reference re-renders the whole content it appears in
+    // (a *refold* of the inline tree), and that refold consults the file
+    // handlers the parse was configured with. Since asciidoc-parser 0.32 the
+    // `Document` retains those handlers itself, so `resolve_references` takes
+    // no `Parser`. A paragraph mixing an inline `opts=inline` SVG image with a
     // cross-reference exercises exactly that: resolving the reference forces
-    // the paragraph to refold, so only a `Parser` still carrying the SVG
-    // handler `Options::apply` installed reproduces the embedded `<svg>`;
-    // this locks in why `load_deferred` returns its own `Parser` rather than
-    // leaving the caller to build one (see `load_deferred`'s docs).
+    // the paragraph to refold, and only the SVG handler `Options::apply`
+    // installed for the parse reproduces the embedded `<svg>`.
     #[test]
-    fn load_deferred_resolution_reembeds_svg_through_the_returned_parser() {
-        use asciidoc_parser::{
-            parser::{CatalogResolver, HtmlInlineRenderer},
-            Parser,
-        };
+    fn load_deferred_resolution_reembeds_svg_through_the_retained_handler() {
+        use asciidoc_parser::parser::{CatalogResolver, HtmlInlineRenderer};
 
         let dir =
             std::env::temp_dir().join(format!("adoc-load-deferred-svg-{}", std::process::id()));
@@ -1092,35 +1079,16 @@ mod load_tests {
 
         let opts = Options::new().safe_mode(SafeMode::Unsafe).input_file(&main);
 
-        // Resolving with the `Parser` `load_deferred` itself hands back keeps
-        // the SVG handler `Options::apply` installed from the same
-        // `input_file`, so the paragraph's refold re-embeds the file.
-        let (mut doc, parser) = load_deferred(source, &opts);
+        let mut doc = load_deferred(source, &opts);
         let catalog = doc.catalog().clone();
         let resolver = CatalogResolver::new(&catalog);
-        doc.resolve_references(&resolver, &HtmlInlineRenderer {}, &parser);
+        doc.resolve_references(&resolver, &HtmlInlineRenderer::new());
         let html = convert_document(&doc);
         assert!(
             html.contains("<svg viewBox=\"0 0 4 4\"><circle/></svg>"),
             "{html}"
         );
-
-        // Resolving the *same* deferred parse with a hand-built, unconfigured
-        // `Parser` instead — the workaround `load_deferred` exists to make
-        // unnecessary — silently degrades the already-embedded SVG to its
-        // alt-text fallback on refold, since that bare parser carries no SVG
-        // handler.
-        let (mut bare_doc, _configured_parser) = load_deferred(source, &opts);
-        let bare_catalog = bare_doc.catalog().clone();
-        let bare_resolver = CatalogResolver::new(&bare_catalog);
-        let bare_parser = Parser::default();
-        bare_doc.resolve_references(&bare_resolver, &HtmlInlineRenderer {}, &bare_parser);
-        let degraded_html = convert_document(&bare_doc);
-        assert!(!degraded_html.contains("<svg"), "{degraded_html}");
-        assert!(
-            degraded_html.contains("<span class=\"alt\">Diagram</span>"),
-            "{degraded_html}"
-        );
+        assert!(html.contains("<a href=\"#target\">Section</a>"), "{html}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

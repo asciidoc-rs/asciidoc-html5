@@ -33,7 +33,7 @@
 
 use std::{fs, path::Path};
 
-use asciidoc_parser::{parser::SourceLine, warnings::WarningType};
+use asciidoc_parser::warnings::WarningType;
 
 use crate::{
     convert, convert_with, load, load_with,
@@ -60,7 +60,7 @@ fn assert_warning(input: &str, line: usize, pred: impl Fn(&WarningType) -> bool)
     let doc = load(input);
     let count = doc
         .warnings()
-        .filter(|w| w.source.line() == line && pred(&w.warning))
+        .filter(|w| w.location.line() == line && pred(&w.kind))
         .count();
     assert!(count >= 1, "expected a matching warning at line {line}");
 }
@@ -3507,8 +3507,12 @@ fn error_about_unresolved_preprocessor_directive_on_first_line_of_an_asciidoc_ta
     // the warning instead.
     let cursors: Vec<_> = doc
         .warnings()
-        .filter(|w| matches!(&w.warning, WarningType::IncludeFileNotFound(t) if t == "does-not-exist.adoc"))
-        .map(|w| doc.source_map().original_file_and_line(w.source.line()))
+        .filter(|w| matches!(&w.kind, WarningType::IncludeFileNotFound(t) if t == "does-not-exist.adoc"))
+        .map(|w| {
+            doc.source_map()
+                .original_file_and_line(w.location.line())
+                .map(|origin| (origin.file, origin.line))
+        })
         .collect();
 
     // Clean up before asserting so a failing assertion cannot leak the fixture,
@@ -3516,10 +3520,7 @@ fn error_about_unresolved_preprocessor_directive_on_first_line_of_an_asciidoc_ta
     let _ = fs::remove_dir_all(&dir);
 
     assert!(has_message, "{output}");
-    assert_eq!(
-        cursors,
-        vec![Some(SourceLine(Some(tmp_include_path.to_string()), 5))],
-    );
+    assert_eq!(cursors, vec![Some((Some(tmp_include_path.to_string()), 5))],);
 }
 
 #[test]

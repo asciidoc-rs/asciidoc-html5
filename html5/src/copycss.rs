@@ -53,10 +53,7 @@ pub(crate) struct StylesheetCopy {
 /// stylesheet *linked*, `copycss` enabled, and the `stylesheet` attribute not
 /// disabled — matching Asciidoctor. A custom stylesheet that is a URI (or lives
 /// under a URI `stylesdir`), or whose source cannot be read, yields `None`.
-pub(crate) fn stylesheet_copy(
-    document: &Document<'_>,
-    options: &Options,
-) -> Option<StylesheetCopy> {
+pub(crate) fn stylesheet_copy(document: &Document, options: &Options) -> Option<StylesheetCopy> {
     // Asciidoctor copies the stylesheet only when converting below `secure`;
     // under `secure` the stylesheet is linked but never copied. The parser sets
     // `copycss` by default in every mode, so this safe-mode gate — not the
@@ -94,7 +91,7 @@ pub(crate) fn stylesheet_copy(
 /// unset. A `copycss=<path>` value counts as enabled — the path additionally
 /// names where the stylesheet is read from (see [`read_override`]). A bare
 /// `:copycss!:`, or `copycss` never set, is disabled.
-fn copycss_enabled(document: &Document<'_>) -> bool {
+fn copycss_enabled(document: &Document) -> bool {
     matches!(
         document.attribute_value("copycss"),
         InterpretedValue::Set | InterpretedValue::Value(_)
@@ -104,7 +101,7 @@ fn copycss_enabled(document: &Document<'_>) -> bool {
 /// The plan for copying a *custom* linked stylesheet: its destination web path
 /// (relative to the output directory) paired with the CSS read from its source.
 fn custom_stylesheet_copy(
-    document: &Document<'_>,
+    document: &Document,
     options: &Options,
     stylesheet: &str,
     stylesdir: &str,
@@ -132,7 +129,7 @@ fn custom_stylesheet_copy(
 /// `copycss` (set with no value). This lets a document copy a stylesheet from
 /// one location while linking it under another — Asciidoctor's "copy/link
 /// split".
-fn read_override(document: &Document<'_>) -> Option<String> {
+fn read_override(document: &Document) -> Option<String> {
     match document.attribute_value("copycss") {
         InterpretedValue::Value(path) if !path.is_empty() => Some(path),
         _ => None,
