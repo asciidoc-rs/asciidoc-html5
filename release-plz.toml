@@ -95,7 +95,9 @@ pr_labels = ["release"]
 release_always = false
 # Commit types that trigger a release. `update` covers Dependabot bumps, so a
 # new asciidoc-parser release flows through to a new release of these crates.
-release_commits = "^(feat|fix|update|doc)[(:]"
+# The type may be followed by a `(scope)`, a `!` breaking-change marker, or both
+# before the colon (e.g. `feat(html5):`, `update!:`, `fix(cli)!:`).
+release_commits = "^(feat|fix|update|doc)(\\([^)]*\\))?!?:"
 
 # Unified workspace changelog
 # ----------------------------
