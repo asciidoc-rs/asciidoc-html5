@@ -2846,7 +2846,9 @@ impl Renderer<'_> {
                 SimpleBlockStyle::Literal => self.verbatim(block, "literalblock"),
 
                 // `SimpleBlockStyle` is non-exhaustive; a style this renderer
-                // does not know falls back to the placeholder comment.
+                // does not know falls back to the placeholder comment. Every
+                // style the parser produces today is matched above, so this
+                // arm is unreachable in practice (hence uncovered).
                 _ => self.unsupported(&block.resolved_context()),
             },
             Block::Section(section) => self.section(block, section),
