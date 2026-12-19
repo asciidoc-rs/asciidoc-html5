@@ -2376,7 +2376,7 @@ fn security_max_include_depth_curtails_nested_includes() {
     let doc = load_with(main, &opts);
     assert!(doc.warnings().any(|w| matches!(
         w.kind,
-        asciidoc_parser::warnings::WarningType::MaxIncludeDepthExceeded(_)
+        asciidoc_parser::warnings::WarningKind::MaxIncludeDepthExceeded { .. }
     )));
 
     let _ = std::fs::remove_dir_all(&dir);

@@ -13,7 +13,7 @@
 
 use std::path::PathBuf;
 
-use asciidoc_parser::warnings::WarningType;
+use asciidoc_parser::warnings::WarningKind;
 
 use crate::{convert_with, load_with, Options, SafeMode};
 
@@ -74,9 +74,9 @@ fn convert_secure(src: &str) -> String {
 }
 
 /// The typed warnings raised while loading `src` under the `Safe` safe mode
-/// with the fixtures `base_dir`, as `(WarningType, line)` pairs in source
+/// with the fixtures `base_dir`, as `(WarningKind, line)` pairs in source
 /// order — used to assert the warning an unresolved include emits.
-fn include_warnings(src: &str) -> Vec<(WarningType, usize)> {
+fn include_warnings(src: &str) -> Vec<(WarningKind, usize)> {
     let doc = load_with(
         src,
         &Options::new()

@@ -48,7 +48,7 @@
 //! only. This diverges from Asciidoctor, which treats that condition as fatal
 //! (`invalid byte sequence in UTF-8`); this crate favors recoverable warnings,
 //! so the parser drops the include and records a
-//! `WarningType::IncludeFileNotDecodable` warning instead.
+//! `WarningKind::IncludeFileNotDecodable` warning instead.
 //!
 //! Broadening this beyond ISO-8859-1 and windows-1252 — more hand-rolled
 //! single-byte code pages, or general multi-byte transcoding via a crate such

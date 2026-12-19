@@ -4,11 +4,11 @@
 //! An AsciiDoc processor provides limited validation of internal cross
 //! references. Asciidoctor gates this behind a verbose/pedantic flag; this
 //! crate always collects the condition, surfacing an unresolved same-document
-//! reference as a `WarningType::PossibleInvalidReference` on the loaded
+//! reference as a `WarningKind::PossibleInvalidReference` on the loaded
 //! [`Document`]. The Ruby CLI/API mechanisms for enabling pedantic mode and the
 //! exact logger message format are non-normative.
 
-use asciidoc_parser::warnings::WarningType;
+use asciidoc_parser::warnings::WarningKind;
 
 use crate::{load, tests::sdd::*};
 
@@ -63,7 +63,7 @@ See <<foobar>>.
     let doc = load("See <<foobar>>.\n\n[#foobaz]\n== Foobaz\n");
     assert!(doc
         .warnings()
-        .any(|w| w.kind == WarningType::PossibleInvalidReference("foobar".to_string())));
+        .any(|w| matches!(&w.kind, WarningKind::PossibleInvalidReference { target, .. } if target == "foobar")));
 }
 
 // Asciidoctor's exact logger message format and the same-document scope of

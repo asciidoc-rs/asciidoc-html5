@@ -61,7 +61,7 @@ fn fixture_path(name: &str) -> PathBuf {
 /// Extracts a resolved attribute's string value, panicking if it is not set —
 /// the counterpart to the Ruby suite reading `doc.attr('name')`.
 fn attr_str(doc: &Document, name: &str) -> String {
-    match doc.attribute_value(name) {
+    match doc.attribute_value(name).into_owned() {
         InterpretedValue::Value(v) => v,
         other => panic!("attribute {name:?} is {other:?}, expected a value"),
     }

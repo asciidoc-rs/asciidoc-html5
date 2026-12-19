@@ -11,7 +11,7 @@
 //! with no directive processing. The syntax reference, the resolution rules,
 //! the encoding/BOM normalization, and the empty-line advice are non-normative.
 
-use asciidoc_parser::warnings::WarningType;
+use asciidoc_parser::warnings::WarningKind;
 
 use super::{convert_including, convert_secure, include_warnings};
 use crate::tests::{assert_html::assert_css, sdd::*};
@@ -252,7 +252,7 @@ If you don't want the AsciiDoc processor to emit a warning, but rather drop the 
     assert!(
         warnings
             .iter()
-            .any(|(w, _)| matches!(w, WarningType::IncludeFileNotFound(_))),
+            .any(|(w, _)| matches!(w, WarningKind::IncludeFileNotFound { .. })),
         "{warnings:?}"
     );
 
@@ -268,7 +268,7 @@ If you don't want the AsciiDoc processor to emit a warning, but rather drop the 
     assert!(
         !optional_warnings
             .iter()
-            .any(|(w, _)| matches!(w, WarningType::IncludeFileNotFound(_))),
+            .any(|(w, _)| matches!(w, WarningKind::IncludeFileNotFound { .. })),
         "opts=optional should suppress the not-found warning, got {optional_warnings:?}"
     );
 }

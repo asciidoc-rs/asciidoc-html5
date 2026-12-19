@@ -25,7 +25,7 @@
 //!   covered by `sections_test`, `attribute_list_test`, and `blocks_test`;
 //! - the raw metadata-hash-shape assertion made without a document.
 
-use asciidoc_parser::{document::InterpretedValue, warnings::WarningType, Document};
+use asciidoc_parser::{document::InterpretedValue, warnings::WarningKind, Document};
 
 use crate::{convert, load, load_with, tests::sdd::*, Options};
 
@@ -40,7 +40,7 @@ fn header(header_lines: &str) -> Document {
 /// The resolved string value of a document attribute, or `None` when it is
 /// unset — the `convert`-level analogue of a missing metadata-hash key.
 fn attr(doc: &Document, name: &str) -> Option<String> {
-    match doc.attribute_value(name) {
+    match doc.attribute_value(name).into_owned() {
         InterpretedValue::Value(v) => Some(v),
         _ => None,
     }
@@ -1587,7 +1587,7 @@ fn should_warn_if_inline_anchor_is_already_in_use() {
     // the offending paragraph rather than the anchor line).
     let n = load(input)
         .warnings()
-        .filter(|w| matches!(&w.kind, WarningType::DuplicateId(id) if id == "in-use"))
+        .filter(|w| matches!(&w.kind, WarningKind::DuplicateId { id, .. } if id == "in-use"))
         .count();
     assert_eq!(n, 1);
 }

@@ -37,7 +37,7 @@
 
 use asciidoc_parser::{
     blocks::{FindBlocks, IsBlock},
-    warnings::{WarningSeverity, WarningType},
+    warnings::{WarningKind, WarningSeverity},
 };
 
 use crate::{
@@ -55,7 +55,7 @@ track_file!("ref/asciidoctor/test/blocks_test.rb");
 /// document line `line` — the parse-model counterpart to Asciidoctor's
 /// `assert_message @logger, :WARN, '<stdin>: line N: …'` (the parser reflects
 /// these diagnostics in the document's warnings inventory).
-fn assert_warning(input: &str, line: usize, pred: impl Fn(&WarningType) -> bool) {
+fn assert_warning(input: &str, line: usize, pred: impl Fn(&WarningKind) -> bool) {
     let doc = load(input);
     let count = doc
         .warnings()
@@ -545,7 +545,7 @@ mod comments {
 
         let input = "before comment block\n\n////\ncontent that has been disabled\n\nsupposed to be after comment block, except it got swallowed by block comment\n";
         assert_warning(input, 3, |w| {
-            matches!(w, WarningType::UnterminatedDelimitedBlock)
+            matches!(w, WarningKind::UnterminatedDelimitedBlock)
         });
     }
 
@@ -574,7 +574,7 @@ mod comments {
 
         let input = "before sidebar block\n\n****\n////\ncontent that has been disabled\n****\n\nsupposed to be after sidebar block, except it got swallowed by block comment\n";
         assert_warning(input, 4, |w| {
-            matches!(w, WarningType::UnterminatedDelimitedBlock)
+            matches!(w, WarningKind::UnterminatedDelimitedBlock)
         });
     }
 
@@ -1634,7 +1634,9 @@ mod quote_and_verse_blocks {
         let input = "[verse]\n____\nLa la la <1>\n____\n<1> Not pointing to a callout\n";
         let output = convert(input);
         assert_xpath(&output, r#"//pre[text()="La la la <1>"]"#, 1);
-        assert_warning(input, 5, |w| matches!(w, WarningType::NoCalloutFound(1)));
+        assert_warning(input, 5, |w| {
+            matches!(w, WarningKind::NoCalloutFound { number: 1, .. })
+        });
     }
 
     #[test]
@@ -2268,7 +2270,7 @@ mod example_blocks {
         let output = convert(input);
         assert_xpath(&output, r#"/*[@class="exampleblock"]"#, 1);
         assert_warning(input, 3, |w| {
-            matches!(w, WarningType::UnterminatedDelimitedBlock)
+            matches!(w, WarningKind::UnterminatedDelimitedBlock)
         });
     }
 
@@ -2445,7 +2447,7 @@ mod preformatted_blocks {
         let output = convert(input);
         assert_xpath(&output, r#"/*[@class="listingblock"]"#, 1);
         assert_warning(input, 3, |w| {
-            matches!(w, WarningType::UnterminatedDelimitedBlock)
+            matches!(w, WarningKind::UnterminatedDelimitedBlock)
         });
     }
 
@@ -3775,7 +3777,7 @@ mod math_blocks {
         for input in ["++++\n++++", "[stem]\n++++\n++++"] {
             let doc = load(input);
             let block = doc.child_blocks().next().expect("one top-level block");
-            assert_eq!(block.rendered_html_content(), Some(""), "{input}");
+            assert_eq!(block.rendered_content(), Some(""), "{input}");
         }
     }
 
@@ -4466,7 +4468,7 @@ mod custom_blocks {
         // by the debug-message test below — which Asciidoctor logs at DEBUG,
         // below the default WARN threshold that `assert_empty @logger.messages`
         // checks. So the WARN-level counterpart is "no `Warning`-severity
-        // diagnostics" (`WarningType::severity()` is public as of
+        // diagnostics" (`WarningKind::severity()` is public as of
         // asciidoc-parser 0.29.6).
         let input = "[foo]\n--\nbar\n--\n";
         let warn_level = load(input)
@@ -4506,7 +4508,7 @@ mod custom_blocks {
         assert_warning("[foo]\n--\nbar\n--\n", 2, |w| {
             matches!(
                 w,
-                WarningType::UnknownBlockStyle(context, style)
+                WarningKind::UnknownBlockStyle { context, style, .. }
                     if context == "open" && style == "foo"
             )
         });
@@ -4595,7 +4597,7 @@ mod metadata {
         );
 
         assert_warning(input, 2, |w| {
-            matches!(w, WarningType::Level0SectionHeadingNotSupported)
+            matches!(w, WarningKind::Level0SectionHeadingNotSupported)
         });
     }
 
@@ -5946,7 +5948,7 @@ width="500px" height="500px">
         // bogus"; asciidoc-parser surfaces the same as a
         // SkippingReferenceToMissingAttribute.
         assert!(load(input).warnings().any(
-            |w| w.kind == WarningType::SkippingReferenceToMissingAttribute("bogus".to_string())
+            |w| matches!(&w.kind, WarningKind::SkippingReferenceToMissingAttribute { name, .. } if name == "bogus")
         ));
     }
 
@@ -6004,7 +6006,7 @@ width="500px" height="500px">
         assert_css(&html, "h2", 1);
         assert!(!html.contains("== Section Title"), "{html}");
         assert!(load(input).warnings().any(
-            |w| w.kind == WarningType::SkippingReferenceToMissingAttribute("bogus".to_string())
+            |w| matches!(&w.kind, WarningKind::SkippingReferenceToMissingAttribute { name, .. } if name == "bogus")
         ));
     }
 

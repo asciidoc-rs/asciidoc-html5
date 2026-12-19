@@ -46,7 +46,7 @@ Likewise, you can assign an ID to a list item by using an anchor (`[[]]`) at the
 );
 
 mod valid_id_characters {
-    use asciidoc_parser::warnings::WarningType;
+    use asciidoc_parser::warnings::WarningKind;
 
     use crate::{
         convert, load,
@@ -75,7 +75,7 @@ All the language requires in this case is that the value be non-empty.
 
         assert!(
             doc.warnings()
-                .any(|w| w.kind == WarningType::EmptyBlockAnchorName),
+                .any(|w| w.kind == WarningKind::EmptyBlockAnchorName),
             "an empty block anchor should be rejected with a warning",
         );
 
@@ -141,7 +141,7 @@ install the gem
         let doc = load("[[3 blind mice]]\nThis paragraph gets a lot of attention.");
         assert!(
             doc.warnings()
-                .any(|w| w.kind == WarningType::InvalidBlockAnchorName),
+                .any(|w| w.kind == WarningKind::InvalidBlockAnchorName),
             "a block anchor containing spaces should be rejected with a warning",
         );
 

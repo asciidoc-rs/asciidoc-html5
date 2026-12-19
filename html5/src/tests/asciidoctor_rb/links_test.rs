@@ -19,7 +19,7 @@
 //! A Ruby logger claim ports the same way: `assert_message logger, :INFO,
 //! 'possible invalid reference: …'` and `assert_empty logger` are checked
 //! against [`Document::warnings`](crate::Document::warnings) — a possible-
-//! invalid-reference message maps to `WarningType::PossibleInvalidReference`.
+//! invalid-reference message maps to `WarningKind::PossibleInvalidReference`.
 //! (This crate collects that warning unconditionally, whereas Asciidoctor emits
 //! it only under the verbose mode the Ruby tests enter with `in_verbose_mode`.)
 //!
@@ -43,7 +43,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use asciidoc_parser::warnings::WarningType;
+use asciidoc_parser::warnings::WarningKind;
 
 use crate::{
     convert, convert_document, convert_with, load, load_file_with, load_with,
@@ -2901,7 +2901,7 @@ fn xref_using_angled_bracket_syntax_with_path_which_has_been_included_in_this_do
     );
     assert!(doc
         .warnings()
-        .any(|w| w.kind == WarningType::PossibleInvalidReference("about".to_string())));
+        .any(|w| matches!(&w.kind, WarningKind::PossibleInvalidReference { target, .. } if target == "about")));
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -2953,7 +2953,7 @@ fn xref_using_angled_bracket_syntax_with_nested_path_which_has_been_included_in_
     );
     assert!(doc
         .warnings()
-        .any(|w| w.kind == WarningType::PossibleInvalidReference("about".to_string())));
+        .any(|w| matches!(&w.kind, WarningKind::PossibleInvalidReference { target, .. } if target == "about")));
 
     let _ = fs::remove_dir_all(&dir);
 }
@@ -3366,7 +3366,7 @@ fn should_warn_and_create_link_if_verbose_flag_is_set_and_reference_is_not_found
     );
     assert!(doc
         .warnings()
-        .any(|w| w.kind == WarningType::PossibleInvalidReference("foobaz".to_string())));
+        .any(|w| matches!(&w.kind, WarningKind::PossibleInvalidReference { target, .. } if target == "foobaz")));
 }
 
 #[test]
@@ -3443,7 +3443,7 @@ fn should_warn_and_create_link_if_verbose_flag_is_set_and_reference_using_notati
     );
     assert!(doc
         .warnings()
-        .any(|w| w.kind == WarningType::PossibleInvalidReference("foobaz".to_string())));
+        .any(|w| matches!(&w.kind, WarningKind::PossibleInvalidReference { target, .. } if target == "foobaz")));
 }
 
 #[test]
@@ -3645,7 +3645,7 @@ fn should_warn_and_create_link_if_debug_mode_is_enabled_inter_document_xref_poin
     );
     assert!(doc
         .warnings()
-        .any(|w| w.kind == WarningType::PossibleInvalidReference("foobaz".to_string())));
+        .any(|w| matches!(&w.kind, WarningKind::PossibleInvalidReference { target, .. } if target == "foobaz")));
 }
 
 #[test]

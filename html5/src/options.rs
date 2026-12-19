@@ -58,7 +58,7 @@ use std::{
 use asciidoc_parser::{
     parser::{
         DocinfoContext, DocinfoFileHandler, IncludeContext, IncludeFileHandler, IncludeResolution,
-        IntrinsicAttributeOptions, ModificationContext, RenderContext, SvgFileHandler,
+        IntrinsicAttributeOptions, ModificationContext, SvgContext, SvgFileHandler,
     },
     Parser, ReferenceTime, SafeMode,
 };
@@ -296,8 +296,8 @@ impl DocinfoFileHandler for DynDocinfoFileHandler {
 struct DynSvgFileHandler(Arc<dyn SvgFileHandler + Send + Sync>);
 
 impl SvgFileHandler for DynSvgFileHandler {
-    fn resolve_svg(&self, target: &str, context: &RenderContext) -> Option<String> {
-        self.0.resolve_svg(target, context)
+    fn resolve_svg(&self, context: &SvgContext<'_>) -> Option<String> {
+        self.0.resolve_svg(context)
     }
 }
 
@@ -2482,7 +2482,7 @@ mod tests {
         use asciidoc_parser::{
             parser::{
                 DocinfoContext, DocinfoFileHandler, IncludeContent, IncludeContext,
-                IncludeFileHandler, IncludeResolution, RenderContext, SvgFileHandler,
+                IncludeFileHandler, IncludeResolution, SvgContext, SvgFileHandler,
             },
             SafeMode,
         };
@@ -2561,8 +2561,8 @@ mod tests {
         struct FixedSvgHandler;
 
         impl SvgFileHandler for FixedSvgHandler {
-            fn resolve_svg(&self, target: &str, _context: &RenderContext) -> Option<String> {
-                (target == "diagram.svg")
+            fn resolve_svg(&self, context: &SvgContext<'_>) -> Option<String> {
+                (context.target() == "diagram.svg")
                     .then(|| "<svg><title>from catalog</title></svg>".to_owned())
             }
         }

@@ -21,7 +21,7 @@ use std::{
 use asciidoc_html5::{AssetWriter, DirAssetWriter, Document, Options, ReferenceTime, SafeMode};
 use asciidoc_parser::{
     parser::SourceLine,
-    warnings::{Warning, WarningType},
+    warnings::{Warning, WarningKind},
 };
 use clap::{CommandFactory, Parser};
 
@@ -1576,11 +1576,11 @@ impl LogLevel {
 /// named here is a warning; the parser's warning set is `non_exhaustive`, so a
 /// newly-recognized condition defaults to `Warn` (printed by default) until it
 /// is deliberately reclassified.
-fn warning_severity(warning: &WarningType) -> LogLevel {
+fn warning_severity(warning: &WarningKind) -> LogLevel {
     match warning {
-        WarningType::SkippingReferenceToMissingAttribute(_)
-        | WarningType::IncludeDroppedDueToMissingAttribute(_)
-        | WarningType::PossibleInvalidReference(_) => LogLevel::Info,
+        WarningKind::SkippingReferenceToMissingAttribute { .. }
+        | WarningKind::IncludeDroppedDueToMissingAttribute { .. }
+        | WarningKind::PossibleInvalidReference { .. } => LogLevel::Info,
         _ => LogLevel::Warn,
     }
 }
