@@ -93,7 +93,7 @@ pub(crate) fn stylesheet_copy(document: &Document, options: &Options) -> Option<
 /// `:copycss!:`, or `copycss` never set, is disabled.
 fn copycss_enabled(document: &Document) -> bool {
     matches!(
-        document.attribute_value("copycss"),
+        &*document.attribute_value("copycss"),
         InterpretedValue::Set | InterpretedValue::Value(_)
     )
 }
@@ -130,7 +130,7 @@ fn custom_stylesheet_copy(
 /// one location while linking it under another — Asciidoctor's "copy/link
 /// split".
 fn read_override(document: &Document) -> Option<String> {
-    match document.attribute_value("copycss") {
+    match document.attribute_value("copycss").into_owned() {
         InterpretedValue::Value(path) if !path.is_empty() => Some(path),
         _ => None,
     }

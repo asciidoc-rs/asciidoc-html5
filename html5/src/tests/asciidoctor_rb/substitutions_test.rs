@@ -37,7 +37,7 @@
 //! * Server-side source-highlighting backends (**coderay**, **pygments**) are
 //!   not planned — the renderer never tokenizes source into highlighted markup.
 
-use asciidoc_parser::warnings::WarningType;
+use asciidoc_parser::warnings::WarningKind;
 
 use crate::{
     convert, convert_with, load, load_with,
@@ -3725,9 +3725,9 @@ mod macros {
 
         assert_eq!(subs("Sentence text.footnote:ex1[]"), "Sentence text.<sup class=\"footnoteref red\" title=\"Unresolved footnote reference.\">[ex1]</sup>");
         let doc = load("Sentence text.footnote:ex1[]");
-        assert!(doc
-            .warnings()
-            .any(|w| w.kind == WarningType::InvalidFootnoteReference("ex1".to_string())));
+        assert!(doc.warnings().any(
+            |w| matches!(&w.kind, WarningKind::InvalidFootnoteReference { id, .. } if id == "ex1")
+        ));
     }
 
     #[test]
@@ -3749,7 +3749,7 @@ mod macros {
         let doc = load("Sentence text.footnoteref:[fn1,Commentary on this sentence.]");
         assert!(doc
             .warnings()
-            .any(|w| matches!(w.kind, WarningType::DeprecatedFootnoterefMacro(_))));
+            .any(|w| matches!(w.kind, WarningKind::DeprecatedFootnoterefMacro { .. })));
     }
 
     // Defines and references a footnote (`footnote:sub[…]` /
@@ -5750,8 +5750,7 @@ mod passthroughs {
             "pass:bogus[++]",
             &Options::new().attribute("stem", "asciimath"),
         );
-        assert!(doc.warnings().any(|w| w.kind
-            == WarningType::InvalidSubstitutionTypeForPassthroughMacro("bogus".to_string())));
+        assert!(doc.warnings().any(|w| matches!(&w.kind, WarningKind::InvalidSubstitutionTypeForPassthroughMacro { subs, .. } if subs == "bogus")));
     }
 
     // Drives `extract_passthroughs`/`restore_passthroughs` on empty content
@@ -6713,8 +6712,7 @@ mod passthroughs {
             );
             assert!(doc
                 .warnings()
-                .any(|w| w.kind
-                    == WarningType::InvalidSubstitutionTypeForStemMacro("bogus".to_string())));
+                .any(|w| matches!(&w.kind, WarningKind::InvalidSubstitutionTypeForStemMacro { subs, .. } if subs == "bogus")));
         }
 
         non_normative!(

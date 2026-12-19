@@ -45,7 +45,7 @@
 //!
 //! Asciidoctor's `INFO`-level "dropping line containing reference to missing
 //! attribute" messages (asserted with `assert_message @logger, :INFO, …`) map
-//! to `WarningType::SkippingReferenceToMissingAttribute` on the loaded
+//! to `WarningKind::SkippingReferenceToMissingAttribute` on the loaded
 //! document (asciidoc-parser 0.29.1 surfaces these for both header attribute
 //! values and body content).
 //!
@@ -54,7 +54,7 @@
 //! its subject is the attribute-name space collapse, so the body swaps the
 //! setext doctitle for the equivalent ATX (`= …`) header.
 
-use asciidoc_parser::{document::InterpretedValue, warnings::WarningType};
+use asciidoc_parser::{document::InterpretedValue, warnings::WarningKind};
 
 use crate::{
     convert, convert_with, load, load_with,
@@ -77,7 +77,7 @@ fn val(s: &str) -> InterpretedValue {
 /// the counterpart to Asciidoctor's
 /// `document_from_string(src).attributes[name]`.
 fn value_of(src: &str, name: &str) -> InterpretedValue {
-    load(src).attribute_value(name)
+    load(src).attribute_value(name).into_owned()
 }
 
 /// Renders `input` as a standalone document — the counterpart to Asciidoctor's
@@ -511,8 +511,7 @@ mod assignment {
         // 0.29.1, #1011).
         assert!(doc
             .warnings()
-            .any(|w| w.kind
-                == WarningType::SkippingReferenceToMissingAttribute("version".to_string())));
+            .any(|w| matches!(&w.kind, WarningKind::SkippingReferenceToMissingAttribute { name, .. } if name == "version")));
     }
 
     #[test]
@@ -540,8 +539,7 @@ mod assignment {
         assert_eq!(doc.attribute_value("release"), val(""));
         assert!(doc
             .warnings()
-            .any(|w| w.kind
-                == WarningType::SkippingReferenceToMissingAttribute("version".to_string())));
+            .any(|w| matches!(&w.kind, WarningKind::SkippingReferenceToMissingAttribute { name, .. } if name == "version")));
     }
 
     #[test]
@@ -1558,8 +1556,7 @@ mod interpolation {
         refute_includes(&output, "blah blah");
         assert!(load(input)
             .warnings()
-            .any(|w| w.kind
-                == WarningType::SkippingReferenceToMissingAttribute("foobarbaz".to_string())));
+            .any(|w| matches!(&w.kind, WarningKind::SkippingReferenceToMissingAttribute { name, .. } if name == "foobarbaz")));
     }
 
     #[test]
@@ -1612,8 +1609,7 @@ mod interpolation {
         let output = convert(input);
         assert_includes(&output, "Line 1");
         refute_includes(&output, "Line 2");
-        assert!(load(input).warnings().any(|w| w.kind
-            == WarningType::SkippingReferenceToMissingAttribute("bogus-attribute".to_string())));
+        assert!(load(input).warnings().any(|w| matches!(&w.kind, WarningKind::SkippingReferenceToMissingAttribute { name, .. } if name == "bogus-attribute")));
     }
 
     #[test]
@@ -1890,7 +1886,7 @@ mod interpolation {
         // warning.
         assert!(doc
             .warnings()
-            .any(|w| w.kind == WarningType::UnterminatedDelimitedBlock));
+            .any(|w| w.kind == WarningKind::UnterminatedDelimitedBlock));
     }
 
     #[test]

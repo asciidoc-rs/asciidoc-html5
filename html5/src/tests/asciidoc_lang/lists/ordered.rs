@@ -89,7 +89,7 @@ But there's a reason for it.
     let out_of_sequence = doc.warnings().any(|w| {
         matches!(
             &w.kind,
-            asciidoc_parser::warnings::WarningType::ListItemOutOfSequence(expected, actual)
+            asciidoc_parser::warnings::WarningKind::ListItemOutOfSequence { expected, actual, .. }
                 if expected == "3" && actual == "5"
         )
     });

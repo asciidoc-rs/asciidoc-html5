@@ -235,7 +235,7 @@ fn anchor_open_len(rest: &str) -> Option<usize> {
 /// Reads an unsigned-integer document attribute, falling back to `default` when
 /// it is unset or does not parse.
 fn attribute_usize(document: &Document, name: &str, default: usize) -> usize {
-    match document.attribute_value(name) {
+    match &*document.attribute_value(name) {
         InterpretedValue::Value(value) => value.parse().unwrap_or(default),
         _ => default,
     }

@@ -23,8 +23,8 @@ parse time, then immediately folds it to HTML through its default
 every block's content and every title is **already an Asciidoctor-compatible
 inline HTML fragment** — `<strong>`, `<em>`, `<code>`, `<a href>`, `<mark>`,
 resolved cross references, escaped special characters, and so on — delivered as
-a finished `&str` ([`Content::rendered_html`], surfaced on blocks as
-[`IsBlock::rendered_html_content`]). The inline AST itself exists inside the
+a finished `&str` ([`Content::rendered`], surfaced on blocks as
+[`IsBlock::rendered_content`]). The inline AST itself exists inside the
 parser ([`Content::inlines`]); this crate never walks it directly, only the
 HTML it folds to.
 
@@ -240,7 +240,7 @@ standalone even when piping. Embedded output emits no stylesheet, so the
 ## Content models, ids, roles, titles
 
 - **Content models.** [`ContentModel`] tells us *how* a block carries content:
-  `Simple`/`Verbatim`/`Raw` blocks expose text via `rendered_html_content()`;
+  `Simple`/`Verbatim`/`Raw` blocks expose text via `rendered_content()`;
   `Compound` blocks expose children via `nested_blocks()`; `Empty` blocks
   (images, breaks) carry neither; `Table` is its own fixed structure. The
   renderer keys most leaf-vs-container decisions off the variant, but the content
@@ -266,7 +266,7 @@ standalone even when piping. Embedded output emits no stylesheet, so the
 
 ## Escaping model
 
-- Block **content** (`rendered_html_content()`) and **titles** (`title()`) are
+- Block **content** (`rendered_content()`) and **titles** (`title()`) are
   already HTML with substitutions applied — emitted verbatim.
 - Values **this crate** injects into attributes — ids, roles, and a block image's
   `src`/`alt`/dimensions and link `href` — are escaped with
@@ -473,12 +473,12 @@ depends on:
 [`IsBlock::title`]: asciidoc_parser::blocks::IsBlock::title
 [`IsBlock::caption`]: asciidoc_parser::blocks::IsBlock::caption
 [`IsBlock::number`]: asciidoc_parser::blocks::IsBlock::number
-[`IsBlock::rendered_html_content`]: asciidoc_parser::blocks::IsBlock::rendered_html_content
+[`IsBlock::rendered_content`]: asciidoc_parser::blocks::IsBlock::rendered_content
 [`IsBlock::resolved_context`]: asciidoc_parser::blocks::IsBlock::resolved_context
 [`IsBlock::nested_blocks`]: asciidoc_parser::blocks::IsBlock::nested_blocks
 [`SectionBlock::id`]: asciidoc_parser::blocks::SectionBlock
 [`SectionType::Discrete`]: asciidoc_parser::blocks::SectionType
-[`Content::rendered_html`]: asciidoc_parser::content::Content::rendered_html
+[`Content::rendered`]: asciidoc_parser::content::Content::rendered
 [`Content::inlines`]: asciidoc_parser::content::Content::inlines
 [`Catalog`]: asciidoc_parser::document::Catalog
 [`HtmlInlineRenderer`]: asciidoc_parser::parser::HtmlInlineRenderer

@@ -30,7 +30,7 @@
 use std::path::{Path, PathBuf};
 
 use asciidoc_parser::{
-    parser::{RenderContext, SvgFileHandler},
+    parser::{SvgContext, SvgFileHandler},
     SafeMode,
 };
 
@@ -69,8 +69,8 @@ impl FsSvgFileHandler {
 }
 
 impl SvgFileHandler for FsSvgFileHandler {
-    fn resolve_svg(&self, target: &str, _context: &RenderContext) -> Option<String> {
-        read_svg_file(&self.base_dir, self.safe, target)
+    fn resolve_svg(&self, context: &SvgContext<'_>) -> Option<String> {
+        read_svg_file(&self.base_dir, self.safe, context.target())
     }
 }
 
@@ -310,9 +310,10 @@ mod tests {
     /// Resolves `target` the way [`FsSvgFileHandler`] anchored at `dir` under
     /// `safe` would.
     ///
-    /// [`SvgFileHandler::resolve_svg`] takes a
-    /// [`RenderContext`](asciidoc_parser::parser::RenderContext), which only
-    /// the parser can construct, so these tests drive the reading path the
+    /// [`SvgFileHandler::resolve_svg`] takes an
+    /// [`SvgContext`](asciidoc_parser::parser::SvgContext), which is built
+    /// from a [`RenderContext`](asciidoc_parser::parser::RenderContext) that
+    /// only the parser can construct, so these tests drive the reading path the
     /// impl delegates to instead. The impl is that delegation and nothing
     /// else; the wiring itself is covered end to end by the inline-SVG
     /// rendering tests.

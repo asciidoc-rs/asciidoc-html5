@@ -37,7 +37,7 @@
 //!   xpath subset does not implement, and a following-heading test that needs
 //!   setext (`~~~~`) section parsing `asciidoc-parser` does not provide.
 
-use asciidoc_parser::warnings::WarningType;
+use asciidoc_parser::warnings::WarningKind;
 
 use crate::{
     convert, convert_with, load,
@@ -67,7 +67,7 @@ fn assert_out_of_sequence_warning(input: &str, line: usize, expected: &str, actu
             w.location.line() == line
                 && matches!(
                     &w.kind,
-                    WarningType::ListItemOutOfSequence(e, a) if e == expected && a == actual
+                    WarningKind::ListItemOutOfSequence { expected: e, actual: a, .. } if e == expected && a == actual
                 )
         })
         .count();
@@ -87,7 +87,7 @@ fn assert_no_callout_warning(input: &str, line: usize, number: usize) {
         .warnings()
         .filter(|w| {
             w.location.line() == line
-                && matches!(&w.kind, WarningType::NoCalloutFound(n) if *n == number)
+                && matches!(&w.kind, WarningKind::NoCalloutFound { number: n, .. } if *n == number)
         })
         .count();
     assert_eq!(
@@ -108,7 +108,7 @@ fn assert_callout_out_of_sequence_warning(input: &str, line: usize, expected: us
             w.location.line() == line
                 && matches!(
                     &w.kind,
-                    WarningType::CalloutListItemOutOfSequence(e, g) if *e == expected && *g == got
+                    WarningKind::CalloutListItemOutOfSequence { expected: e, actual: g, .. } if *e == expected && *g == got
                 )
         })
         .count();
@@ -3884,7 +3884,7 @@ Item one, paragraph two"]"#,
             );
             let doc = load(input);
             assert!(doc.warnings().any(|w| w.location.line() == 3
-                && matches!(w.kind, WarningType::UnterminatedDelimitedBlock)));
+                && matches!(w.kind, WarningKind::UnterminatedDelimitedBlock)));
         }
 
         non_normative!(

@@ -9,7 +9,7 @@
 //! `convert` and `load().warnings()`). Only the title and section heading are
 //! non-normative.
 
-use asciidoc_parser::warnings::WarningType;
+use asciidoc_parser::warnings::WarningKind;
 
 use crate::{
     convert, load,
@@ -89,7 +89,7 @@ However, the processor will issue a warning if a matching closing delimiter is n
     let doc = load(source);
     assert!(
         doc.warnings()
-            .any(|w| w.kind == WarningType::UnterminatedDelimitedBlock),
+            .any(|w| w.kind == WarningKind::UnterminatedDelimitedBlock),
         "an unterminated delimited block should emit a warning",
     );
 }

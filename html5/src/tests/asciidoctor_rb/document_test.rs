@@ -74,7 +74,7 @@ fn fixture_path(name: &str) -> PathBuf {
 /// Reads a document attribute as a resolved string value, if it has one — the
 /// counterpart to the Ruby suite reading `doc.attr('name')`.
 fn attr_str(doc: &Document, name: &str) -> Option<String> {
-    match doc.attribute_value(name) {
+    match doc.attribute_value(name).into_owned() {
         InterpretedValue::Value(v) => Some(v),
         InterpretedValue::Set | InterpretedValue::Unset => None,
     }

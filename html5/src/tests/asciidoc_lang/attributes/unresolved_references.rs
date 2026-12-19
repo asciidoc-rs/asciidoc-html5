@@ -44,7 +44,7 @@ You'll want to think about how you want the processor to handle these situations
 );
 
 mod missing {
-    use asciidoc_parser::warnings::{WarningSeverity, WarningType};
+    use asciidoc_parser::warnings::{WarningKind, WarningSeverity};
 
     use super::*;
     use crate::{convert, convert_with, load, load_with, Options};
@@ -123,8 +123,7 @@ Here's how the line is handled in each case, assuming the `name` attribute is no
         );
         assert!(
             doc.warnings()
-                .any(|w| w.kind
-                    == WarningType::SkippingReferenceToMissingAttribute("name".to_string())),
+                .any(|w| matches!(&w.kind, WarningKind::SkippingReferenceToMissingAttribute { name, .. } if name == "name")),
             "the `warn` setting should emit a missing-attribute warning",
         );
     }
@@ -187,8 +186,7 @@ It's up to the application code to decide how and when to terminate the applicat
         assert!(
             doc.warnings()
                 .any(|w| w.kind.severity() == WarningSeverity::Warning
-                    && w.kind
-                        == WarningType::SkippingReferenceToMissingAttribute("name".to_string())),
+                    && matches!(&w.kind, WarningKind::SkippingReferenceToMissingAttribute { name, .. } if name == "name")),
             "a Warning-severity missing-attribute diagnostic should be reported",
         );
     }

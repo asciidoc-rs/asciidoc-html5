@@ -28,7 +28,7 @@
 //! Warnings are checked against the document warnings inventory via
 //! [`count_warnings`]; catalog registration via `load(..).catalog()`.
 
-use asciidoc_parser::warnings::WarningType;
+use asciidoc_parser::warnings::WarningKind;
 
 use crate::{
     convert, convert_with, load, load_with,
@@ -52,7 +52,7 @@ fn convert_standalone(input: &str) -> String {
 /// — the rendered-pipeline counterpart to Asciidoctor's `assert_message
 /// @logger, :WARN, …`. (The parser reflects these diagnostics in the document's
 /// warnings inventory.)
-fn count_warnings(input: &str, pred: impl Fn(&WarningType) -> bool) -> usize {
+fn count_warnings(input: &str, pred: impl Fn(&WarningKind) -> bool) -> usize {
     load(input).warnings().filter(|w| pred(&w.kind)).count()
 }
 
@@ -1029,7 +1029,7 @@ mod ids {
         assert_eq!(
             count_warnings(
                 input,
-                |w| matches!(w, WarningType::DuplicateId(id) if id == "install")
+                |w| matches!(w, WarningKind::DuplicateId { id, .. } if id == "install")
             ),
             1
         );
@@ -1075,7 +1075,7 @@ mod ids {
         assert_eq!(
             count_warnings(
                 input,
-                |w| matches!(w, WarningType::DuplicateId(id) if id == "_do_not_repeat_yourself")
+                |w| matches!(w, WarningKind::DuplicateId { id, .. } if id == "_do_not_repeat_yourself")
             ),
             1
         );
@@ -1124,7 +1124,7 @@ mod ids {
         assert_eq!(
             count_warnings(
                 input,
-                |w| matches!(w, WarningType::DuplicateId(id) if id == "install")
+                |w| matches!(w, WarningKind::DuplicateId { id, .. } if id == "install")
             ),
             1
         );
@@ -2221,7 +2221,11 @@ mod nesting {
         assert_eq!(
             count_warnings(input, |w| matches!(
                 w,
-                WarningType::SectionHeadingLevelSkipped(1, 3)
+                WarningKind::SectionHeadingLevelSkipped {
+                    expected: 1,
+                    found: 3,
+                    ..
+                }
             )),
             1
         );
@@ -2310,7 +2314,14 @@ mod nesting {
         assert_eq!(
             load_with(input, &opts)
                 .warnings()
-                .filter(|w| matches!(w.kind, WarningType::SectionHeadingLevelSkipped(2, 4)))
+                .filter(|w| matches!(
+                    w.kind,
+                    WarningKind::SectionHeadingLevelSkipped {
+                        expected: 2,
+                        found: 4,
+                        ..
+                    }
+                ))
                 .count(),
             1
         );
@@ -2379,21 +2390,21 @@ mod nesting {
         assert_eq!(
             count_warnings(input, |w| matches!(
                 w,
-                WarningType::SpecialSectionCannotHaveNestedSections(_)
+                WarningKind::SpecialSectionCannotHaveNestedSections { .. }
             )),
             2
         );
         assert_eq!(
             count_warnings(input, |w| matches!(
                 w,
-                WarningType::SpecialSectionCannotHaveNestedSections(s) if s.as_str() == "glossary"
+                WarningKind::SpecialSectionCannotHaveNestedSections { style: s, .. } if s.as_str() == "glossary"
             )),
             1
         );
         assert_eq!(
             count_warnings(input, |w| matches!(
                 w,
-                WarningType::SpecialSectionCannotHaveNestedSections(s) if s.as_str() == "bibliography"
+                WarningKind::SpecialSectionCannotHaveNestedSections { style: s, .. } if s.as_str() == "bibliography"
             )),
             1
         );
@@ -7404,7 +7415,7 @@ mod book_doctype {
         assert_eq!(
             count_warnings(input, |w| matches!(
                 w,
-                WarningType::Level0SectionHeadingNotSupported
+                WarningKind::Level0SectionHeadingNotSupported
             )),
             1
         );

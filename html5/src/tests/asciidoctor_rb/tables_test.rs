@@ -33,7 +33,7 @@
 
 use std::{fs, path::Path};
 
-use asciidoc_parser::warnings::WarningType;
+use asciidoc_parser::warnings::WarningKind;
 
 use crate::{
     convert, convert_with, load, load_with,
@@ -56,7 +56,7 @@ fn convert_standalone(input: &str) -> String {
 /// Asserts that loading `input` surfaces at least one warning of `pred` on
 /// document `line` — the parse-model counterpart of Asciidoctor's
 /// `assert_message @logger, :ERROR/:WARN, '<stdin>: line N: …'`.
-fn assert_warning(input: &str, line: usize, pred: impl Fn(&WarningType) -> bool) {
+fn assert_warning(input: &str, line: usize, pred: impl Fn(&WarningKind) -> bool) {
     let doc = load(input);
     let count = doc
         .warnings()
@@ -576,7 +576,7 @@ fn should_auto_recover_with_warning_if_missing_leading_separator_on_first_cell()
     assert_xpath(&output, r#"/table/tbody/tr[1]/td[3]/p[text()="a"]"#, 1);
     assert_xpath(&output, r#"/table/tbody/tr[1]/td[4]/p[text()="there"]"#, 1);
     assert_warning(input, 2, |w| {
-        matches!(w, WarningType::TableMissingLeadingSeparator)
+        matches!(w, WarningKind::TableMissingLeadingSeparator)
     });
 }
 
@@ -2446,7 +2446,7 @@ fn should_drop_row_but_preserve_remaining_rows_after_cell_with_colspan_exceeds_n
     assert_css(&output, "table tr", 1);
     assert_xpath(&output, r#"/table/tbody/tr/td[1]/p[text()="B"]"#, 1);
     assert_warning(input, 3, |w| {
-        matches!(w, WarningType::TableCellExceedsColumnCount)
+        matches!(w, WarningKind::TableCellExceedsColumnCount)
     });
 }
 
@@ -2478,7 +2478,7 @@ fn should_drop_last_row_if_last_cell_in_table_has_colspan_that_exceeds_specified
     assert_css(&output, "table", 1);
     assert_css(&output, "table *", 0);
     assert_warning(input, 3, |w| {
-        matches!(w, WarningType::TableCellExceedsColumnCount)
+        matches!(w, WarningKind::TableCellExceedsColumnCount)
     });
 }
 
@@ -2512,7 +2512,7 @@ fn should_drop_last_row_if_last_cell_in_table_has_colspan_that_exceeds_implicit_
     assert_css(&output, "table tr", 1);
     assert_xpath(&output, r#"/table/tbody/tr/td[1]/p[text()="a"]"#, 1);
     assert_warning(input, 3, |w| {
-        matches!(w, WarningType::TableCellExceedsColumnCount)
+        matches!(w, WarningKind::TableCellExceedsColumnCount)
     });
 }
 
@@ -2546,7 +2546,7 @@ fn should_take_colspan_into_account_when_taking_cells_for_row() {
     assert_css(&output, "table tr", 1);
     assert_css(&output, "table tr td", 7);
     assert_warning(input, 3, |w| {
-        matches!(w, WarningType::TableCellExceedsColumnCount)
+        matches!(w, WarningKind::TableCellExceedsColumnCount)
     });
 }
 
@@ -2579,7 +2579,7 @@ fn should_drop_incomplete_row_at_end_of_table_and_log_an_error() {
     assert_css(&output, "table", 1);
     assert_css(&output, "table tr", 2);
     assert_warning(input, 5, |w| {
-        matches!(w, WarningType::TableIncompleteRowAtEndOfTable)
+        matches!(w, WarningKind::TableIncompleteRowAtEndOfTable)
     });
 }
 
@@ -3507,7 +3507,7 @@ fn error_about_unresolved_preprocessor_directive_on_first_line_of_an_asciidoc_ta
     // the warning instead.
     let cursors: Vec<_> = doc
         .warnings()
-        .filter(|w| matches!(&w.kind, WarningType::IncludeFileNotFound(t) if t == "does-not-exist.adoc"))
+        .filter(|w| matches!(&w.kind, WarningKind::IncludeFileNotFound { target: t, .. } if t == "does-not-exist.adoc"))
         .map(|w| {
             doc.source_map()
                 .original_file_and_line(w.location.line())
@@ -4213,7 +4213,7 @@ fn should_warn_if_table_block_is_not_terminated() {
     let output = convert(input);
     assert_xpath(&output, "/table", 1);
     assert_warning(input, 3, |w| {
-        matches!(w, WarningType::UnterminatedDelimitedBlock)
+        matches!(w, WarningKind::UnterminatedDelimitedBlock)
     });
 }
 
@@ -4253,7 +4253,7 @@ fn should_show_correct_line_number_in_warning_about_unterminated_block_inside_as
     let output = convert(input);
     assert_xpath(&output, "//ul//table", 1);
     assert_warning(input, 9, |w| {
-        matches!(w, WarningType::UnterminatedDelimitedBlock)
+        matches!(w, WarningKind::UnterminatedDelimitedBlock)
     });
 }
 
@@ -4596,7 +4596,7 @@ fn should_log_error_but_not_crash_if_cell_data_has_unclosed_quote() {
     assert_css(&output, "table td", 4);
     assert_xpath(&output, "(/table/td)[4]/p", 0);
     assert_warning(input, 3, |w| {
-        matches!(w, WarningType::TableCsvDataHasUnclosedQuote)
+        matches!(w, WarningKind::TableCsvDataHasUnclosedQuote)
     });
 }
 

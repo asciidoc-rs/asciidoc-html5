@@ -43,7 +43,7 @@
 
 use std::path::PathBuf;
 
-use asciidoc_parser::warnings::WarningType;
+use asciidoc_parser::warnings::WarningKind;
 
 use crate::{
     convert, convert_with, load_with,
@@ -78,9 +78,9 @@ fn convert_safe_with_fixtures(src: &str) -> String {
 }
 
 /// The typed warnings raised while loading `src` under the `Safe` safe mode
-/// with the fixtures `base_dir`, as `(WarningType, line)` pairs in source
+/// with the fixtures `base_dir`, as `(WarningKind, line)` pairs in source
 /// order.
-fn fixture_warnings(src: &str) -> Vec<(WarningType, usize)> {
+fn fixture_warnings(src: &str) -> Vec<(WarningKind, usize)> {
     let doc = load_with(
         src,
         &Options::new()
@@ -93,9 +93,9 @@ fn fixture_warnings(src: &str) -> Vec<(WarningType, usize)> {
 }
 
 /// The typed warnings raised while loading `src` (no fixtures, default safe
-/// mode) with `attrs` seeded as document attributes, as `(WarningType, line)`
+/// mode) with `attrs` seeded as document attributes, as `(WarningKind, line)`
 /// pairs in source order.
-fn conditional_warnings(src: &str, attrs: &[(&str, &str)]) -> Vec<(WarningType, usize)> {
+fn conditional_warnings(src: &str, attrs: &[(&str, &str)]) -> Vec<(WarningKind, usize)> {
     let mut options = Options::new();
     for (name, value) in attrs {
         options = options.attribute(*name, *value);
@@ -1404,7 +1404,7 @@ mod preprocessor_reader {
             assert!(
                 warnings
                     .iter()
-                    .any(|(w, _)| matches!(w, WarningType::IncludeFileNotDecodable(_))),
+                    .any(|(w, _)| matches!(w, WarningKind::IncludeFileNotDecodable { .. })),
                 "{warnings:?}"
             );
         }
@@ -1589,7 +1589,7 @@ mod preprocessor_reader {
             assert!(
                 warnings
                     .iter()
-                    .any(|(w, _)| matches!(w, WarningType::IncludeFileNotFound(_))),
+                    .any(|(w, _)| matches!(w, WarningKind::IncludeFileNotFound { .. })),
                 "{warnings:?}"
             );
         }
@@ -1689,7 +1689,7 @@ mod preprocessor_reader {
             assert!(
                 warnings
                     .iter()
-                    .any(|w| matches!(w, WarningType::IncludeFileNotReadable(_))),
+                    .any(|w| matches!(w, WarningKind::IncludeFileNotReadable { .. })),
                 "{warnings:?}"
             );
         }
@@ -3131,7 +3131,7 @@ mod preprocessor_reader {
             assert!(
                 warnings
                     .iter()
-                    .any(|(w, _)| matches!(w, WarningType::IncludeTagNotFound(_))),
+                    .any(|(w, _)| matches!(w, WarningKind::IncludeTagNotFound { .. })),
                 "{warnings:?}"
             );
         }
@@ -3208,7 +3208,7 @@ mod preprocessor_reader {
             assert!(
                 warnings
                     .iter()
-                    .any(|(w, _)| matches!(w, WarningType::IncludeTagNotFound(_))),
+                    .any(|(w, _)| matches!(w, WarningKind::IncludeTagNotFound { .. })),
                 "{warnings:?}"
             );
         }
@@ -3290,7 +3290,7 @@ mod preprocessor_reader {
             assert!(
                 warnings
                     .iter()
-                    .any(|(w, _)| matches!(w, WarningType::IncludeTagUnclosed(_))),
+                    .any(|(w, _)| matches!(w, WarningKind::IncludeTagUnclosed { .. })),
                 "{warnings:?}"
             );
         }
@@ -3330,7 +3330,7 @@ mod preprocessor_reader {
             assert!(
                 warnings
                     .iter()
-                    .any(|(w, _)| matches!(w, WarningType::IncludeTagMismatchedEnd(_, _))),
+                    .any(|(w, _)| matches!(w, WarningKind::IncludeTagMismatchedEnd { .. })),
                 "{warnings:?}"
             );
         }
@@ -3367,7 +3367,7 @@ mod preprocessor_reader {
             assert!(
                 warnings
                     .iter()
-                    .any(|(w, _)| matches!(w, WarningType::IncludeTagUnexpectedEnd(_))),
+                    .any(|(w, _)| matches!(w, WarningKind::IncludeTagUnexpectedEnd { .. })),
                 "{warnings:?}"
             );
         }
@@ -3812,7 +3812,7 @@ mod preprocessor_reader {
             assert!(
                 warnings
                     .iter()
-                    .any(|(w, _)| matches!(w, WarningType::MaxIncludeDepthExceeded(_))),
+                    .any(|(w, _)| matches!(w, WarningKind::MaxIncludeDepthExceeded { .. })),
                 "{warnings:?}"
             );
         }
@@ -3849,7 +3849,7 @@ mod preprocessor_reader {
             assert!(
                 warnings
                     .iter()
-                    .any(|(w, _)| matches!(w, WarningType::MaxIncludeDepthExceeded(_))),
+                    .any(|(w, _)| matches!(w, WarningKind::MaxIncludeDepthExceeded { .. })),
                 "{warnings:?}"
             );
         }
@@ -4735,12 +4735,12 @@ mod preprocessor_reader {
                 "Our quest is complete!\nendif::on-quest[]",
                 &[("on-quest", "")],
             );
-            assert_eq!(
-                warnings,
-                vec![(
-                    WarningType::UnmatchedConditionalDirective("endif::on-quest[]".to_owned()),
-                    2
-                )]
+            assert!(
+                matches!(
+                    warnings.as_slice(),
+                    [(WarningKind::UnmatchedConditionalDirective { directive, .. }, 2)] if directive == "endif::on-quest[]"
+                ),
+                "{warnings:?}"
             );
         }
 
@@ -4778,15 +4778,16 @@ mod preprocessor_reader {
             // original 1 / 3.)
             let warnings = conditional_warnings(src, &[("on-quest", "")]);
             assert!(
-                warnings
-                    .iter()
-                    .any(|(w, _)| matches!(w, WarningType::UnterminatedConditionalDirective(_))),
+                warnings.iter().any(|(w, _)| matches!(
+                    w,
+                    WarningKind::UnterminatedConditionalDirective { .. }
+                )),
                 "{warnings:?}"
             );
             assert!(
                 warnings
                     .iter()
-                    .any(|(w, _)| matches!(w, WarningType::MismatchedConditionalDirective(_))),
+                    .any(|(w, _)| matches!(w, WarningKind::MismatchedConditionalDirective { .. })),
                 "{warnings:?}"
             );
         }
@@ -4824,7 +4825,7 @@ mod preprocessor_reader {
             assert!(
                 warnings
                     .iter()
-                    .any(|(w, _)| matches!(w, WarningType::MalformedConditionalDirective(_, _))),
+                    .any(|(w, _)| matches!(w, WarningKind::MalformedConditionalDirective { .. })),
                 "{warnings:?}"
             );
         }
@@ -5241,15 +5242,12 @@ mod preprocessor_reader {
             let html = convert("ifeval::target[1 == 1]\ncontent");
             assert!(html.contains("content"), "{html}");
             let warnings = conditional_warnings("ifeval::target[1 == 1]\ncontent", &[]);
-            assert_eq!(
-                warnings,
-                vec![(
-                    WarningType::MalformedConditionalDirective(
-                        "target not permitted".to_owned(),
-                        "ifeval::target[1 == 1]".to_owned()
-                    ),
-                    1
-                )]
+            assert!(
+                matches!(
+                    warnings.as_slice(),
+                    [(WarningKind::MalformedConditionalDirective { reason, directive, .. }, 1)] if reason == "target not permitted" && directive == "ifeval::target[1 == 1]"
+                ),
+                "{warnings:?}"
             );
         }
 
@@ -5279,15 +5277,12 @@ mod preprocessor_reader {
             let html = convert("ifeval::[1 | 2]\ncontent");
             assert!(html.contains("content"), "{html}");
             let warnings = conditional_warnings("ifeval::[1 | 2]\ncontent", &[]);
-            assert_eq!(
-                warnings,
-                vec![(
-                    WarningType::MalformedConditionalDirective(
-                        "invalid expression".to_owned(),
-                        "ifeval::[1 | 2]".to_owned()
-                    ),
-                    1
-                )]
+            assert!(
+                matches!(
+                    warnings.as_slice(),
+                    [(WarningKind::MalformedConditionalDirective { reason, directive, .. }, 1)] if reason == "invalid expression" && directive == "ifeval::[1 | 2]"
+                ),
+                "{warnings:?}"
             );
         }
 
@@ -5317,15 +5312,12 @@ mod preprocessor_reader {
             let html = convert("ifeval::[]\ncontent");
             assert!(html.contains("content"), "{html}");
             let warnings = conditional_warnings("ifeval::[]\ncontent", &[]);
-            assert_eq!(
-                warnings,
-                vec![(
-                    WarningType::MalformedConditionalDirective(
-                        "missing expression".to_owned(),
-                        "ifeval::[]".to_owned()
-                    ),
-                    1
-                )]
+            assert!(
+                matches!(
+                    warnings.as_slice(),
+                    [(WarningKind::MalformedConditionalDirective { reason, directive, .. }, 1)] if reason == "missing expression" && directive == "ifeval::[]"
+                ),
+                "{warnings:?}"
             );
         }
 
@@ -5355,15 +5347,12 @@ mod preprocessor_reader {
             let html = convert("ifdef::[]\ncontent");
             assert!(html.contains("content"), "{html}");
             let warnings = conditional_warnings("ifdef::[]\ncontent", &[]);
-            assert_eq!(
-                warnings,
-                vec![(
-                    WarningType::MalformedConditionalDirective(
-                        "missing target".to_owned(),
-                        "ifdef::[]".to_owned()
-                    ),
-                    1
-                )]
+            assert!(
+                matches!(
+                    warnings.as_slice(),
+                    [(WarningKind::MalformedConditionalDirective { reason, directive, .. }, 1)] if reason == "missing target" && directive == "ifdef::[]"
+                ),
+                "{warnings:?}"
             );
         }
 
@@ -5468,9 +5457,10 @@ mod preprocessor_reader {
             assert!(html.contains("before"), "{html}");
             let warnings = conditional_warnings(src, &[]);
             assert!(
-                warnings
-                    .iter()
-                    .any(|(w, _)| matches!(w, WarningType::UnterminatedConditionalDirective(_))),
+                warnings.iter().any(|(w, _)| matches!(
+                    w,
+                    WarningKind::UnterminatedConditionalDirective { .. }
+                )),
                 "{warnings:?}"
             );
         }
@@ -5511,9 +5501,10 @@ mod preprocessor_reader {
             assert!(html.contains("before"), "{html}");
             let warnings = conditional_warnings(src, &[]);
             assert!(
-                warnings
-                    .iter()
-                    .any(|(w, _)| matches!(w, WarningType::UnterminatedConditionalDirective(_))),
+                warnings.iter().any(|(w, _)| matches!(
+                    w,
+                    WarningKind::UnterminatedConditionalDirective { .. }
+                )),
                 "{warnings:?}"
             );
         }
@@ -5556,7 +5547,7 @@ mod preprocessor_reader {
             let warnings = conditional_warnings(src, &[]);
             let count = warnings
                 .iter()
-                .filter(|(w, _)| matches!(w, WarningType::UnterminatedConditionalDirective(_)))
+                .filter(|(w, _)| matches!(w, WarningKind::UnterminatedConditionalDirective { .. }))
                 .count();
             assert_eq!(count, 2, "{warnings:?}");
         }

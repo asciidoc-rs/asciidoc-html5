@@ -491,7 +491,7 @@ pub fn load_file_with<P: AsRef<Path>>(path: P, options: &Options) -> io::Result<
 /// `asciidoc-parser` parses each block's inline content (quotes, replacements,
 /// macros, cross references, attribute references) into an inline AST and
 /// exposes its built-in HTML fold — the work of its default
-/// [`InlineRenderer`] — as the block's [`rendered_html_content`] and
+/// [`InlineRenderer`] — as the block's [`rendered_content`] and
 /// [`title`]: each is already an Asciidoctor-compatible inline HTML fragment.
 /// This crate does not re-implement inline formatting; it only assembles block
 /// structure around those fragments.
@@ -530,7 +530,7 @@ pub fn load_file_with<P: AsRef<Path>>(path: P, options: &Options) -> io::Result<
 /// time, so it is already present in the [`Document`] this renders.
 ///
 /// [`InlineRenderer`]: asciidoc_parser::parser::InlineRenderer
-/// [`rendered_html_content`]: asciidoc_parser::blocks::IsBlock::rendered_html_content
+/// [`rendered_content`]: asciidoc_parser::blocks::IsBlock::rendered_content
 /// [`title`]: asciidoc_parser::blocks::IsBlock::title
 pub fn convert_document(document: &Document) -> String {
     renderer::render_document(document, None, false, None, false)
@@ -1006,7 +1006,7 @@ mod load_tests {
     fn load_of_a_string_has_no_docfile() {
         let doc = load("= Doc\n\nBody.");
         assert!(!matches!(
-            doc.attribute_value("docfile"),
+            &*doc.attribute_value("docfile"),
             InterpretedValue::Value(_)
         ));
     }

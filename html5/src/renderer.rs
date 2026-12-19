@@ -4,7 +4,7 @@
 //!
 //! The parser turns each block's *inline* content into an inline AST and
 //! memoizes its built-in HTML fold: by the time we hold a [`Document`], every
-//! block's `rendered_html_content()` and title is already an
+//! block's `rendered_content()` and title is already an
 //! Asciidoctor-compatible HTML *fragment* (with `<strong>`, `<a href>`, escaped
 //! special characters, and so on). This crate therefore never parses inline
 //! markup itself — its whole job is to wrap those fragments in the block-level
@@ -160,7 +160,7 @@ fn renders_nothing(block: &Block<'_>) -> bool {
     // which is not a comment — so it renders as `<p></p>`.
     matches!(block, Block::Simple(simple) if simple.style() == SimpleBlockStyle::Paragraph)
         && block
-            .rendered_html_content()
+            .rendered_content()
             .unwrap_or_default()
             .trim()
             .is_empty()
@@ -270,7 +270,7 @@ fn is_line_comment_paragraph(source: &str) -> bool {
 /// Reads a document attribute as an explicit string value, if it has one.
 /// `Set`/`Unset`/absent all yield `None` (use `is_attribute_set` for booleans).
 pub(crate) fn attribute_str(document: &Document, name: &str) -> Option<String> {
-    match document.attribute_value(name) {
+    match document.attribute_value(name).into_owned() {
         InterpretedValue::Value(value) => Some(value),
         InterpretedValue::Set | InterpretedValue::Unset => None,
     }
@@ -283,9 +283,9 @@ pub(crate) fn attribute_str(document: &Document, name: &str) -> Option<String> {
 /// Asciidoctor's `node.attr? 'max-width'` gate, which treats a bare
 /// `:max-width:` (no value) as present, yielding an empty length.
 fn max_width_style(document: &Document) -> String {
-    match document.attribute_value("max-width") {
+    match &*document.attribute_value("max-width") {
         InterpretedValue::Value(value) => {
-            format!(" style=\"max-width: {};\"", escape_attribute(&value))
+            format!(" style=\"max-width: {};\"", escape_attribute(value))
         }
 
         InterpretedValue::Set => " style=\"max-width: ;\"".to_string(),
@@ -375,7 +375,7 @@ fn link_constraint_attrs(window: Option<&str>, nofollow: bool, noopener: bool) -
 /// `:asset-uri-scheme:` (or an explicit empty value) yields a protocol-relative
 /// `//…` URL.
 fn cdn_base_url(document: &Document) -> String {
-    let scheme = match document.attribute_value("asset-uri-scheme") {
+    let scheme = match &*document.attribute_value("asset-uri-scheme") {
         InterpretedValue::Value(scheme) if !scheme.is_empty() => format!("{scheme}:"),
         InterpretedValue::Unset => "https:".to_string(),
 
@@ -496,7 +496,7 @@ pub(crate) fn links_stylesheet(document: &Document) -> bool {
 /// (`:stylesheet!:`). The default stylesheet and an unset stylesheet both yield
 /// `None`.
 pub(crate) fn custom_stylesheet_value(document: &Document) -> Option<String> {
-    match document.attribute_value("stylesheet") {
+    match document.attribute_value("stylesheet").into_owned() {
         InterpretedValue::Unset if document.has_attribute("stylesheet") => None,
         InterpretedValue::Value(value) if !value.is_empty() && value != "DEFAULT" => Some(value),
         _ => None,
@@ -544,7 +544,7 @@ pub(crate) fn stylesdir_join(document: &Document, stylesheet: &str) -> String {
 /// `linkcss`/`copycss` attributes are ignored, matching Asciidoctor.
 pub(crate) fn stylesheet_disabled(document: &Document) -> bool {
     matches!(
-        document.attribute_value("stylesheet"),
+        &*document.attribute_value("stylesheet"),
         InterpretedValue::Unset
     ) && document.has_attribute("stylesheet")
 }
@@ -806,7 +806,7 @@ fn data_uri_mimetype(target: &str) -> String {
 /// extension (`.ico` maps to `image/x-icon`; any other extension becomes
 /// `image/<ext>`; no extension also falls back to `image/x-icon`).
 fn favicon_link(document: &Document) -> Option<(String, String)> {
-    let href = match document.attribute_value("favicon") {
+    let href = match document.attribute_value("favicon").into_owned() {
         InterpretedValue::Value(href) if !href.is_empty() => href,
         InterpretedValue::Value(_) | InterpretedValue::Set => {
             return Some(("favicon.ico".to_string(), "image/x-icon".to_string()));
@@ -981,7 +981,7 @@ fn as_list_item<'src>(block: &'src Block<'src>) -> Option<&'src ListItem<'src>> 
 /// `DefinedTerm`, so the `None` case never arises during rendering.
 fn dlist_term_text(list_item: &ListItem<'_>) -> Option<String> {
     match list_item.list_item_marker() {
-        ListItemMarker::DefinedTerm { term, .. } => Some(term.rendered_html().to_string()),
+        ListItemMarker::DefinedTerm { term, .. } => Some(term.rendered().to_string()),
         _ => None,
     }
 }
@@ -1128,7 +1128,7 @@ const MAX_INDENT_WIDTH: i64 = 256;
 ///
 /// A literal paragraph detected from indentation has its content flattened by
 /// the parser: it strips the first line's indent from every line before the
-/// renderer sees it (via `rendered_html_content`). Asciidoctor instead removes
+/// renderer sees it (via `rendered_content`). Asciidoctor instead removes
 /// only the *common* (minimum) indent, so an over-indented first line keeps the
 /// extra. Re-applying each source line's true leading whitespace here lets the
 /// common-indent removal in [`adjust_indentation`] reproduce that (#168).
@@ -1199,7 +1199,7 @@ fn common_leading_indent(lines: &[&str]) -> Option<usize> {
 /// `lines` from its raw source span, reproducing Asciidoctor's dedent.
 ///
 /// `asciidoc-parser` rewrites the leading whitespace of a list item's wrapped
-/// principal lines before the renderer sees it via `rendered_html_content`, and
+/// principal lines before the renderer sees it via `rendered_content`, and
 /// does so inconsistently, so the correct indentation is recovered here from
 /// the raw span instead. Asciidoctor keeps the item's inline marker/term text
 /// (its first line) verbatim and runs `Parser.adjust_indentation!` over the
@@ -1271,7 +1271,7 @@ fn restore_list_principal_indent(lines: &mut [String], raw_span: &str, has_inlin
 
 /// The indent-corrected principal (first attached block) text of a list item,
 /// the counterpart to Asciidoctor's `item.text`. It is the block's
-/// `rendered_html_content` with a wrapped principal line's hanging indent
+/// `rendered_content` with a wrapped principal line's hanging indent
 /// restored (see [`restore_list_principal_indent`]); indent recovery applies
 /// only to a simple paragraph — the shape list principal text always takes — so
 /// any other block is returned verbatim.
@@ -1288,7 +1288,7 @@ fn restore_list_principal_indent(lines: &mut [String], raw_span: &str, has_inlin
 /// keeping this allocation-free off the hot path; only a multi-line paragraph
 /// pays for the split/restore/join.
 fn list_principal_content<'src>(block: &'src Block<'src>, item_line: usize) -> Cow<'src, str> {
-    let content = block.rendered_html_content().unwrap_or_default();
+    let content = block.rendered_content().unwrap_or_default();
 
     if !content.contains('\n')
         || !matches!(block, Block::Simple(simple) if simple.style() == SimpleBlockStyle::Paragraph)
@@ -2318,7 +2318,7 @@ impl Renderer<'_> {
     ///
     /// This mirrors Asciidoctor's inline doctype, which "converts a single
     /// paragraph, verbatim, or raw block" — the block kinds that expose
-    /// rendered inline content ([`IsBlock::rendered_html_content`]). When the
+    /// rendered inline content ([`IsBlock::rendered_content`]). When the
     /// first block is one of those, its content (already substituted by the
     /// parser) is emitted directly; when it is anything else — a compound
     /// block, a list, a section — there is no inline candidate, and this
@@ -2330,7 +2330,7 @@ impl Renderer<'_> {
         if let Some(content) = document
             .child_blocks()
             .next()
-            .and_then(|block| block.rendered_html_content())
+            .and_then(|block| block.rendered_content())
         {
             self.line(content);
         }
@@ -2651,7 +2651,7 @@ impl Renderer<'_> {
         // file and network access, not HTML output. Escaping here would
         // only break parity with the oracle without closing that far
         // wider, by-design surface.
-        let eqnums = match document.attribute_value("eqnums") {
+        let eqnums = match &*document.attribute_value("eqnums") {
             InterpretedValue::Value(value) if !value.is_empty() => value.to_string(),
             InterpretedValue::Unset => "none".to_string(),
             _ => "AMS".to_string(),
@@ -2783,7 +2783,7 @@ impl Renderer<'_> {
             return;
         }
 
-        let family = match document.attribute_value("webfonts") {
+        let family = match document.attribute_value("webfonts").into_owned() {
             InterpretedValue::Value(value) if !value.is_empty() => value,
             _ => DEFAULT_WEBFONTS.to_string(),
         };
@@ -2844,6 +2844,12 @@ impl Renderer<'_> {
                 SimpleBlockStyle::Listing => self.verbatim(block, "listingblock"),
                 SimpleBlockStyle::Source => self.source(block),
                 SimpleBlockStyle::Literal => self.verbatim(block, "literalblock"),
+
+                // `SimpleBlockStyle` is non-exhaustive; a style this renderer
+                // does not know falls back to the placeholder comment. Every
+                // style the parser produces today is matched above, so this
+                // arm is unreachable in practice (hence uncovered).
+                _ => self.unsupported(&block.resolved_context()),
             },
             Block::Section(section) => self.section(block, section),
             Block::Preamble(_) => self.preamble(block),
@@ -2894,7 +2900,7 @@ impl Renderer<'_> {
             },
             Block::Quote(quote) => self.quote(block, quote),
             Block::Admonition(admonition) => self.admonition(block, admonition),
-            Block::List(list) => match list.type_() {
+            Block::List(list) => match list.kind() {
                 ListType::Unordered => self.ulist(block, list),
                 ListType::Ordered => self.olist(block, list),
                 ListType::Description => self.dlist(block, list),
@@ -2906,9 +2912,9 @@ impl Renderer<'_> {
             },
             Block::Table(table) => self.table(block, table),
             Block::Toc(toc) => self.toc_macro(block, toc),
-            Block::Media(media) if media.type_() == MediaType::Image => self.image(block, media),
-            Block::Media(media) if media.type_() == MediaType::Video => self.video(block, media),
-            Block::Media(media) if media.type_() == MediaType::Audio => self.audio(block, media),
+            Block::Media(media) if media.kind() == MediaType::Image => self.image(block, media),
+            Block::Media(media) if media.kind() == MediaType::Video => self.video(block, media),
+            Block::Media(media) if media.kind() == MediaType::Audio => self.audio(block, media),
 
             // Deferred to later phases; see ARCHITECTURE.md for the roadmap.
             other => self.unsupported(&other.resolved_context()),
@@ -2920,7 +2926,7 @@ impl Renderer<'_> {
     fn paragraph<'src>(&mut self, block: &'src Block<'src>) {
         self.open_block_wrapper(block, "paragraph");
         self.block_title(block);
-        let content = block.rendered_html_content().unwrap_or_default();
+        let content = block.rendered_content().unwrap_or_default();
         self.line(&format!("<p>{content}</p>"));
         self.line("</div>");
     }
@@ -3077,7 +3083,7 @@ impl Renderer<'_> {
     /// other verbatim/raw content, leading and trailing blank lines are
     /// trimmed.
     fn pass_block<'src>(&mut self, block: &'src Block<'src>) {
-        let content = block.rendered_html_content().unwrap_or_default();
+        let content = block.rendered_content().unwrap_or_default();
         let mut lines: Vec<String> = content.split('\n').map(str::to_string).collect();
         strip_surrounding_blank_lines(&mut lines);
         self.line(&lines.join("\n"));
@@ -3124,10 +3130,7 @@ impl Renderer<'_> {
         self.block_title(block);
         self.line("<div class=\"content\">");
 
-        let mut equation = block
-            .rendered_html_content()
-            .unwrap_or_default()
-            .to_string();
+        let mut equation = block.rendered_content().unwrap_or_default().to_string();
 
         if stem_type == StemType::AsciiMath && equation.contains('\n') {
             equation = rewrite_asciimath_breaks(&equation, open, close);
@@ -3154,7 +3157,7 @@ impl Renderer<'_> {
     /// `tabsize`/`indent`/`source-indent` attributes. Surrounding blank lines
     /// are trimmed here.
     fn verbatim_content<'src>(&self, block: &'src Block<'src>) -> String {
-        let content = block.rendered_html_content().unwrap_or_default();
+        let content = block.rendered_content().unwrap_or_default();
         let mut lines: Vec<String> = content.split('\n').map(str::to_string).collect();
 
         // An *implicit* literal paragraph — one detected from indentation
@@ -3292,7 +3295,7 @@ impl Renderer<'_> {
     /// line breaks inside a `<pre>`; a quote wraps prose in a
     /// `<blockquote>`. Both render an optional attribution footer.
     fn quote<'src>(&mut self, block: &'src Block<'src>, quote: &'src QuoteBlock<'src>) {
-        match quote.type_() {
+        match quote.kind() {
             QuoteBlockType::Quote => {
                 self.open_block_wrapper(block, "quoteblock");
                 self.block_title(block);
@@ -3303,7 +3306,7 @@ impl Renderer<'_> {
             QuoteBlockType::Verse => {
                 self.open_block_wrapper(block, "verseblock");
                 self.block_title(block);
-                let content = block.rendered_html_content().unwrap_or_default();
+                let content = block.rendered_content().unwrap_or_default();
                 self.line(&format!("<pre class=\"content\">{content}</pre>"));
             }
         }
@@ -4098,7 +4101,7 @@ impl Renderer<'_> {
                         // so this reads it inline. `sectnumlevels` always
                         // resolves to a `Value`, so the non-`Value` arm is a
                         // defensive fallback (hence uncovered).
-                        sectnumlevels: match ad.attribute_value("sectnumlevels") {
+                        sectnumlevels: match &*ad.attribute_value("sectnumlevels") {
                             InterpretedValue::Value(value) => value.parse().unwrap_or(3),
                             _ => 3,
                         },
@@ -4137,14 +4140,14 @@ impl Renderer<'_> {
                 if is_head {
                     // A header cell is plain inline text, never paragraph-split
                     // or style-wrapped.
-                    simple.rendered_html().to_string()
+                    simple.rendered().to_string()
                 } else if cell.style() == ColumnStyle::Literal {
                     format!(
                         "<div class=\"literal\"><pre>{}</pre></div>",
-                        simple.rendered_html()
+                        simple.rendered()
                     )
                 } else {
-                    cell_paragraphs(cell, simple.rendered_html())
+                    cell_paragraphs(cell, simple.rendered())
                 }
             }
 
@@ -4208,7 +4211,7 @@ impl Renderer<'_> {
         if block.content_model() == ContentModel::Compound {
             self.blocks(block.child_blocks());
         } else {
-            let content = block.rendered_html_content().unwrap_or_default();
+            let content = block.rendered_content().unwrap_or_default();
             self.line(content);
         }
     }
@@ -4479,7 +4482,7 @@ impl Renderer<'_> {
     /// `<div>` for a page break.
     fn break_block(&mut self, brk: &Break<'_>) {
         let source_line = source_line_attribute(self.source_locations.then(|| brk.span().line()));
-        match brk.type_() {
+        match brk.kind() {
             BreakType::Thematic => self.line(&format!("<hr{source_line}>")),
             BreakType::Page => self.line(&format!(
                 "<div style=\"page-break-after: always;\"{source_line}></div>"
@@ -5352,7 +5355,7 @@ fn render_cell_document<'s>(
         // the real first paragraph is what shows.
         return blocks
             .iter()
-            .find_map(|block| block.rendered_html_content())
+            .find_map(|block| block.rendered_content())
             .unwrap_or_default()
             .to_string();
     }
