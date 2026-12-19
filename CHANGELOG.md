@@ -5,6 +5,38 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0](https://github.com/asciidoc-rs/asciidoc-html5/compare/asciidoc-html5-v0.3.0...asciidoc-html5-v0.4.0)
+_19 December 2026_
+
+### Breaking changes
+
+This release moves to asciidoc-parser 0.33.0, which finishes that crate's API cleanup before 1.0. `asciidoc-html5`'s own functions and `Options` builder keep their signatures, but several of them hand you asciidoc-parser types (`Document`, `Parser` and the file-handler traits are re-exported or accepted directly), so code that uses those types needs updating. Most of the changes are renames or signature changes that the compiler points out. To move from 0.3.x:
+
+* **`SvgFileHandler::resolve_svg` takes an `SvgContext`.** A handler passed to `Options::svg_file_handler` now implements `fn resolve_svg(&self, context: &SvgContext<'_>) -> Option<String>` instead of `fn resolve_svg(&self, target: &str, context: &RenderContext) -> Option<String>`. Read the target with `context.target()`; the context also offers `attribute_value`, `has_attribute`, `is_attribute_set` and `safe_mode`.
+
+  ```rust
+  // 0.3.x
+  fn resolve_svg(&self, target: &str, _context: &RenderContext) -> Option<String> { … }
+
+  // 0.4.0
+  fn resolve_svg(&self, context: &SvgContext<'_>) -> Option<String> { … }
+  ```
+
+* **`attribute_value` returns `Cow<'_, InterpretedValue>`.** This applies to the `Document` returned by `load`, `load_with`, `load_deferred`, `load_file` and `load_file_with`, to `Parser`, and to the `IncludeContext` and `DocinfoContext` that handlers passed to `Options::include_file_handler` and `Options::docinfo_file_handler` receive. Match with `match &*value { … }`, call `.into_owned()` to keep the value, or use the new `InterpretedValue::as_str()` and `InterpretedValue::is_set()`.
+* **Attribute names are `&str`.** `attribute_value`, `has_attribute` and `is_attribute_set` take `name: &str` instead of a generic `N: AsRef<str>`. Pass `&name` where you passed a `String`.
+* **Read a parsed document's attributes from `Document`, not `Parser`.** `Parser`'s attribute accessors now report only the configured baseline. Use `Document::attribute_value` and the new `Document::apply_substitutions`.
+* **Renamed accessors on `Document` and its blocks.** `IsBlock::rendered_html_content()` → `rendered_content()`, `Content::rendered_html()` → `rendered()`, `type_()` → `kind()` on `Break`, `ListBlock`, `MediaBlock` and `QuoteBlock`, and `BuiltInContext::from_str` → `from_name`. `QuoteBlock::blocks()` is no longer public; use `child_blocks()`. `ChildBlocks` now has two lifetimes (`ChildBlocks<'_, '_>`).
+* **`WarningType` is now `WarningKind`, with named fields.** Code that inspects `Document::warnings()` must rename the type, and every variant that carries data is now a `#[non_exhaustive]` struct variant, so patterns take `{ .. }` (for example `WarningKind::DuplicateId { id, .. }`).
+* **More `#[non_exhaustive]` types.** A `match` on `SectionType`, `SimpleBlockStyle`, `ContentModel`, `ListItemMarker`, `StemNotation`, `CalloutGuard`, `Fidelity` or `RawOrigin` needs a `_ =>` arm; `ReferenceWarning` and several `InlineNode`, `UiKind` and `ListItemMarker` struct variants need `..` in patterns.
+* **`IsBlock::title()` on a `Document` returns the header's title** instead of always `None`.
+* **`Document`'s `Catalog` is no longer `UnwindSafe`/`RefUnwindSafe`.** Wrap it in `std::panic::AssertUnwindSafe` to pass it to `catch_unwind`.
+
+See the [asciidoc-parser 0.33.0 changelog](https://github.com/asciidoc-rs/asciidoc-parser/blob/main/CHANGELOG.md#0330) for the full list, including the `InlineRenderer` and `ImageFileHandler` changes that matter only if you use asciidoc-parser directly. That release also brings parsing fixes (CRLF normalization, blank-line stripping in verbatim and raw blocks, Asciidoctor-style indentation stripping, among others) that can change rendered HTML for affected input, bringing it closer to Asciidoctor.
+
+### Updated dependencies
+
+* [**breaking**] Bump asciidoc-parser to 0.33.0 ([#371](https://github.com/asciidoc-rs/asciidoc-html5/pull/371))
+
 ## [0.3.0](https://github.com/asciidoc-rs/asciidoc-html5/compare/asciidoc-html5-v0.2.3...asciidoc-html5-v0.3.0)
 _18 December 2026_
 

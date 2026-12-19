@@ -11,7 +11,7 @@ rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
-asciidoc-html5 = { path = "../html5", version = "=0.3.0" }
+asciidoc-html5 = { path = "../html5", version = "=0.4.0" }
 asciidoc-parser.workspace = true
 clap = { version = "4.5", features = ["derive"] }
 glob = "0.3.2"
