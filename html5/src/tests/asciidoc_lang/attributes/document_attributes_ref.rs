@@ -21,6 +21,9 @@ track_file!("ref/asciidoc-lang/docs/modules/attributes/pages/document-attributes
 /// result is compared as a raw string (not through the DOM helpers) because an
 /// unresolved reference such as `{safe-mode-safe}` renders as the literal text
 /// `{safe-mode-safe}`, which a DOM parser would not round-trip.
+///
+/// Sources that wrap references in square brackets start the line with a word:
+/// a line made up only of `[...]` is a block attribute line, not a paragraph.
 fn para(source: &str) -> String {
     let output = convert(source);
     para_of(&output)
@@ -275,11 +278,14 @@ Only one such attribute is set at time.
     // (`attribute-missing` defaults to `skip`). `doctype-<doctype>` behaves the
     // same way for the (pinned) `article` doctype.
     assert_eq!(
-        para("[{backend-html5}][{basebackend-html}][{filetype-html}][{doctype-article}]"),
-        "[][][][]",
+        para("Set: [{backend-html5}][{basebackend-html}][{filetype-html}][{doctype-article}]"),
+        "Set: [][][][]",
     );
-    assert_eq!(para("[{backend-docbook5}]"), "[{backend-docbook5}]");
-    assert_eq!(para("[{doctype-book}]"), "[{doctype-book}]");
+    assert_eq!(
+        para("Unset: [{backend-docbook5}]"),
+        "Unset: [{backend-docbook5}]"
+    );
+    assert_eq!(para("Unset: [{doctype-book}]"), "Unset: [{doctype-book}]");
 
     // The `doc*` date/time family reflects the source's modification time.
     // Pinning the reference time (which the `doc*` family follows when no input
@@ -313,13 +319,13 @@ Only one such attribute is set at time.
     // is unset for this standalone conversion and the reference is left
     // untouched. (This renderer does not populate the attribute even in
     // embedded mode, so only the unset case is checked.)
-    assert_eq!(para("[{embedded}]"), "[{embedded}]");
+    assert_eq!(para("Unset: [{embedded}]"), "Unset: [{embedded}]");
 }
 
-// `htmlsyntax` is not modeled: this renderer always emits HTML syntax, so the
-// attribute is never populated and has no distinct rendered effect to verify.
-non_normative!(
-    r#"
+#[test]
+fn intrinsic_htmlsyntax() {
+    verifies!(
+        r#"
 |htmlsyntax
 |`html` +
 `xml`
@@ -329,7 +335,11 @@ non_normative!(
 Controlled by and derived from the backend name (html=html or xhtml=html).
 
 "#
-);
+    );
+
+    // This renderer always emits HTML syntax, so only the `html` value applies.
+    assert_eq!(para("{htmlsyntax}"), "html");
+}
 
 #[test]
 fn intrinsic_local_date_and_time_family() {
@@ -491,17 +501,17 @@ Masked as `.` if the safe mode is SERVER or SECURE.
     // is set; the others are left unresolved.
     assert_eq!(
         para_with(
-            "[{safe-mode-unsafe}][{safe-mode-secure}]",
+            "Mode: [{safe-mode-unsafe}][{safe-mode-secure}]",
             &Options::new().safe_mode(SafeMode::Unsafe),
         ),
-        "[][{safe-mode-secure}]",
+        "Mode: [][{safe-mode-secure}]",
     );
     assert_eq!(
         para_with(
-            "[{safe-mode-secure}][{safe-mode-unsafe}]",
+            "Mode: [{safe-mode-secure}][{safe-mode-unsafe}]",
             &Options::new().safe_mode(SafeMode::Secure),
         ),
-        "[][{safe-mode-unsafe}]",
+        "Mode: [][{safe-mode-unsafe}]",
     );
 
     // `user-home` is masked to `.` under SERVER and SECURE.
@@ -896,12 +906,12 @@ _Book doctype only_.
     // the signifier is *used*, not whether the attribute is set.
     assert_eq!(
         para(
-            "[{appendix-caption}][{appendix-refsig}][{caution-caption}][{chapter-refsig}]\
+            "Set: [{appendix-caption}][{appendix-refsig}][{caution-caption}][{chapter-refsig}]\
              [{example-caption}][{figure-caption}][{important-caption}][{last-update-label}]\
              [{note-caption}][{part-refsig}][{section-refsig}][{table-caption}][{tip-caption}]\
              [{toc-title}][{untitled-label}][{version-label}][{warning-caption}]"
         ),
-        "[Appendix][Appendix][Caution][Chapter][Example][Figure][Important][Last updated]\
+        "Set: [Appendix][Appendix][Caution][Chapter][Example][Figure][Important][Last updated]\
          [Note][Part][Section][Table][Tip][Table of Contents][Untitled][Version][Warning]",
     );
 
@@ -915,11 +925,11 @@ _Book doctype only_.
     // `manname-title`).
     assert_eq!(
         para(
-            "[{appendix-number}][{chapter-number}][{chapter-signifier}][{example-number}]\
+            "Unset: [{appendix-number}][{chapter-number}][{chapter-signifier}][{example-number}]\
              [{figure-number}][{footnote-number}][{lang}][{listing-caption}][{listing-number}]\
              [{manname-title}][{nolang}][{part-signifier}][{preface-title}][{table-number}]"
         ),
-        "[{appendix-number}][{chapter-number}][{chapter-signifier}][{example-number}]\
+        "Unset: [{appendix-number}][{chapter-number}][{chapter-signifier}][{example-number}]\
          [{figure-number}][{footnote-number}][{lang}][{listing-caption}][{listing-number}]\
          [{manname-title}][{nolang}][{part-signifier}][{preface-title}][{table-number}]",
     );
@@ -1046,9 +1056,9 @@ See xref:document:author-information.adoc[].
     assert_eq!(
         para(
             "= Doc Title\nKismet R. Lee <kismet@example.com>\n\n\
-             [{doctitle}|{author}|{authors}|{authorinitials}|{firstname}|{middlename}|{lastname}]"
+             Metadata: [{doctitle}|{author}|{authors}|{authorinitials}|{firstname}|{middlename}|{lastname}]"
         ),
-        "[Doc Title|Kismet R. Lee|Kismet R. Lee|KRL|Kismet|R.|Lee]",
+        "Metadata: [Doc Title|Kismet R. Lee|Kismet R. Lee|KRL|Kismet|R.|Lee]",
     );
 
     // `email` may be any inline macro, so an email address renders as a mailto
@@ -1116,8 +1126,8 @@ See xref:document:title.adoc#title-attr[title attribute].
 
     // The revision attributes are extracted from the revision info line.
     assert_eq!(
-        para("= Doc\nAuthor Name\nv2.0, 2020-01-15: First release\n\n[{revnumber}|{revdate}|{revremark}]"),
-        "[2.0|2020-01-15|First release]",
+        para("= Doc\nAuthor Name\nv2.0, 2020-01-15: First release\n\nRevision: [{revnumber}|{revdate}|{revremark}]"),
+        "Revision: [2.0|2020-01-15|First release]",
     );
 
     // `title` supplies the `<title>` element's text; a pinned standalone
@@ -2325,15 +2335,15 @@ Since attributes can reference attributes, it's possible to create an output doc
     // first N bytes.
     let limited = Options::new().attribute("max-attribute-value-size", "5");
     assert_eq!(
-        para_with("= T\n:long: abcdefghijklmnop\n\n[{long}]", &limited),
-        "[abcde]"
+        para_with("= T\n:long: abcdefghijklmnop\n\nValue: [{long}]", &limited),
+        "Value: [abcde]"
     );
 
     // Without a tighter limit the value resolves in full (the SECURE-mode
     // default of 4096 is far larger than this value).
     assert_eq!(
-        para("= T\n:long: abcdefghijklmnop\n\n[{long}]"),
-        "[abcdefghijklmnop]"
+        para("= T\n:long: abcdefghijklmnop\n\nValue: [{long}]"),
+        "Value: [abcdefghijklmnop]"
     );
 }
 

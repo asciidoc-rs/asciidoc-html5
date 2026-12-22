@@ -808,8 +808,15 @@ include::example$id.adoc[tag=anchor-header-extra]
 
         let doc = load("[#version-4_9]\n=== [[current]][[latest]]Version 4.9");
         assert!(doc.catalog().contains_id("version-4_9"));
-        assert!(doc.catalog().contains_id("current"));
-        assert!(doc.catalog().contains_id("latest"));
+
+        // The additional anchors are deep-link targets only. Asciidoctor
+        // doesn't register them as references, so an xref to one falls back to
+        // its bracketed ID.
+        assert!(!doc.catalog().contains_id("current"));
+        assert!(!doc.catalog().contains_id("latest"));
+
+        let xref = convert("[#version-4_9]\n=== [[current]]Version 4.9\n\n<<current>>");
+        assert!(xref.contains(r##"<a href="#current">[current]</a>"##));
     }
 
     non_normative!(
