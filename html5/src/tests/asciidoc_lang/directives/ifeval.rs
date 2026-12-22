@@ -41,18 +41,19 @@ If the `sectnumlevels` attribute has the value 3, this sentence is included.
 
     let sentence = "If the sectnumlevels attribute has the value 3, this sentence is included.";
 
-    // `sectnumlevels` defaults to 3, so the expression is true and the sentence
-    // is included.
+    // With `sectnumlevels` set to 3, the expression is true and the sentence is
+    // included. (The attribute isn't predefined, matching Asciidoctor, so it
+    // must be set for the reference to resolve.)
     let truthy = convert_with_attrs(
         "ifeval::[{sectnumlevels} == 3]\nIf the sectnumlevels attribute has the value 3, this sentence is included.\nendif::[]",
-        &[],
+        &[("sectnumlevels", "3")],
     );
     assert!(truthy.contains(sentence), "{truthy}");
 
     // A false expression drops the enclosed line.
     let falsy = convert_with_attrs(
         "ifeval::[{sectnumlevels} == 5]\nIf the sectnumlevels attribute has the value 3, this sentence is included.\nendif::[]",
-        &[],
+        &[("sectnumlevels", "3")],
     );
     assert!(!falsy.contains(sentence), "{falsy}");
 }
@@ -192,7 +193,7 @@ For example, the following expression is not valid:
     // An unquoted numeric operand compares as a number.
     let number = convert_with_attrs(
         "ifeval::[{sectnumlevels} == 3]\nnumber compared\nendif::[]",
-        &[],
+        &[("sectnumlevels", "3")],
     );
     assert!(number.contains("number compared"), "{number}");
 
@@ -200,7 +201,7 @@ For example, the following expression is not valid:
     // comparison fails and the content is skipped.
     let mixed = convert_with_attrs(
         "ifeval::[\"{sectnumlevels}\" > 3]\nmixed types\nendif::[]",
-        &[],
+        &[("sectnumlevels", "4")],
     );
     assert!(!mixed.contains("mixed types"), "{mixed}");
 }

@@ -4098,9 +4098,9 @@ impl Renderer<'_> {
                         // the parser has honored a cell-body assignment since
                         // asciidoc-parser#1102), like the outline module's
                         // `attribute_usize`; the cell type is un-nameable here,
-                        // so this reads it inline. `sectnumlevels` always
-                        // resolves to a `Value`, so the non-`Value` arm is a
-                        // defensive fallback (hence uncovered).
+                        // so this reads it inline. The parser doesn't
+                        // predefine `sectnumlevels`, so the default of 3 is
+                        // applied here when it is unset.
                         sectnumlevels: match &*ad.attribute_value("sectnumlevels") {
                             InterpretedValue::Value(value) => value.parse().unwrap_or(3),
                             _ => 3,
@@ -6957,20 +6957,17 @@ mod tests {
     }
 
     #[test]
-    fn list_item_id_and_role_decorate_the_li() {
-        // When the parser attaches an id and/or roles to a list item (here via
-        // a block anchor / shorthand before the item), the renderer
-        // places them on the `<li>`, matching Asciidoctor's
-        // `convert_ulist` item loop: id first, then the item's roles as
-        // its class.
-        let id_only = convert("* one\n[[second]]\n* two");
-        assert!(id_only.contains("<li id=\"second\">\n<p>two</p>"));
-
-        let role_only = convert("* one\n[.special]\n* two");
-        assert!(role_only.contains("<li class=\"special\">\n<p>two</p>"));
-
-        let id_and_role = convert("* one\n[#second.special]\n* two");
-        assert!(id_and_role.contains("<li id=\"second\" class=\"special\">\n<p>two</p>"));
+    fn block_metadata_between_list_items_is_dropped() {
+        // A block anchor or attribute line directly above a later item belongs
+        // to no block, so Asciidoctor drops it: the `<li>` gets neither the id
+        // nor the role.
+        for metadata in ["[[second]]", "[.special]", "[#second.special]"] {
+            let html = convert(&format!("* one\n{metadata}\n* two"));
+            assert!(
+                html.contains("<li>\n<p>one</p>\n</li>\n<li>\n<p>two</p>\n</li>"),
+                "metadata `{metadata}`:\n{html}"
+            );
+        }
     }
 
     #[test]
@@ -7423,11 +7420,20 @@ mod tests {
         // The name arrives already header-substituted (`&` encoded to `&amp;`),
         // so it is placed as-is. The email is raw and must be escaped by the
         // renderer — otherwise a `"` would break out of the `mailto:` href.
-        let html = convert("= Doc\nBen & Jerry <a\"b@example.com>\n\nBody.");
-        assert!(html.contains("<span id=\"author\" class=\"author\">Ben &amp; Jerry</span>"));
+        let html = convert("= Doc\nJerry <a\"b@example.com>\n\nBody.");
+        assert!(html.contains("<span id=\"author\" class=\"author\">Jerry</span>"));
         assert!(html.contains(
             "<span id=\"email\" class=\"email\"><a href=\"mailto:a&quot;b@example.com\">a&quot;b@example.com</a></span>"
         ));
+
+        // `&` isn't allowed in an author name, so the line doesn't match the
+        // author pattern and Asciidoctor takes all of it as the name, email
+        // included.
+        let html = convert("= Doc\nBen & Jerry <ben@example.com>\n\nBody.");
+        assert!(html.contains(
+            "<span id=\"author\" class=\"author\">Ben &amp; Jerry &lt;ben@example.com&gt;</span>"
+        ));
+        assert!(!html.contains("id=\"email\""));
     }
 
     #[test]
