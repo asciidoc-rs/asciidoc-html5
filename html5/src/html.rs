@@ -30,7 +30,8 @@ pub(crate) fn escape_attribute(value: &str) -> String {
 ///
 /// Some attribute values — the document-metadata `<meta>`/`<link>` values
 /// `Renderer::convert_document` builds from `app-name`, `description`,
-/// `keywords`, `copyright`, and `favicon` attribute *entries* — have already
+/// `keywords`, `copyright`, and `favicon` attribute *entries*, and from the
+/// author names — have already
 /// passed through the parser's `specialcharacters` substitution, which
 /// escapes `&`, `<`, and `>` but, matching Asciidoctor, never touches a plain
 /// double quote. Running such a value through [`escape_attribute`] would
@@ -41,6 +42,35 @@ pub(crate) fn escape_attribute(value: &str) -> String {
 /// interpolated into.
 pub(crate) fn escape_quote(value: &str) -> String {
     value.replace('"', "&quot;")
+}
+
+/// Removes the HTML tags from `value`, keeping the text between them.
+///
+/// Equivalent to replacing Asciidoctor's `XmlSanitizeRx` (`/<[^>]+>/`) with
+/// nothing: a `<` with no `>` after it, and an empty `<>`, are kept.
+pub(crate) fn strip_tags(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+
+    while let Some(start) = rest.find('<') {
+        let (text, tag) = rest.split_at(start);
+        out.push_str(text);
+
+        match tag.find('>') {
+            None => {
+                rest = tag;
+                break;
+            }
+            Some(1) => {
+                out.push_str("<>");
+                rest = &tag[2..];
+            }
+            Some(end) => rest = &tag[end + 1..],
+        }
+    }
+
+    out.push_str(rest);
+    out
 }
 
 /// Builds the ` id="…"` fragment for a block wrapper, or an empty string when
@@ -93,7 +123,21 @@ pub(crate) fn class_attribute(base: &str, roles: &[&str]) -> String {
 mod tests {
     use super::{
         class_attribute, escape_attribute, escape_quote, id_attribute, source_line_attribute,
+        strip_tags,
     };
+
+    #[test]
+    fn strip_tags_removes_tags_only() {
+        assert_eq!(strip_tags("plain &lt;b&gt;"), "plain &lt;b&gt;");
+        assert_eq!(
+            strip_tags("<a href=\"x\">Ze <b>é</b></a> team"),
+            "Ze é team"
+        );
+
+        // As with `/<[^>]+>/`, these are not tags.
+        assert_eq!(strip_tags("a < b"), "a < b");
+        assert_eq!(strip_tags("a <> <i>b</i> > c"), "a <> b > c");
+    }
 
     #[test]
     fn escape_attribute_escapes_markup_characters() {
