@@ -44,7 +44,10 @@ use asciidoc_parser::{
 };
 
 use crate::{
-    html::{class_attribute, escape_attribute, escape_quote, id_attribute, source_line_attribute},
+    html::{
+        class_attribute, escape_attribute, escape_quote, id_attribute, source_line_attribute,
+        strip_tags,
+    },
     svg_file_handler,
 };
 
@@ -265,6 +268,39 @@ fn is_line_comment_paragraph(source: &str) -> bool {
     }
 
     saw_line
+}
+
+/// The names of the document's authors, as HTML ready for the byline.
+///
+/// A name normally arrives already header-substituted from the parser (special
+/// characters and attribute references applied — asciidoc-parser #1068), so it
+/// must not be re-escaped, which would double-encode a name like `Ben & Jerry`.
+/// The exception is a name the parser took from the source text of an
+/// `:author:` entry, which still needs its special characters escaped (see
+/// [`is_unsubstituted_author_entry`]).
+///
+/// Asciidoctor additionally runs the replacements step on the name (its
+/// `sub_replacements` helper), so e.g. `O'Brien` becomes `O&#8217;Brien` and
+/// `(C)` becomes `&#169;`; this mirrors that with the parser's per-string
+/// substitution API (asciidoc-parser #1077).
+fn byline_author_names(header: &Header<'_>) -> Vec<String> {
+    let steps = if is_unsubstituted_author_entry(header) {
+        vec![
+            SubstitutionStep::SpecialCharacters,
+            SubstitutionStep::CharacterReplacements,
+        ]
+    } else {
+        vec![SubstitutionStep::CharacterReplacements]
+    };
+
+    let group = SubstitutionGroup::Custom(steps);
+    let parser = Parser::default();
+
+    header
+        .authors()
+        .iter()
+        .map(|author| parser.apply_substitutions(author.name(), &group))
+        .collect()
 }
 
 /// Whether the document's one author is named by an `:author:` attribute entry
@@ -2019,14 +2055,12 @@ impl Renderer<'_> {
 
         // Document metadata, matching Asciidoctor's `<head>` order: `app-name`
         // (as `application-name`), then `description` and `keywords`, the
-        // joined `authors`, and finally `copyright`. Every value here
-        // except `authors` comes from an attribute *entry*, so the
-        // parser has already applied header substitutions (special
-        // characters escaped) — they are emitted verbatim except for a
-        // final `escape_quote` pass, so an `app-name`/`copyright` of
-        // `<script>` reaches the page as `&lt;script&gt;`, not as live
-        // markup. Only `authors` (built from the author info line, not
-        // an entry) arrives raw and is escaped below.
+        // joined `authors`, and finally `copyright`. The parser has already
+        // applied header substitutions to these values (special characters
+        // escaped) — they are emitted verbatim except for a final
+        // `escape_quote` pass, so an `app-name`/`copyright` of `<script>`
+        // reaches the page as `&lt;script&gt;`, not as live markup. The author
+        // names are prepared as for the byline, and lose any live tags.
         //
         // `specialcharacters` escapes `&`, `<`, and `>` but — matching
         // Asciidoctor — never a plain double quote, so a value such as
@@ -2057,27 +2091,13 @@ impl Renderer<'_> {
             self.line(&format!("<meta name=\"keywords\" content=\"{keywords}\">"));
         }
         if !document.authors().is_empty() {
-            // Unlike the parser-escaped `description`/`keywords`, each author
-            // name arrives raw, so escape it for the attribute context first —
-            // matching Asciidoctor, which escapes (rather than strips) any
-            // angle brackets that appear in the author `<meta>` content.
-            // Asciidoctor's byline additionally runs the replacements step on
-            // the name (see the `<div id="header">` byline below); apply that
-            // *after* escaping so it only ever inserts well-formed entities
-            // (e.g. `&#8217;`) rather than escaping the `&` those entities
-            // start with.
-            let replacements =
-                SubstitutionGroup::Custom(vec![SubstitutionStep::CharacterReplacements]);
-            let byline_parser = Parser::default();
-            let joined = document
-                .authors()
-                .iter()
-                .map(|author| {
-                    byline_parser
-                        .apply_substitutions(&escape_attribute(author.name()), &replacements)
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
+            // Mirror Asciidoctor's `html5.rb`: take the names as the byline
+            // shows them, then remove (rather than escape) any tags, which can
+            // only come from markup the author meant to be live, such as a
+            // `pass:[…]` macro. As with the values above, `escape_quote` then
+            // covers the one character that is still literal.
+            let joined = byline_author_names(document.header()).join(", ");
+            let joined = escape_quote(&strip_tags(&joined));
             self.line(&format!("<meta name=\"author\" content=\"{joined}\">"));
         }
         if let Some(copyright) = attribute_str(document, "copyright") {
@@ -2435,35 +2455,15 @@ impl Renderer<'_> {
         if has_details {
             self.line("<div class=\"details\">");
 
-            // The author name normally arrives already header-substituted from
-            // the parser (special characters and attribute references applied —
-            // asciidoc-parser #1068), so it must not be re-escaped, which would
-            // double-encode a name like `Ben & Jerry`. The exception is a name
-            // the parser took from the source text of an `:author:` entry,
-            // which still needs its special characters escaped (see
-            // `is_unsubstituted_author_entry`). Asciidoctor's byline
-            // additionally runs the replacements step on the name (its
-            // `sub_replacements` helper), so e.g. `O'Brien` becomes
-            // `O&#8217;Brien` and `(C)` becomes `&#169;`; mirror that with the
-            // parser's per-string substitution API (asciidoc-parser #1077).
-            let name_subs = SubstitutionGroup::Custom(if is_unsubstituted_author_entry(header) {
-                vec![
-                    SubstitutionStep::SpecialCharacters,
-                    SubstitutionStep::CharacterReplacements,
-                ]
-            } else {
-                vec![SubstitutionStep::CharacterReplacements]
-            });
-            let byline_parser = Parser::default();
-
-            for (index, author) in authors.iter().enumerate() {
+            for (index, (author, name)) in
+                authors.iter().zip(byline_author_names(header)).enumerate()
+            {
                 let suffix = if index == 0 {
                     String::new()
                 } else {
                     (index + 1).to_string()
                 };
 
-                let name = byline_parser.apply_substitutions(author.name(), &name_subs);
                 self.line(&format!(
                     "<span id=\"author{suffix}\" class=\"author\">{name}</span><br>",
                 ));
@@ -7588,11 +7588,44 @@ mod tests {
         let html = convert("= Doc\nKismet Lee; Pax Draeke\n\nBody.");
         assert!(html.contains("<meta name=\"author\" content=\"Kismet Lee, Pax Draeke\">"));
 
-        // The joined value is raw, so the renderer escapes it for the attribute
-        // context — Asciidoctor escapes (rather than strips) any angle
-        // brackets.
+        // Angle brackets that are part of the name are escaped, not stripped.
         let html = convert("= Doc\n:author: Foo <bar> Baz\n\nBody.");
         assert!(html.contains("<meta name=\"author\" content=\"Foo &lt;bar&gt; Baz\">"));
+    }
+
+    #[test]
+    fn author_meta_matches_asciidoctor() {
+        // Except for the last case, each expected value is the output of
+        // Asciidoctor 2.0.26.
+        for (header, expected) in [
+            // Live markup is removed.
+            (":author: pass:n[http://example.org[Org]]", "Org"),
+            (":author: pass:q[*A* B]", "A B"),
+            (":org: pass:[<i>C</i>]\n:author: A {org}", "A C"),
+            (":author_1: pass:[<b>A</b> C]\n:author_2: B", "A C, B"),
+            // Escaped markup is text, and stays.
+            (
+                ":author: Foo <script>x</script>",
+                "Foo &lt;script&gt;x&lt;/script&gt;",
+            ),
+            (":author_1: A <b>B</b>", "A &lt;b&gt;B&lt;/b&gt;"),
+            // Nothing is escaped twice, not even an entity that `:authors:`
+            // splits at its semicolon.
+            (":author: A &amp; B", "A &amp; B"),
+            ("A & B; Jane Doe", "A &amp; B, Jane Doe"),
+            (
+                ":authors: Jane Doe; Tom & Jerry",
+                "Jane Doe, Tom &amp, Jerry",
+            ),
+            (":author: Joan O'Brien (C)", "Joan O&#8217;Brien &#169;"),
+            // Asciidoctor leaves a `"` as it is, which ends the attribute
+            // early.
+            (":author: A \"B\" C", "A &quot;B&quot; C"),
+        ] {
+            let html = convert(&format!("= Doc\n{header}\n\nBody."));
+            let expected = format!("<meta name=\"author\" content=\"{expected}\">\n");
+            assert!(html.contains(&expected), "{header}: {html}");
+        }
     }
 
     #[test]

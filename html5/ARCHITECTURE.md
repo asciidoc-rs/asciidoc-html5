@@ -200,7 +200,10 @@ has strictly stronger injection tools (passthroughs) available in any safe
 mode, since safe mode gates file/network access, not HTML output — but
 escaping is free (these values are not expected to carry a literal `"`) and
 closes an easy, easy-to-miss injection vector. See
-[#318](https://github.com/asciidoc-rs/asciidoc-html5/issues/318).
+[#318](https://github.com/asciidoc-rs/asciidoc-html5/issues/318). The author
+names in `<meta name="author">` get the same quote-only pass. Before that they
+are prepared as for the byline, and any live tags (from a `pass:` macro, say) are
+removed, as Asciidoctor does.
 
 ### Footnotes
 

@@ -2244,15 +2244,10 @@ mod structure {
 "#
     );
 
-    // The `<meta name="author">` content should sanitize (strip markup from)
-    // a rendered author name down to plain text; this crate escapes it
-    // instead (see `author_meta_joins_and_escapes_the_authors` in
-    // `renderer.rs`), so the rendered link markup this `:author:` value
-    // produces survives as escaped HTML rather than being stripped. This is
-    // this crate's own rendering choice, not an upstream `asciidoc-parser`
-    // gap — no sanitizing pass is applied before writing the `<meta>` tag.
-    non_normative!(
-        r#"
+    #[test]
+    fn should_sanitize_content_of_html_meta_authors_tag() {
+        verifies!(
+            r#"
     test 'should sanitize content of HTML meta authors tag' do
       input = <<~'EOS'
       = Document Title
@@ -2266,7 +2261,16 @@ mod structure {
     end
 
 "#
-    );
+        );
+
+        let input = "= Document Title\n:author: pass:n[http://example.org/community/team.html[Ze *Product* team]]\n\ncontent\n";
+        let output = convert_with(input, &Options::new().standalone(true));
+        assert_xpath(
+            &output,
+            r#"//meta[@name="author"][@content="Ze Product team"]"#,
+            1,
+        );
+    }
 
     #[test]
     fn should_not_double_escape_ampersand_in_author_attribute() {
