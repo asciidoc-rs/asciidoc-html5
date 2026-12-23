@@ -267,6 +267,53 @@ fn is_line_comment_paragraph(source: &str) -> bool {
     saw_line
 }
 
+/// Whether the document's one author is named by an `:author:` attribute entry
+/// whose special characters the parser has left unescaped.
+///
+/// The parser partitions most `:author:` values from their *source* text, so
+/// `:author: A & B` yields the name `A & B`, where Asciidoctor partitions the
+/// header-substituted value. Other names are already substituted, and may
+/// legitimately carry live markup: that of a `pass:[…]` macro, or of a
+/// reference to an attribute defined with one.
+///
+/// `Author::raw_name` cannot tell these apart by itself: it equals the name in
+/// both cases. So the name is also compared with the source of the entry, which
+/// it repeats only when no substitution was applied.
+fn is_unsubstituted_author_entry(header: &Header<'_>) -> bool {
+    let [author] = header.authors() else {
+        return false;
+    };
+
+    // The two differ when the parser escaped the name, as it does for an author
+    // line (which may stand below an `:author:` entry for the same name).
+    if author.name() != author.raw_name() {
+        return false;
+    }
+
+    // Partitioning condenses whitespace and turns `_` into a space.
+    let normalize = |text: &str| {
+        text.replace('_', " ")
+            .split_ascii_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+
+    // The last entry wins. An entry's name is case-insensitive.
+    let Some(source) = header
+        .attributes()
+        .rfind(|attr| attr.name().data().eq_ignore_ascii_case("author"))
+        .and_then(|attr| attr.raw_value())
+    else {
+        return false;
+    };
+
+    // The parser splits a trailing `<email>` off the name.
+    normalize(source.data())
+        .strip_prefix(&normalize(author.name()))
+        .map(str::trim_start)
+        .is_some_and(|rest| rest.is_empty() || (rest.starts_with('<') && rest.ends_with('>')))
+}
+
 /// Reads a document attribute as an explicit string value, if it has one.
 /// `Set`/`Unset`/absent all yield `None` (use `is_attribute_set` for booleans).
 pub(crate) fn attribute_str(document: &Document, name: &str) -> Option<String> {
@@ -2388,16 +2435,25 @@ impl Renderer<'_> {
         if has_details {
             self.line("<div class=\"details\">");
 
-            // The author name arrives already header-substituted from the
-            // parser (special characters and attribute references applied —
+            // The author name normally arrives already header-substituted from
+            // the parser (special characters and attribute references applied —
             // asciidoc-parser #1068), so it must not be re-escaped, which would
-            // double-encode a name like `Ben & Jerry`. Asciidoctor's byline
+            // double-encode a name like `Ben & Jerry`. The exception is a name
+            // the parser took from the source text of an `:author:` entry,
+            // which still needs its special characters escaped (see
+            // `is_unsubstituted_author_entry`). Asciidoctor's byline
             // additionally runs the replacements step on the name (its
             // `sub_replacements` helper), so e.g. `O'Brien` becomes
             // `O&#8217;Brien` and `(C)` becomes `&#169;`; mirror that with the
             // parser's per-string substitution API (asciidoc-parser #1077).
-            let replacements =
-                SubstitutionGroup::Custom(vec![SubstitutionStep::CharacterReplacements]);
+            let name_subs = SubstitutionGroup::Custom(if is_unsubstituted_author_entry(header) {
+                vec![
+                    SubstitutionStep::SpecialCharacters,
+                    SubstitutionStep::CharacterReplacements,
+                ]
+            } else {
+                vec![SubstitutionStep::CharacterReplacements]
+            });
             let byline_parser = Parser::default();
 
             for (index, author) in authors.iter().enumerate() {
@@ -2407,7 +2463,7 @@ impl Renderer<'_> {
                     (index + 1).to_string()
                 };
 
-                let name = byline_parser.apply_substitutions(author.name(), &replacements);
+                let name = byline_parser.apply_substitutions(author.name(), &name_subs);
                 self.line(&format!(
                     "<span id=\"author{suffix}\" class=\"author\">{name}</span><br>",
                 ));
@@ -7434,6 +7490,84 @@ mod tests {
             "<span id=\"author\" class=\"author\">Ben &amp; Jerry &lt;ben@example.com&gt;</span>"
         ));
         assert!(!html.contains("id=\"email\""));
+    }
+
+    /// Asserts that the byline of a document with the given header lines names
+    /// its (first) author as `expected`. Except where a test says otherwise,
+    /// the expected values below are the output of Asciidoctor 2.0.26.
+    fn assert_byline_author(header: &str, expected: &str) {
+        let html = convert(&format!("= Doc\n{header}\n\nBody."));
+        let expected = format!("<span id=\"author\" class=\"author\">{expected}</span>");
+        assert!(html.contains(&expected), "{header}: {html}");
+    }
+
+    #[test]
+    fn author_entry_name_is_escaped() {
+        assert_byline_author(
+            ":author: Foo <script>x</script>",
+            "Foo &lt;script&gt;x&lt;/script&gt;",
+        );
+        assert_byline_author(
+            ":author: <script>x</script>",
+            "&lt;script&gt;x&lt;/script&gt;",
+        );
+        assert_byline_author(":author: A & B", "A &amp; B");
+        assert_byline_author(":Author: A & B", "A &amp; B");
+        assert_byline_author(":author: A_B  &  C D", "A B &amp; C D");
+        assert_byline_author(
+            ":author: Joan O'Brien & (C)",
+            "Joan O&#8217;Brien &amp; &#169;",
+        );
+
+        // The last entry wins, including over an author line above it.
+        assert_byline_author(":author: Q <b>\n:author: A & B", "A &amp; B");
+        assert_byline_author(
+            "Kim Lee; Pat Doe\n:author: A & <b>B</b>",
+            "A &amp; &lt;b&gt;B&lt;/b&gt;",
+        );
+
+        // A pass macro that isn't the whole value is not a macro here.
+        assert_byline_author(
+            ":author: Foo pass:[<b>x</b>]",
+            "Foo pass:[&lt;b&gt;x&lt;/b&gt;]",
+        );
+    }
+
+    #[test]
+    fn author_entry_name_with_an_inline_email_is_escaped() {
+        // The parser splits the email off the name, where Asciidoctor keeps it
+        // as part of the name. The name is escaped all the same.
+        assert_byline_author(":author: Jane & Co <jane@example.org>", "Jane &amp; Co");
+    }
+
+    #[test]
+    fn substituted_author_name_is_not_escaped_twice() {
+        // An entity written in the source survives as that entity.
+        assert_byline_author(":author: A &amp; B", "A &amp; B");
+        assert_byline_author(":author: A &lt; B & C", "A &lt; B &amp; C");
+
+        // The parser has already substituted these names.
+        assert_byline_author("Ben & Jerry", "Ben &amp; Jerry");
+        assert_byline_author(":org: B & <i>\n:author: {org}", "B &amp; &lt;i&gt;");
+        assert_byline_author(":org: B & <i>\n:author: A {org}", "A B &amp; &lt;i&gt;");
+        assert_byline_author(":author_1: A & <b>", "A &amp; &lt;b&gt;");
+
+        // An entry above an author line that names the same author.
+        assert_byline_author(":author: A &amp; B\nA & B", "A &amp; B");
+    }
+
+    #[test]
+    fn author_entry_pass_macro_yields_live_markup() {
+        assert_byline_author(
+            ":author: pass:n[http://example.org[Org]]",
+            "<a href=\"http://example.org\">Org</a>",
+        );
+        assert_byline_author(":author: pass:[<b>A</b> & B]", "<b>A</b> & B");
+        assert_byline_author(
+            ":author: pass:c[<i>B</i> & C]",
+            "&lt;i&gt;B&lt;/i&gt; &amp; C",
+        );
+        assert_byline_author(":org: pass:[<i>C</i>]\n:author: A {org}", "A <i>C</i>");
     }
 
     #[test]
