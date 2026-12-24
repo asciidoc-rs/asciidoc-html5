@@ -13,11 +13,11 @@ use clap::Parser as _;
 use crate::{parse_failure_level, run_with_streams, Cli, LogLevel, TEST_STDIN_NOT_A_TERMINAL};
 
 // Each severity renders the label Asciidoctor's basic formatter prints for it —
-// `WARN` as `WARNING` and `FATAL` as `FAILED`. Only `Info` and `Warn` are ever
-// displayed (parser diagnostics never reach the `Error`/`Fatal` levels), so the
-// higher labels are covered here rather than through a rendered warning line.
+// `WARN` as `WARNING` and `FATAL` as `FAILED`. No parser diagnostic reaches the
+// `Fatal` level, so its label is covered only here.
 #[test]
 fn each_severity_has_its_asciidoctor_label() {
+    assert_eq!(LogLevel::Debug.label(), "DEBUG");
     assert_eq!(LogLevel::Info.label(), "INFO");
     assert_eq!(LogLevel::Warn.label(), "WARNING");
     assert_eq!(LogLevel::Error.label(), "ERROR");
@@ -146,4 +146,191 @@ fn a_warning_from_an_included_directive_names_its_origin_file() {
         "expected the warning to name the included file's origin, got: {stderr}"
     );
     assert!(stderr.contains("unterminated preprocessor conditional directive"));
+}
+
+/// Pipes `source` through `adoc` with `args`, returning whether the run reached
+/// its failure level and what it wrote to standard error.
+fn run_piped(args: &[&str], source: &str) -> (bool, String) {
+    let cli = Cli::parse_from(["adoc", "-o", "-"].iter().chain(args).copied());
+    let mut stdin = source.as_bytes();
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let failed = run_with_streams(
+        &cli,
+        TEST_STDIN_NOT_A_TERMINAL,
+        &mut stdin,
+        &mut stdout,
+        &mut stderr,
+    )
+    .expect("adoc converts");
+    (failed, String::from_utf8(stderr).expect("stderr is UTF-8"))
+}
+
+/// Asserts that every diagnostic `source` raises is reported with `label`, and
+/// that the run fails at exactly the `--failure-level` values up to that level.
+fn assert_level(source: &str, label: &str) {
+    let (_failed, stderr) = run_piped(&["-v"], source);
+    assert!(!stderr.is_empty(), "no diagnostic for {source:?}");
+    for line in stderr.lines() {
+        assert!(
+            line.starts_with(&format!("adoc: {label}: ")),
+            "expected {label} for {source:?}, got: {line}"
+        );
+    }
+
+    let reached = ["INFO", "WARNING", "ERROR"]
+        .iter()
+        .position(|level| *level == label)
+        .map_or(0, |index| index + 1);
+    for (index, level) in ["INFO", "WARN", "ERROR"].iter().enumerate() {
+        let (failed, _stderr) = run_piped(&["--failure-level", level], source);
+        assert_eq!(failed, index < reached, "{level} for {source:?}");
+    }
+}
+
+// Conditions Asciidoctor 2.0.26 logs with `logger.error` are errors here too,
+// so `--failure-level ERROR` can fail a run (#399).
+#[test]
+fn asciidoctor_errors_are_reported_as_errors() {
+    for source in [
+        // Includes.
+        "include::no-such-file.adoc[]\n",
+        // Conditional directives: mismatched, unmatched, unterminated,
+        // malformed.
+        "ifndef::foo[]\nx\nendif::bar[]\nendif::foo[]\n",
+        "x\n\nendif::bar[]\n",
+        "ifdef::foo[]\nx\n",
+        "ifdef::[]\nx\n",
+        // Sections: level 0 in an article (authored, or through
+        // `leveloffset`), and nesting where it is not allowed.
+        "= T\n\n== A\n\nx\n\n= B\n\ny\n",
+        "= T\n\n:leveloffset: -1\n\n== A\n\nx\n",
+        "[glossary]\n== G\n\n=== Sub\n\nx\n",
+        // Tables: incomplete last row, surplus cell, missing leading separator,
+        // unclosed CSV quote.
+        "|===\n|a |b\n\n|c\n|===\n",
+        "[cols=1]\n|===\n|a\n2+|b\n|===\n",
+        "|===\nA | here| a\n|===\n",
+        ",===\na,b\nc,\"\n,===\n",
+    ] {
+        assert_level(source, "ERROR");
+    }
+}
+
+// The include errors that need files on disk: exceeding the maximum depth, a
+// file that includes itself, and one that cannot be decoded.
+#[test]
+fn nested_and_undecodable_includes_are_errors() {
+    let dir = std::env::temp_dir().join(format!("adoc-cli-include-errors-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    for (name, content) in [
+        ("depth.adoc", b"include::one.adoc[]\n".as_slice()),
+        ("one.adoc", b"include::two.adoc[]\n"),
+        ("two.adoc", b"x\n"),
+        ("recursive.adoc", b"a\n\ninclude::recursive.adoc[]\n"),
+        ("undecodable.adoc", b"include::latin1.adoc[]\n"),
+        ("latin1.adoc", b"caf\xe9\n"),
+    ] {
+        std::fs::write(dir.join(name), content).expect("write source");
+    }
+
+    let outcomes = ["depth.adoc", "recursive.adoc", "undecodable.adoc"].map(|name| {
+        let path = dir.join(name);
+        run_file(&[
+            "-a",
+            "max-include-depth=1",
+            "--failure-level=ERROR",
+            path.to_str().unwrap(),
+            "-o",
+            "-",
+        ])
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+
+    for (failed, stderr) in outcomes {
+        assert!(failed, "{stderr}");
+        assert!(stderr.starts_with("adoc: ERROR: "), "{stderr}");
+    }
+}
+
+// A condition Asciidoctor logs with `logger.warn` stays a warning.
+#[test]
+fn asciidoctor_warnings_are_reported_as_warnings() {
+    for source in [
+        "----\nabc\n",
+        "1. first\n3. third\n",
+        "[#a]\nOne.\n\n[#a]\nTwo.\n",
+    ] {
+        assert_level(source, "WARNING");
+    }
+}
+
+// An unknown block style is a debug-level message: shown only under `-v`, and
+// below every `--failure-level` (#400).
+#[test]
+fn an_unknown_block_style_is_a_debug_message() {
+    let source = "[plantuml]\n----\na -> b\n----\n\n[foo]\npara\n";
+    assert_level(source, "DEBUG");
+
+    let (_failed, stderr) = run_piped(&[], source);
+    assert!(stderr.is_empty(), "{stderr}");
+}
+
+// `attribute-missing` decides both the level and the wording of the message for
+// a missing attribute: a warning under `warn`, an info message under
+// `drop-line` (#401).
+#[test]
+fn attribute_missing_mode_sets_the_level() {
+    let warn = ":attribute-missing: warn\n\nValue: {nope}.\n";
+    assert_level(warn, "WARNING");
+    let (_failed, stderr) = run_piped(&[], warn);
+    assert_eq!(
+        stderr,
+        "adoc: WARNING: <stdin>: line 3: skipping reference to missing attribute: nope\n"
+    );
+
+    let drop_line = ":attribute-missing: drop-line\n\nkeep\nValue: {nope}.\n";
+    assert_level(drop_line, "INFO");
+    let (_failed, stderr) = run_piped(&["-v"], drop_line);
+    assert!(
+        stderr.contains("dropping line containing reference to missing attribute: nope"),
+        "{stderr}"
+    );
+
+    // An include whose target names a missing attribute follows the same mode.
+    assert_level(
+        ":attribute-missing: warn\n\ninclude::{nope}.adoc[]\n",
+        "WARNING",
+    );
+}
+
+// A document's assignment to an attribute it cannot change is dropped without a
+// message, whatever locked it: the command line, the safe mode, or the
+// attribute's position in the body (#398).
+#[test]
+fn assigning_a_locked_attribute_is_silent() {
+    for (args, source) in [
+        (
+            ["-a", "toc=right", "-n"].as_slice(),
+            "= Guide\n:toc: left\n:sectnums:\n\n== One\n\ntext\n",
+        ),
+        (
+            &["-a", "sectnums!"],
+            "= Guide\n:sectnums:\n\n== One\n\ntext\n",
+        ),
+        (
+            &["-S", "secure"],
+            "= T\n:linkcss:\n:max-include-depth: 3\n:allow-uri-read:\n:safe-mode-unsafe:\n\nx\n",
+        ),
+        (
+            &[],
+            "= T\n\npara\n\n:toc: left\n:toc-title: Contents\n:stylesdir: css\n",
+        ),
+    ] {
+        let args = [&["-v", "--failure-level=INFO"], args].concat();
+        let (failed, stderr) = run_piped(&args, source);
+        assert!(stderr.is_empty(), "{stderr}");
+        assert!(!failed);
+    }
 }
