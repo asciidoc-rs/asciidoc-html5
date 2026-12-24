@@ -113,14 +113,63 @@ fn braces_expand_to_alternatives() {
     assert_eq!(expand_braces("a}{b"), ["a}{b"]);
 }
 
-// A `[^…]` class is negated the way the `glob` crate spells it, without
-// touching a `^` elsewhere.
+/// Whether the translation of a one-component Ruby `pattern` matches `name`.
+fn matches(pattern: &str, name: &str) -> bool {
+    glob::Pattern::new(&to_glob_syntax(pattern))
+        .expect("a valid pattern")
+        .matches(name)
+}
+
+/// Asserts which printable ASCII characters the class `pattern` matches.
+fn assert_class(pattern: &str, expected: &str) {
+    let matched: String = (' '..='~')
+        .filter(|c| matches(pattern, c.encode_utf8(&mut [0; 4])))
+        .collect();
+    assert_eq!(matched, expected, "{pattern}");
+}
+
+// Character classes match what they do in Ruby's `Dir.glob`, including members
+// whose meaning depends on their position.
 #[test]
-fn negated_classes_are_translated() {
-    assert_eq!(to_glob_syntax("[^a]^*"), "[!a]^*");
-    assert_eq!(to_glob_syntax("[!a]"), "[!a]");
-    assert_eq!(to_glob_syntax("[a^][[^]"), "[a^][[^]");
-    assert_eq!(to_glob_syntax("[]^]"), "[]^]");
+fn character_classes_are_translated() {
+    assert_class("[ab]", "ab");
+    assert_class("[a-cx]", "abcx");
+    assert_class("[a-]", "-a");
+    assert_class("[-a]", "-a");
+    assert_class("[a^!]", "!^a");
+    assert_class("[+--]", "+,-");
+    assert_class("[c-a]", "ac");
+    assert_class("[-!]", "!-");
+    assert_class("[]", "");
+    assert_class("[^ -y{-~]", "z");
+    assert_class("[! -y{-~]", "z");
+    assert!(matches("[^]", "a"));
+
+    // The first `]` ends the class, and a `^` elsewhere is literal.
+    assert!(matches("[^a]^*", "b^c"));
+    assert!(!matches("[]a]", "a"));
+
+    // An unterminated class is left for the `glob` crate to reject.
+    assert!(glob::Pattern::new(&to_glob_syntax("[^a")).is_err());
+}
+
+// Escaped characters in a class are ordinary members.
+#[cfg(not(windows))]
+#[test]
+fn escapes_in_character_classes_are_literal() {
+    assert_class(r"[a\-c]", "-ac");
+    assert_class(r"[\]]", "]");
+    assert_class(r"[a\]b]", "]ab");
+    assert_class(r"[\!]", "!");
+    assert_class(r"[\!a]", "!a");
+    assert_class(r"[\^a]", "^a");
+    assert_class(r"[\\]", r"\");
+    assert_class(r"[\!-#]", r##"!"#"##);
+    assert_class(r"[\--/]", "-./");
+    assert_class(r"[Z-\]]", r"Z[\]");
+    assert_class(r"[\]-a]", "]^_`a");
+    assert_class(r"[^\ -\]_-~]", "^");
+    assert!(glob::Pattern::new(&to_glob_syntax(r"[a\]")).is_err());
 }
 
 // A backslash escapes the character after it, except on Windows, where it

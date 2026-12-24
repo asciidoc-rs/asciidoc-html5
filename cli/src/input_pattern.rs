@@ -6,7 +6,10 @@
 //! escape character, and lets a wildcard match a leading dot. The functions
 //! here bridge those differences.
 
-use std::path::{Component, Path};
+use std::{
+    path::{Component, Path},
+    str::Chars,
+};
 
 /// Whether a backslash escapes the character after it. On Windows it is a path
 /// separator instead, which Asciidoctor converts to `/` before matching.
@@ -83,11 +86,12 @@ fn split_alternatives(group: &str) -> Vec<&str> {
     alternatives
 }
 
-/// Rewrites a brace-free Ruby `pattern` for the `glob` crate: a negated class
-/// `[^…]` becomes `[!…]`, and an escaped character becomes a literal one.
+/// Rewrites a brace-free Ruby `pattern` for the `glob` crate: a character class
+/// is rewritten in the crate's syntax (see [`CharClass`]), and an escaped
+/// character becomes a literal one.
 pub(crate) fn to_glob_syntax(pattern: &str) -> String {
     let mut translated = String::with_capacity(pattern.len());
-    let mut chars = pattern.chars().peekable();
+    let mut chars = pattern.chars();
     while let Some(c) = chars.next() {
         match c {
             '\\' if BACKSLASH_ESCAPES => match chars.next() {
@@ -96,28 +100,130 @@ pub(crate) fn to_glob_syntax(pattern: &str) -> String {
                 }
                 None => translated.push(c),
             },
-            '[' => {
-                translated.push(c);
-                if chars.next_if(|&next| next == '^' || next == '!').is_some() {
-                    translated.push('!');
+            '[' => match parse_class(chars.clone()) {
+                Some((class, rest)) => {
+                    translated.push_str(&class.to_glob_syntax());
+                    chars = rest;
                 }
 
-                // Copy the class through its closing bracket, so nothing inside
-                // it is mistaken for the start of another. The first member may
-                // itself be a `]`.
-                let mut first = true;
-                for member in chars.by_ref() {
-                    translated.push(member);
-                    if member == ']' && !first {
-                        break;
-                    }
-                    first = false;
+                // An unterminated class. Stop at its `[`, which makes the
+                // `glob` crate report the error.
+                None => {
+                    translated.push(c);
+                    break;
                 }
-            }
+            },
             _ => translated.push(c),
         }
     }
     translated
+}
+
+/// A character class, as inclusive ranges. A single character is a range of
+/// one.
+struct CharClass {
+    negated: bool,
+    ranges: Vec<(char, char)>,
+}
+
+/// Parses a Ruby character class from `chars`, which follow its `[`. Returns
+/// the class and the characters after its `]`, or `None` if it has no end.
+///
+/// The first `]` that is not escaped ends the class. A `-` forms a range unless
+/// it is escaped, or is the first or last character.
+fn parse_class(mut chars: Chars<'_>) -> Option<(CharClass, Chars<'_>)> {
+    fn unescape(c: char, chars: &mut Chars<'_>) -> Option<char> {
+        if c == '\\' && BACKSLASH_ESCAPES {
+            chars.next()
+        } else {
+            Some(c)
+        }
+    }
+
+    let negated = chars.as_str().starts_with(['^', '!']);
+    if negated {
+        chars.next();
+    }
+
+    let mut ranges = Vec::new();
+    loop {
+        let start = match chars.next()? {
+            ']' => return Some((CharClass { negated, ranges }, chars)),
+            c => unescape(c, &mut chars)?,
+        };
+        let mut end = start;
+        if chars.as_str().starts_with('-') && !chars.as_str().starts_with("-]") {
+            chars.next();
+            let c = chars.next()?;
+            end = unescape(c, &mut chars)?;
+        }
+        if start <= end {
+            ranges.push((start, end));
+        } else {
+            // Ruby matches the ends of a backward range, and nothing between.
+            ranges.extend([(start, start), (end, end)]);
+        }
+    }
+}
+
+impl CharClass {
+    /// Writes the class for the `glob` crate, which has no escapes and so gives
+    /// some characters a meaning by their position: `]` is a member only when
+    /// it comes first, `!` only when it does not, and `-` when it comes last.
+    fn to_glob_syntax(&self) -> String {
+        let (mut bracket, mut bang, mut dash) = (false, false, false);
+        let mut members = String::new();
+        for &(mut start, mut end) in &self.ranges {
+            let contains = |c| (start..=end).contains(&c);
+            bracket |= contains(']');
+            bang |= contains('!');
+            dash |= contains('-');
+
+            // Those three are written separately, so no range may begin with
+            // one, or end with a `]`.
+            start = match start {
+                '!' => '"',
+                '-' => '.',
+                ']' => '^',
+                c => c,
+            };
+            if end == ']' {
+                end = '\\';
+            }
+            if start <= end {
+                members.extend([start, '-', end]);
+            }
+        }
+
+        let bang_only = bang && !bracket && !dash && members.is_empty();
+        let mut class = String::new();
+        if bracket {
+            class.push(']');
+        }
+        class.push_str(&members);
+        if bang && dash && class.is_empty() {
+            class.push_str("-!");
+        } else {
+            if bang {
+                class.push('!');
+            }
+            if dash {
+                class.push('-');
+            }
+        }
+
+        match (self.negated, class.is_empty()) {
+            // Nothing is excluded, so any character matches.
+            (true, true) => "?".to_string(),
+            (true, false) => format!("[!{class}]"),
+
+            // An empty class matches nothing, which the `glob` crate can say
+            // with a backward range.
+            (false, true) => "[b-a]".to_string(),
+            (false, false) if bang_only => class,
+            (false, false) => format!("[{class}]"),
+        }
+    }
 }
 
 /// Whether every component of `path` that starts with a `.` is matched by a

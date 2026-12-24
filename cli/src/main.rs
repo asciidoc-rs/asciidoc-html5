@@ -967,9 +967,14 @@ fn check_input(path: &Path) -> io::Result<InputKind> {
     let name = path.display();
     let file_type = match fs::metadata(path) {
         Ok(meta) => meta.file_type(),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+        // Windows calls a name with a `*` or `?` invalid rather than not found,
+        // which is how a pattern that matches nothing arrives here.
+        Err(err)
+            if err.kind() == io::ErrorKind::NotFound
+                || (cfg!(windows) && err.kind() == io::ErrorKind::InvalidFilename) =>
+        {
             return Err(io::Error::new(
-                err.kind(),
+                io::ErrorKind::NotFound,
                 format!("input file {name} is missing"),
             ));
         }
