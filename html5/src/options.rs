@@ -241,7 +241,7 @@ enum Action {
 #[derive(Clone, Copy, Debug)]
 enum Precedence {
     /// The external value wins; the document cannot change it. Maps to
-    /// [`ModificationContext::ApiOnly`].
+    /// [`SILENT_API_ONLY`].
     Override,
 
     /// The external value is a default; a document assignment of the same name
@@ -250,11 +250,15 @@ enum Precedence {
 }
 
 impl Precedence {
-    /// The `asciidoc-parser` modification context this precedence seeds with.
-    fn modification_context(self) -> ModificationContext {
+    /// The `asciidoc-parser` attribute options this precedence seeds with.
+    ///
+    /// An override is locked *silently*: overriding a document's own attribute
+    /// is the normal reason to supply one, and Asciidoctor logs nothing when
+    /// the document's assignment is dropped.
+    fn intrinsic_options(self) -> IntrinsicAttributeOptions {
         match self {
-            Precedence::Override => ModificationContext::ApiOnly,
-            Precedence::Default => ModificationContext::Anywhere,
+            Precedence::Override => SILENT_API_ONLY,
+            Precedence::Default => IntrinsicAttributeOptions::new(ModificationContext::Anywhere),
         }
     }
 }
@@ -778,7 +782,7 @@ impl Options {
         parser = parser.with_safe_mode(mode);
 
         for directive in &self.attributes {
-            let context = directive.precedence.modification_context();
+            let context = directive.precedence.intrinsic_options();
             parser = match &directive.action {
                 Action::Value(value) => {
                     parser.with_intrinsic_attribute(&directive.name, value, context)
@@ -794,10 +798,10 @@ impl Options {
         // — the converter links the stylesheet instead of embedding it — unless
         // the caller supplied `linkcss` from the API/CLI. Seeding it as an
         // override (`ApiOnly`) also locks it, so a document `:linkcss!:` cannot
-        // turn embedding back on, again matching Asciidoctor.
+        // turn embedding back on; the lock is silent, so a document's own
+        // `:linkcss:` line draws no warning. Both match Asciidoctor.
         if mode >= SafeMode::Secure && !self.mentions("linkcss") {
-            parser =
-                parser.with_intrinsic_attribute_bool("linkcss", true, ModificationContext::ApiOnly);
+            parser = parser.with_intrinsic_attribute_bool("linkcss", true, SILENT_API_ONLY);
         }
 
         // `copycss` needs no seeding here: the parser sets it on by default in
@@ -1595,6 +1599,24 @@ mod tests {
             &Options::new(),
         );
         assert!(html.contains("Guarded content."), "{html}");
+    }
+
+    // A document's assignment to an attribute the caller overrides is dropped
+    // silently, as in Asciidoctor, as is `:linkcss:` under the default `Secure`
+    // mode. The caller's value still wins.
+    #[test]
+    fn overridden_attributes_raise_no_lock_warning() {
+        let options = Options::new()
+            .attribute("toc", "right")
+            .set("sectnums")
+            .unset("icons");
+        let source = "= T\n:toc: left\n:sectnums!:\n:icons: font\n:linkcss:\n\nBody.";
+        let doc = crate::load_with(source, &options);
+
+        assert_eq!(doc.warnings().count(), 0);
+        assert_eq!(doc.attribute_value("toc").as_str(), Some("right"));
+        assert!(doc.is_attribute_set("sectnums"));
+        assert!(!doc.is_attribute_set("icons"));
     }
 
     // Under `Secure`, `linkcss` is locked on: a document `:linkcss!:` cannot

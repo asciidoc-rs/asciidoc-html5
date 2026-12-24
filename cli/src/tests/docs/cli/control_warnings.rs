@@ -120,45 +120,56 @@ silenced:
     assert!(stdout.starts_with("<!DOCTYPE html>"));
 }
 
-// `-v`/`--verbose` reports the lower, info-level diagnostics that are held back
-// by default; `-q` and `-v` are mutually exclusive.
+// `-v`/`--verbose` reports the lower, info- and debug-level diagnostics that
+// are held back by default; `-q` and `-v` are mutually exclusive.
 #[test]
-fn v_shows_info_level_diagnostics() {
+fn v_shows_low_severity_diagnostics() {
     verifies!(
         r#"
 == Show more detail with -v
 
-A few low-severity diagnostics -- a reference to a missing attribute, or a cross
-reference whose target is not defined -- are held back by default, since they are
-easily false positives. Pass `-v` (`--verbose`) to report them too, at the `INFO`
-level:
+A few low-severity diagnostics are held back by default, since they are easily
+false positives. Pass `-v` (`--verbose`) to report them too. A cross reference
+whose target is not defined is reported at the `INFO` level:
 
- $ printf 'See {no-such-attr}.\n' | adoc -v -a attribute-missing=warn -o -
+ $ printf 'See <<no-such-id>>.\n' | adoc -v -o -
 
 The reference above then reports:
 
- adoc: INFO: <stdin>: line 1: skipping reference to missing attribute: no-such-attr
+ adoc: INFO: <stdin>: line 1: possible invalid reference: no-such-id
+
+A block style that `adoc` does not know, such as one meant for a diagram
+extension, is reported at the `DEBUG` level:
+
+ $ printf '[plantuml]\n----\na -> b\n----\n' | adoc -v -o -
+
+That block then reports:
+
+ adoc: DEBUG: <stdin>: line 2: unknown style for listing block: plantuml
 
 `-q` and `-v` are opposites and cannot be combined.
 
 "#
     );
 
-    let source = "See {no-such-attr}.\n";
+    for (source, expected) in [
+        (
+            "See <<no-such-id>>.\n",
+            "adoc: INFO: <stdin>: line 1: possible invalid reference: no-such-id",
+        ),
+        (
+            "[plantuml]\n----\na -> b\n----\n",
+            "adoc: DEBUG: <stdin>: line 2: unknown style for listing block: plantuml",
+        ),
+    ] {
+        // Under `-v`, the low-severity diagnostic is reported verbatim.
+        let (_failed, _stdout, stderr) = run_piped(&["-v", "-o", "-"], source);
+        assert_eq!(stderr.trim_end(), expected);
 
-    // Under `-v`, the info-level diagnostic is reported verbatim.
-    let (_failed, _stdout, stderr) =
-        run_piped(&["-v", "-a", "attribute-missing=warn", "-o", "-"], source);
-    assert_eq!(
-        stderr.trim_end(),
-        "adoc: INFO: <stdin>: line 1: skipping reference to missing attribute: no-such-attr"
-    );
-
-    // Without `-v`, the same run reports nothing: the info-level diagnostic is
-    // held back by default.
-    let (_failed, _stdout, default_stderr) =
-        run_piped(&["-a", "attribute-missing=warn", "-o", "-"], source);
-    assert!(default_stderr.is_empty(), "{default_stderr}");
+        // Without `-v`, the same run reports nothing.
+        let (_failed, _stdout, stderr) = run_piped(&["-o", "-"], source);
+        assert!(stderr.is_empty(), "{stderr}");
+    }
 
     // `-q` and `-v` cannot be combined.
     let conflict = Cli::try_parse_from(["adoc", "-q", "-v"]).expect_err("-q and -v conflict");
@@ -180,9 +191,17 @@ instead, so a build script can stop on them. The accepted levels are `INFO`,
 `WARN`, `ERROR`, and `FATAL` (the default, effectively never reached by a
 parse).
 
-Setting the level to `WARN` makes any warning exit non-zero:
+Setting the level to `WARN` makes any warning or error exit non-zero:
 
  $ printf '1. first\n3. third\n' | adoc --failure-level=WARN -o -
+
+Setting it to `ERROR` tolerates warnings and fails only on an error, such as an
+include file that is not found:
+
+ $ printf 'include::no-such-file.adoc[]\n' | adoc --failure-level=ERROR -o -
+
+Diagnostics have the same levels as in Asciidoctor. The `DEBUG` diagnostics that
+`-v` shows never change the exit code.
 
 The failure level is evaluated even under `-q`, so you can fail the build on a
 warning without printing anything:
@@ -206,6 +225,23 @@ warning without printing anything:
     let (failed, _stdout, stderr) = run_piped(&["--failure-level=WARN", "-o", "-"], source);
     assert!(failed);
     assert!(stderr.contains("WARNING"));
+
+    // `--failure-level=ERROR` tolerates that warning but not a missing include.
+    let (failed, _stdout, _stderr) = run_piped(&["--failure-level=ERROR", "-o", "-"], source);
+    assert!(!failed);
+    let (failed, _stdout, stderr) = run_piped(
+        &["--failure-level=ERROR", "-o", "-"],
+        "include::no-such-file.adoc[]\n",
+    );
+    assert!(failed);
+    assert!(stderr.contains("ERROR"), "{stderr}");
+
+    // A debug-level diagnostic is below every level the option accepts.
+    let (failed, _stdout, _stderr) = run_piped(
+        &["-v", "--failure-level=INFO", "-o", "-"],
+        "[plantuml]\n----\na -> b\n----\n",
+    );
+    assert!(!failed);
 
     // Adding `-q` keeps the failure but silences the message.
     let (failed, _stdout, stderr) = run_piped(&["-q", "--failure-level=WARN", "-o", "-"], source);
