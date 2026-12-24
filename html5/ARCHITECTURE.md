@@ -325,7 +325,9 @@ Known limitations:
 - `convert_document` has no `Options`. An attribute that has a default from the
   API, that the header does not set and that the body changes has no value until
   the body sets it. An AsciiDoc table cell that sets and then unsets an attribute
-  that the API unsets does set it. Use `convert_document_with` for such a document.
+  that the API unsets does set it. An attribute that the API locks is recognized
+  only if the last entry for it in the body assigns another value than the locked
+  one. Use `convert_document_with` for such a document.
 
 ### Syntax highlighting (`source-highlighter`)
 

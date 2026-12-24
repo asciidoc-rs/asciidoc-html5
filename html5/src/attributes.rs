@@ -55,9 +55,9 @@ pub(crate) struct Attributes<'a> {
     /// if the base has it.
     values: HashMap<String, Option<InterpretedValue>>,
 
-    /// The names that the API unsets and locks. Only the layer over the
-    /// document itself holds any.
-    locked_unset: HashSet<String>,
+    /// The names that the API locks. Only the layer over the document itself
+    /// holds any.
+    locked: HashSet<String>,
 }
 
 /// Where an [`Attributes`] layer reads a name that it does not set itself.
@@ -72,7 +72,7 @@ impl<'a> Attributes<'a> {
         Self {
             base: Base::Document(document),
             values: HashMap::new(),
-            locked_unset: HashSet::new(),
+            locked: HashSet::new(),
         }
     }
 
@@ -81,7 +81,7 @@ impl<'a> Attributes<'a> {
         Self {
             base: Base::Outer(outer),
             values: HashMap::new(),
-            locked_unset: HashSet::new(),
+            locked: HashSet::new(),
         }
     }
 
@@ -185,10 +185,10 @@ impl<'a> Attributes<'a> {
         value
     }
 
-    /// Whether the API unsets `name` and locks it.
-    fn is_locked_unset(&self, name: &str) -> bool {
-        self.locked_unset.contains(name)
-            || matches!(&self.base, Base::Outer(outer) if outer.is_locked_unset(name))
+    /// Whether the API locks `name`.
+    fn is_locked(&self, name: &str) -> bool {
+        self.locked.contains(name)
+            || matches!(&self.base, Base::Outer(outer) if outer.is_locked(name))
     }
 
     /// Whether [`Options`] keeps the document itself from setting `name`
@@ -220,8 +220,8 @@ pub(crate) struct HeaderState<'a> {
     /// The names that the entries in the body assign.
     changed: HashSet<String>,
 
-    /// The offsets of the attribute entries that the parser refused because the
-    /// attribute is locked.
+    /// The offsets of the attribute entries that the parser refused with a
+    /// warning, because the attribute cannot be set in the body.
     refused: HashSet<usize>,
 }
 
@@ -236,6 +236,37 @@ impl<'a> HeaderState<'a> {
     /// not set, whose value at the end of the header is the one from the
     /// options.
     pub(crate) fn new(document: &'a Document, options: &'a Options) -> Self {
+        Self::with_locks(document, options, |_| options.locked_names())
+    }
+
+    /// Like [`new`](Self::new), for a `document` that comes without its options.
+    /// `assumed` stands in for them.
+    ///
+    /// The parser drops an assignment to a locked attribute without a warning.
+    /// What shows the lock is that the document does not end with the value
+    /// that the last entry for the attribute assigns.
+    pub(crate) fn without_options(document: &'a Document, assumed: &'a Options) -> Self {
+        Self::with_locks(document, assumed, |entries| {
+            let end = Attributes::of(document);
+            let last: HashMap<String, &Attribute<'_>> = entries
+                .iter()
+                .map(|entry| (entry_name(entry), *entry))
+                .collect();
+
+            last.into_iter()
+                .filter(|(name, entry)| *end.value(name) != end.entry_value(entry))
+                .map(|(name, _)| name)
+                .collect()
+        })
+    }
+
+    /// `locked_names` returns the names that the API locks, given the attribute
+    /// entries in the body.
+    fn with_locks(
+        document: &'a Document,
+        options: &'a Options,
+        locked_names: impl FnOnce(&[&Attribute<'_>]) -> HashSet<String>,
+    ) -> Self {
         let mut state = Self {
             document,
             options,
@@ -245,10 +276,10 @@ impl<'a> HeaderState<'a> {
             refused: HashSet::new(),
         };
 
-        state.attributes.locked_unset = options.locked_unset_names();
-
         let mut entries = vec![];
         collect_entries(document.child_blocks(), &mut entries);
+
+        state.attributes.locked = locked_names(&entries);
 
         if entries.is_empty() {
             return state;
@@ -298,7 +329,8 @@ impl<'a> HeaderState<'a> {
             return None;
         }
 
-        Some(entry_name(entry)).filter(|name| !self.attributes.is_restricted(name))
+        Some(entry_name(entry))
+            .filter(|name| !self.attributes.is_restricted(name) && !self.attributes.is_locked(name))
     }
 
     /// Whether to show the document title (see [`Document::show_title`]).
@@ -420,7 +452,7 @@ pub(crate) fn locked_in_cell(
             // after an entry that sets it.
             parent.is_set(name)
                 || parent.is_restricted(name)
-                || parent.is_locked_unset(name)
+                || parent.is_locked(name)
                 || (*entry.value() != InterpretedValue::Unset && !is_set(name))
         })
         .map(|(name, _)| name)
@@ -455,9 +487,15 @@ pub(crate) fn entry_name(entry: &Attribute<'_>) -> String {
         .collect::<String>()
         .to_lowercase();
 
-    match name.as_str() {
-        "numbered" => "sectnums".to_string(),
-        "hardbreaks" => "hardbreaks-option".to_string(),
+    resolve_alias(&name).to_string()
+}
+
+/// The name that the parser stores the attribute `name` under, given that some
+/// names are legacy aliases.
+pub(crate) fn resolve_alias(name: &str) -> &str {
+    match name {
+        "numbered" => "sectnums",
+        "hardbreaks" => "hardbreaks-option",
         _ => name,
     }
 }
@@ -757,6 +795,16 @@ mod tests {
         let source = ":imagesdir: a\n\nimage::x.png[]\n\n:imagesdir: b\n\nimage::y.png[]\n";
         let html = convert_with(source, &safe().attribute("imagesdir", "api"));
         assert_in_order(&html, &["\"api/x.png\"", "\"api/y.png\""]);
+
+        // The lock also shows without the options.
+        let document = load_with(source, &safe().attribute("imagesdir", "api"));
+        let html = convert_document(&document);
+        assert_in_order(&html, &["\"api/x.png\"", "\"api/y.png\""]);
+
+        // A value that ends in `@` does not lock.
+        let source = "image::x.png[]\n\n:imagesdir: b\n\nimage::y.png[]\n";
+        let html = convert_with(source, &safe().attribute("imagesdir", "api@"));
+        assert_in_order(&html, &["\"api/x.png\"", "\"b/y.png\""]);
 
         let html = convert_with("a\n\n:icons: font\n\nNOTE: b\n", &Options::new());
         assert!(html.contains("<div class=\"title\">Note</div>"));

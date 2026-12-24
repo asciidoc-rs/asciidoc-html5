@@ -77,7 +77,7 @@ impl OutlineOptions {
 /// full contract.
 pub(crate) fn render_outline(document: &Document, options: &OutlineOptions) -> String {
     let assumed = Options::for_document(document);
-    let header = HeaderState::new(document, &assumed);
+    let header = HeaderState::without_options(document, &assumed);
 
     render_outline_blocks(
         document.child_blocks(),

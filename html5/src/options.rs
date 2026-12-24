@@ -66,8 +66,8 @@ use asciidoc_parser::{
 };
 
 use crate::{
-    docinfo_handler::FsDocinfoFileHandler, include_handler::FsIncludeFileHandler,
-    svg_file_handler::FsSvgFileHandler,
+    attributes::resolve_alias, docinfo_handler::FsDocinfoFileHandler,
+    include_handler::FsIncludeFileHandler, svg_file_handler::FsSvgFileHandler,
 };
 
 /// Options for an intrinsic attribute that is locked against the document and
@@ -1168,18 +1168,22 @@ impl Options {
         self.attributes.iter().any(|d| d.name == name)
     }
 
-    /// The names of the attributes that these options unset and lock against
-    /// the document.
-    pub(crate) fn locked_unset_names(&self) -> HashSet<String> {
+    /// The names of the attributes that the directives lock against the
+    /// document. The last directive for a name decides.
+    pub(crate) fn locked_names(&self) -> HashSet<String> {
         let mut names = HashSet::new();
         for directive in &self.attributes {
-            if matches!(
-                (&directive.action, directive.precedence),
-                (Action::Unset, Precedence::Override)
-            ) {
-                names.insert(directive.name.clone());
+            // The parser takes a trailing `@` as the soft-set modifier.
+            let soft = match &directive.action {
+                Action::Value(value) => value.ends_with('@'),
+                Action::Set | Action::Unset => false,
+            };
+
+            let name = resolve_alias(&directive.name);
+            if matches!(directive.precedence, Precedence::Override) && !soft {
+                names.insert(name.to_string());
             } else {
-                names.remove(&directive.name);
+                names.remove(name);
             }
         }
         names
@@ -1599,6 +1603,27 @@ mod tests {
             &Options::new(),
         );
         assert!(html.contains("Guarded content."), "{html}");
+    }
+
+    #[test]
+    fn locked_names_follow_the_last_directive() {
+        let names = |options: Options| {
+            let mut names: Vec<_> = options.locked_names().into_iter().collect();
+            names.sort();
+            names
+        };
+
+        assert_eq!(
+            names(
+                Options::new()
+                    .attribute("a", "1")
+                    .set("B")
+                    .unset("numbered")
+            ),
+            ["a", "b", "sectnums"]
+        );
+        assert!(names(Options::new().set("a").set_default("a")).is_empty());
+        assert!(names(Options::new().attribute("a", "1@")).is_empty());
     }
 
     // A document's assignment to an attribute the caller overrides is dropped
