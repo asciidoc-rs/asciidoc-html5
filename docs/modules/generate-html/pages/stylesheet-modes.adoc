@@ -85,12 +85,19 @@ But where does that linked stylesheet file come from? Read on.
 == Copy the stylesheet to the output directory
 
 A linked stylesheet has to exist at the referenced path for the browser to load
-it. When the safe mode is `server` or lower, `linkcss` is set, and `copycss` is
+it. When the safe mode is below `secure`, `linkcss` is set, and `copycss` is
 set, the `adoc` command copies the stylesheet into the output directory next to
 the HTML. For the default stylesheet it writes _asciidoctor.css_; for a custom
 stylesheet it writes the file at the same `stylesdir` web path the `<link>`
 uses. This works even when the xref:cli:index.adoc[output file] is in a
 different directory from the source.
+
+If that path leads outside the output directory (`-a stylesdir=../css`, or an
+absolute path), the file is written there only in the `unsafe` mode, which is
+the default for `adoc`. In the other modes nothing is copied. Asciidoctor
+instead copies the file to a location inside the output directory, which the
+HTML does not link to. Those modes also refuse to write through a symbolic link
+in the output directory, which Asciidoctor follows.
 
  $ adoc -a linkcss my-document.adoc
 
@@ -126,8 +133,9 @@ broken unless you copy the file yourself.
 === To copy or not to copy
 
 Whether the stylesheet is copied is controlled by the `copycss` attribute, which
-is set by default unless the safe mode is `secure`. To prevent the copy
-independent of the safe mode, unset `copycss`. It must be unset by the end of
+is set by default in the `unsafe` and `safe` modes. In `server` mode a document
+cannot set it, so nothing is copied unless you set `copycss` from the API or CLI.
+To prevent the copy independent of the safe mode, unset `copycss`. It must be unset by the end of
 the header to be effective -- in the document header (`:!copycss:`), or from the
 API or CLI:
 

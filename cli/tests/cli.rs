@@ -823,6 +823,121 @@ fn copycss_unset_does_not_copy_the_stylesheet() {
     );
 }
 
+/// Runs `adoc -a linkcss -D out <args> doc.adoc` in `dir`, where _doc.adoc_ has
+/// been given `header` lines after its title.
+fn run_copycss(dir: &std::path::Path, header: &str, args: &[&str]) -> std::process::Output {
+    fs::write(
+        dir.join("doc.adoc"),
+        format!("= Hello\n:linkcss:\n{header}\nWorld."),
+    )
+    .expect("write input");
+
+    Command::new(env!("CARGO_BIN_EXE_adoc"))
+        .current_dir(dir)
+        .args(["-D", "out"])
+        .args(args)
+        .arg("doc.adoc")
+        .output()
+        .expect("run the adoc binary")
+}
+
+/// A `stylesdir` outside the output directory receives the stylesheet under
+/// `unsafe`, matching Asciidoctor, and nothing is written there under `safe`.
+#[test]
+fn only_unsafe_mode_copies_the_stylesheet_outside_the_output_directory() {
+    let dir = copycss_dir("outside");
+    let absolute = dir.join("absolute");
+
+    for (stylesdir, copied) in [
+        ("../up".to_string(), dir.join("up/asciidoctor.css")),
+        (
+            absolute.to_string_lossy().into_owned(),
+            absolute.join("asciidoctor.css"),
+        ),
+    ] {
+        let attribute = format!("stylesdir={stylesdir}");
+
+        let result = run_copycss(&dir, "", &["-S", "safe", "-a", &attribute]);
+        assert!(result.status.success());
+        assert!(!copied.exists(), "{stylesdir} must not be used under safe");
+
+        let result = run_copycss(&dir, "", &["-a", &attribute]);
+        assert!(result.status.success());
+        assert!(copied.is_file(), "{stylesdir} should hold the stylesheet");
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Under `server` a document cannot trigger the stylesheet copy, but the
+/// command line can.
+#[test]
+fn server_mode_copies_the_stylesheet_only_on_request() {
+    let dir = copycss_dir("server");
+
+    let result = run_copycss(&dir, ":copycss:\n", &["-S", "server"]);
+    assert!(result.status.success());
+    assert!(!dir.join("out/asciidoctor.css").exists());
+
+    let result = run_copycss(&dir, "", &["-S", "server", "-a", "copycss"]);
+    assert!(result.status.success());
+    assert!(dir.join("out/asciidoctor.css").is_file());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The stylesheet copy never overwrites an input file, whether that is the
+/// document being converted or another one in the same run.
+#[test]
+fn stylesheet_copy_does_not_overwrite_an_input() {
+    let dir = copycss_dir("input");
+    let other = dir.join("other.adoc");
+    fs::write(dir.join("theme.css"), "body { color: teal; }").expect("write css");
+    fs::write(&other, "= Other").expect("write other");
+
+    for (target, extra) in [("doc.adoc", None), ("other.adoc", Some("other.adoc"))] {
+        let header = format!(":stylesheet: ../{target}\n:copycss: theme.css\n");
+        let args: Vec<&str> = extra.into_iter().collect();
+        let result = run_copycss(&dir, &header, &args);
+        let stderr = String::from_utf8_lossy(&result.stderr).into_owned();
+
+        assert!(!result.status.success());
+        assert!(stderr.contains("it is an input file"), "stderr: {stderr}");
+        assert!(dir.join("out/doc.html").is_file());
+
+        let source = fs::read_to_string(dir.join("doc.adoc")).unwrap();
+        assert!(source.starts_with("= Hello"));
+        assert_eq!(fs::read_to_string(&other).unwrap(), "= Other");
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A stylesheet that cannot be copied fails the run, but the HTML is still
+/// written. Here `safe` mode refuses to write through a symbolic link.
+#[cfg(unix)]
+#[test]
+fn failed_stylesheet_copy_still_writes_the_html() {
+    let dir = copycss_dir("symlink");
+    let victim = dir.join("victim.rc");
+    fs::write(&victim, "original").expect("write victim");
+    fs::create_dir_all(dir.join("out")).expect("create out");
+    std::os::unix::fs::symlink(&victim, dir.join("out/asciidoctor.css")).expect("symlink");
+
+    let result = run_copycss(&dir, "", &["-S", "safe"]);
+    let stderr = String::from_utf8_lossy(&result.stderr).into_owned();
+
+    assert!(!result.status.success());
+    assert!(
+        stderr.contains("could not copy the stylesheet"),
+        "stderr was: {stderr}"
+    );
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "original");
+    assert!(dir.join("out/doc.html").is_file());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Writing the HTML to standard output has no output directory, so `copycss` is
 /// inert — nothing is copied, matching Asciidoctor.
 #[test]

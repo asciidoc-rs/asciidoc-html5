@@ -363,10 +363,11 @@ consistent with `convert` even for a document parsed by a bare `Parser` (whose
 built-in attributes already default to `Secure`).
 
 A *linked* stylesheet has to exist next to the HTML, which Asciidoctor handles
-with the `copycss` attribute — set by default in every safe mode but `secure`.
-`Options::apply` seeds `copycss` the same way (document-overridable, so a header
-`:!copycss:` can turn it off), and the `copycss` module turns the resolved state
-into a *plan*: the destination path relative to the output directory (the
+with the `copycss` attribute — set by default under `unsafe` and `safe`, where a
+header `:!copycss:` can turn it off. Under `server`, `Options::apply` locks it
+unset unless the caller set it, so a document cannot trigger the copy. The `copycss` module turns the resolved state
+into a *plan*: the destination path relative to the output directory, or outside
+it under `unsafe` only and if the writer opts in (the
 default stylesheet as `asciidoctor.css`, a custom one at its `stylesdir` web
 path, honoring a `copycss=<path>` read-from override) plus the bytes to write
 (the embedded default CSS, or a custom stylesheet read through the same

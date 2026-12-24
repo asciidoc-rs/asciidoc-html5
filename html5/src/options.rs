@@ -799,12 +799,27 @@ impl Options {
             parser = parser.with_intrinsic_attribute_bool("linkcss", true, SILENT_API_ONLY);
         }
 
-        // `copycss` needs no seeding here: the parser sets it on by default in
-        // every safe mode (document-overridable), and the copy is gated on the
-        // safe mode being below `Secure` where it is resolved (see the
-        // [`copycss`](crate::copycss) module). `copycss` only governs whether a
-        // *linked* stylesheet is also copied next to the output; it never
-        // affects the HTML.
+        // The parser sets `copycss` on by default in every safe mode, and a
+        // document may override it below `Server`. Matching Asciidoctor,
+        // `Server` and above forbid the *document* from controlling the copy
+        // (`attr_overrides['copycss'] ||= nil`), because the copy writes a file
+        // whose name and content the document chooses. Re-seed `copycss`
+        // silently locked at whatever the API resolved to, or unset when the
+        // API did not touch it, so a caller who wants the copy under `Server`
+        // asks for it explicitly. (Under `Secure` nothing is ever copied; see
+        // the [`copycss`](crate::copycss) module.)
+        if mode >= SafeMode::Server {
+            let ctx = SILENT_API_ONLY;
+            parser = match self.last_action("copycss") {
+                Some(Action::Value(value)) => {
+                    parser.with_intrinsic_attribute("copycss", value, ctx)
+                }
+                Some(Action::Set) => parser.with_intrinsic_attribute_bool("copycss", true, ctx),
+                Some(Action::Unset) | None => {
+                    parser.with_intrinsic_attribute_bool("copycss", false, ctx)
+                }
+            };
+        }
 
         // Matching Asciidoctor: `Server` and above forbid the *document* from
         // controlling docinfo — only the API may (Asciidoctor's SERVER
