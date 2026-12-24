@@ -449,7 +449,7 @@ fn run_with_input(cli: &Cli, stdin: &mut dyn Read, stdout: &mut dyn Write) -> io
 
 /// Reads the AsciiDoc input from `stdin` (when `-`/no input file) or the named
 /// files, converts each, writes the HTML5 to `stdout`, and prints any parser
-/// warnings to `stderr` — the fully injectable core of [`run`].
+/// warnings to `stderr` — the fully injectable core of `run`.
 ///
 /// The command's positional arguments are first resolved into a list of
 /// [`InputSource`]s by [`resolve_inputs`], expanding any glob patterns the way

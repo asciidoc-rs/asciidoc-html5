@@ -1,7 +1,9 @@
 [package]
+authors.workspace = true
 categories = ["command-line-utilities", "text-processing"]
 description = "Command-line AsciiDoc to HTML5 converter (the `adoc` command)"
 edition.workspace = true
+homepage.workspace = true
 keywords = ["asciidoc", "html5", "cli", "converter"]
 license.workspace = true
 name = "adoc"
