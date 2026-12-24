@@ -722,6 +722,7 @@ fn convert_source(
                     DirAssetWriter::new(dir)
                 },
                 output: path.clone(),
+                inputs: input_paths,
                 error: None,
             };
 
@@ -950,20 +951,27 @@ fn expand_glob(pattern: &Path) -> io::Result<Vec<PathBuf>> {
 /// the `-o` output must win, so the copy is skipped rather than being
 /// overwritten by (or overwriting) the HTML.
 ///
+/// It likewise refuses to overwrite any input file of the invocation, since a
+/// document chooses the name of the copy. This is stricter than Asciidoctor,
+/// which protects inputs only from the HTML output.
+///
 /// It also holds back a failed write, so that the HTML is still produced before
 /// the failure is reported.
-struct OutputGuard {
+struct OutputGuard<'a> {
     /// The underlying filesystem writer, rooted at the output directory.
     inner: DirAssetWriter,
 
     /// The primary output file the copy must not collide with.
     output: PathBuf,
 
+    /// The input files the copy must not overwrite.
+    inputs: &'a [PathBuf],
+
     /// The error from a companion file that could not be written.
     error: Option<io::Error>,
 }
 
-impl AssetWriter for OutputGuard {
+impl AssetWriter for OutputGuard<'_> {
     fn write_asset(&mut self, path: &Path, content: &[u8]) -> io::Result<()> {
         let dest = self.inner.destination(path);
         if same_file(&dest, &self.output) {
@@ -975,7 +983,16 @@ impl AssetWriter for OutputGuard {
             return Ok(());
         }
 
-        if let Err(error) = self.inner.write_asset(path, content) {
+        let result = if self.inputs.iter().any(|input| same_file(&dest, input)) {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "it is an input file",
+            ))
+        } else {
+            self.inner.write_asset(path, content)
+        };
+
+        if let Err(error) = result {
             self.error = Some(io::Error::new(
                 error.kind(),
                 format!(

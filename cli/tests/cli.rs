@@ -886,6 +886,33 @@ fn server_mode_copies_the_stylesheet_only_on_request() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// The stylesheet copy never overwrites an input file, whether that is the
+/// document being converted or another one in the same run.
+#[test]
+fn stylesheet_copy_does_not_overwrite_an_input() {
+    let dir = copycss_dir("input");
+    let other = dir.join("other.adoc");
+    fs::write(dir.join("theme.css"), "body { color: teal; }").expect("write css");
+    fs::write(&other, "= Other").expect("write other");
+
+    for (target, extra) in [("doc.adoc", None), ("other.adoc", Some("other.adoc"))] {
+        let header = format!(":stylesheet: ../{target}\n:copycss: theme.css\n");
+        let args: Vec<&str> = extra.into_iter().collect();
+        let result = run_copycss(&dir, &header, &args);
+        let stderr = String::from_utf8_lossy(&result.stderr).into_owned();
+
+        assert!(!result.status.success());
+        assert!(stderr.contains("it is an input file"), "stderr: {stderr}");
+        assert!(dir.join("out/doc.html").is_file());
+
+        let source = fs::read_to_string(dir.join("doc.adoc")).unwrap();
+        assert!(source.starts_with("= Hello"));
+        assert_eq!(fs::read_to_string(&other).unwrap(), "= Other");
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A stylesheet that cannot be copied fails the run, but the HTML is still
 /// written. Here `safe` mode refuses to write through a symbolic link.
 #[cfg(unix)]
