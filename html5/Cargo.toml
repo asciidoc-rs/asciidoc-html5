@@ -1,7 +1,10 @@
 [package]
+authors.workspace = true
 categories = ["text-processing"]
 description = "HTML5 renderer for AsciiDoc, compatible with Asciidoctor's html5 backend"
+documentation = "https://docs.rs/asciidoc-html5"
 edition.workspace = true
+homepage.workspace = true
 keywords = ["asciidoc", "html5", "converter", "renderer"]
 license.workspace = true
 name = "asciidoc-html5"

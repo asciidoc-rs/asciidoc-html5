@@ -8,45 +8,10 @@
 //! `safe` API option). It is the parameter accepted by the `_with` conversion
 //! entry points ([`convert_with`] and [`convert_file_with`]).
 //!
-//! # Safe mode
-//!
-//! The safe mode governs security-sensitive rendering. Following Asciidoctor,
-//! it also decides whether the default stylesheet is *linked* or *embedded*:
-//! under [`SafeMode::Secure`] (the default here, matching Asciidoctor's API)
-//! the converter links to `./asciidoctor.css` unless the caller sets `linkcss`
-//! explicitly; under a lower mode it embeds the stylesheet inline. See
-//! [`Options::safe_mode`].
+//! This module is private, so none of this text is published. Anything a caller
+//! needs to know belongs on [`Options`] itself.
 //!
 //! [safe mode]: SafeMode
-//!
-//! # Override vs. default (soft) precedence
-//!
-//! Each attribute is seeded with one of two precedences, matching Asciidoctor:
-//!
-//! - **Override** (the default here, and Asciidoctor's `-a name=value`): the
-//!   external value wins and the document *cannot* change it — an assignment of
-//!   the same name in the document header or body is ignored.
-//! - **Default** (Asciidoctor's soft-set `-a name=value@`): the external value
-//!   is only a starting point; an assignment of the same name in the document
-//!   header or body overrides it.
-//!
-//! The precedence maps directly onto `asciidoc-parser`'s
-//! [`ModificationContext`]: an override becomes [`ModificationContext::ApiOnly`]
-//! (locked against the document), a default becomes
-//! [`ModificationContext::Anywhere`] (the document may reassign it).
-//!
-//! ```
-//! use asciidoc_html5::{convert_with, Options};
-//!
-//! // Override: the API value wins over the document header. (`webfonts` is a
-//! // standalone-document `<head>` feature, so render standalone here.)
-//! let opts = Options::new()
-//!     .standalone(true)
-//!     .attribute("webfonts", "Ubuntu+Mono:400");
-//! let html = convert_with("= Doc\n:webfonts: ignored\n\nBody.", &opts);
-//! assert!(html.contains("family=Ubuntu+Mono:400"));
-//! ```
-//!
 //! [`convert_with`]: crate::convert_with
 //! [`convert_file_with`]: crate::convert_file_with
 
@@ -92,8 +57,40 @@ const ASCIIDOCTOR_COMPAT_VERSION: &str = "2.0.26";
 /// conversion entry point, so a later call for the same attribute name
 /// supersedes an earlier one.
 ///
-/// See the [module documentation](self) for override vs. default precedence and
-/// how the safe mode gates stylesheet embedding.
+/// # Override vs. default (soft) precedence
+///
+/// Each attribute is seeded with one of two precedences, matching Asciidoctor:
+///
+/// - **Override** ([`attribute`](Self::attribute), [`set`](Self::set),
+///   [`unset`](Self::unset); Asciidoctor's `-a name=value`): the external value
+///   wins and the document *cannot* change it. An assignment of the same name
+///   in the document header or body is ignored.
+/// - **Default** ([`attribute_default`](Self::attribute_default),
+///   [`set_default`](Self::set_default),
+///   [`unset_default`](Self::unset_default); Asciidoctor's soft-set `-a
+///   name=value@`): the external value is only a starting point. An assignment
+///   of the same name in the document header or body overrides it.
+///
+/// ```
+/// use asciidoc_html5::{convert_with, Options};
+///
+/// // Override: the API value wins over the document header. (`webfonts` is a
+/// // standalone-document `<head>` feature, so render standalone here.)
+/// let opts = Options::new()
+///     .standalone(true)
+///     .attribute("webfonts", "Ubuntu+Mono:400");
+/// let html = convert_with("= Doc\n:webfonts: ignored\n\nBody.", &opts);
+/// assert!(html.contains("family=Ubuntu+Mono:400"));
+/// ```
+///
+/// # Safe mode
+///
+/// The safe mode governs security-sensitive rendering. Following Asciidoctor,
+/// it also decides whether the default stylesheet is *linked* or *embedded*:
+/// under [`SafeMode::Secure`] (the default here, matching Asciidoctor's API)
+/// the converter links to `./asciidoctor.css` unless the caller sets `linkcss`
+/// explicitly; under a lower mode it embeds the stylesheet inline. See
+/// [`safe_mode`](Self::safe_mode).
 ///
 /// # Examples
 ///
