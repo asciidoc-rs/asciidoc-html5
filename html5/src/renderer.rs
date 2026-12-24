@@ -4030,22 +4030,23 @@ impl<'a> Renderer<'a> {
             + table.footer_row().is_some() as usize;
         if rowcount > 0 {
             self.colgroup(table, autowidth);
+            let cell_style = self.cell_style();
 
             if let Some(header) = table.header_row() {
                 self.line("<thead>");
-                self.table_row(header, TableSection::Head);
+                self.table_row(header, TableSection::Head, &cell_style);
                 self.line("</thead>");
             }
             if !table.body_rows().is_empty() {
                 self.line("<tbody>");
                 for row in table.body_rows() {
-                    self.table_row(row, TableSection::Body);
+                    self.table_row(row, TableSection::Body, &cell_style);
                 }
                 self.line("</tbody>");
             }
             if let Some(footer) = table.footer_row() {
                 self.line("<tfoot>");
-                self.table_row(footer, TableSection::Foot);
+                self.table_row(footer, TableSection::Foot, &cell_style);
                 self.line("</tfoot>");
             }
         }
@@ -4077,18 +4078,24 @@ impl<'a> Renderer<'a> {
 
     /// Emits one `<tr>` and its cells, tagging the section so header cells (and
     /// the first row of a header section) render as `<th>`.
-    fn table_row<'src>(&mut self, row: &'src TableRow<'src>, section: TableSection) {
+    fn table_row<'src>(&mut self, row: &'src TableRow<'src>, section: TableSection, style: &str) {
         self.line("<tr>");
         for cell in row.cells() {
-            self.table_cell(cell, section);
+            self.table_cell(cell, section, style);
         }
         self.line("</tr>");
     }
 
     /// Emits one table cell. The tag is `<th>` for a header-section cell or a
     /// cell in a `h`-styled column, `<td>` otherwise; the content is rendered
-    /// per the cell's [style](ColumnStyle).
-    fn table_cell<'src>(&mut self, cell: &'src TableCell<'src>, section: TableSection) {
+    /// per the cell's [style](ColumnStyle). `style` is the `style` attribute from
+    /// [`cell_style`](Self::cell_style), which is the same for the whole table.
+    fn table_cell<'src>(
+        &mut self,
+        cell: &'src TableCell<'src>,
+        section: TableSection,
+        style: &str,
+    ) {
         let is_head = section == TableSection::Head;
 
         // The content variant follows the cell's style: an AsciiDoc (`a`) cell
@@ -4179,26 +4186,31 @@ impl<'a> Renderer<'a> {
             String::new()
         };
 
-        // Asciidoctor stamps `style="background-color: …;"` on every cell when
-        // the `cellbgcolor` document attribute is set, reading its value as it
-        // renders each cell. This crate honors the document-attribute form
-        // (uniform across the table). Asciidoctor's per-cell form, set through
-        // inline attribute entries (`{set:cellbgcolor:…}`), is not supported,
-        // because `asciidoc-parser` does not implement those. The value is
-        // document-controlled and lands inside a quoted attribute, so
-        // escape it to keep a stray `"` from breaking out and injecting
-        // markup (as we do for author fields). This is a deliberate
-        // divergence: Asciidoctor interpolates the value
-        // raw, but escaping only differs for values that would be malformed
-        // anyway, never for a real color.
-        let style = match self.attributes.text("cellbgcolor") {
-            Some(color) => format!(" style=\"background-color: {};\"", escape_attribute(&color)),
-            None => String::new(),
-        };
-
         self.line(&format!(
             "<{tag} class=\"tableblock halign-{h_align} valign-{v_align}\"{colspan}{rowspan}{style}>{content}</{tag}>"
         ));
+    }
+
+    /// The `style` attribute (with a leading space) for each cell of a table,
+    /// or an empty string.
+    ///
+    /// Asciidoctor stamps `style="background-color: …;"` on every cell when the
+    /// `cellbgcolor` document attribute is set, reading its value as it renders
+    /// each cell. This crate honors the document-attribute form (uniform across
+    /// the table). Asciidoctor's per-cell form, set through inline attribute
+    /// entries (`{set:cellbgcolor:…}`), is not supported, because
+    /// `asciidoc-parser` does not implement those.
+    ///
+    /// The value is document-controlled and lands inside a quoted attribute, so
+    /// escape it to keep a stray `"` from breaking out and injecting markup (as
+    /// we do for author fields). This is a deliberate divergence: Asciidoctor
+    /// interpolates the value raw, but escaping only differs for values that
+    /// would be malformed anyway, never for a real color.
+    fn cell_style(&self) -> String {
+        match self.attributes.text("cellbgcolor") {
+            Some(color) => format!(" style=\"background-color: {};\"", escape_attribute(&color)),
+            None => String::new(),
+        }
     }
 
     /// Emits the inner content shared by wrapper blocks (open, quote,
