@@ -609,13 +609,13 @@ pub(crate) fn embeddable_stylesheet_target(document: &Document) -> Option<String
 
 /// Joins the `stylesdir` attribute ahead of `stylesheet` to form the
 /// filesystem-relative target Asciidoctor's `normalize_system_path` would
-/// resolve — the path from which a custom stylesheet is read (to embed it, or
-/// to copy it under `copycss`). A trailing separator on `stylesdir` is dropped
-/// so the join never doubles the `/`; an empty `stylesdir` leaves the
-/// stylesheet untouched.
-pub(crate) fn stylesdir_join(document: &Document, stylesheet: &str) -> String {
+/// resolve — the path from which a custom stylesheet is read to embed it. A
+/// trailing separator on `stylesdir` is dropped so the join never doubles the
+/// `/`; an empty `stylesdir` leaves the stylesheet untouched, as does an
+/// absolute `stylesheet`, which already names its own location.
+fn stylesdir_join(document: &Document, stylesheet: &str) -> String {
     let stylesdir = attribute_str(document, "stylesdir").unwrap_or_default();
-    if stylesdir.is_empty() {
+    if stylesdir.is_empty() || crate::include_handler::is_absolute(stylesheet) {
         stylesheet.to_string()
     } else {
         format!("{}/{stylesheet}", stylesdir.trim_end_matches(['/', '\\']))
@@ -1449,20 +1449,31 @@ fn adjust_indentation(lines: &mut [String], indent_size: i64, tab_size: i64) {
 
 /// Strips leading and trailing blank lines from a verbatim (or raw) block's
 /// `lines`, matching the whitespace trimming in Asciidoctor's `Block#content`.
-/// A line counts as blank when it holds only whitespace, and — as in
-/// Asciidoctor — the trimming applies only once the block has more than one
-/// line, so a lone (even blank) line is preserved.
+/// A line counts as blank when it holds only the characters Ruby's `rstrip`
+/// removes (see [`is_blank_line`]), and — as in Asciidoctor — the trimming
+/// applies only once the block has more than one line, so a lone (even blank)
+/// line is preserved.
 fn strip_surrounding_blank_lines(lines: &mut Vec<String>) {
     if lines.len() < 2 {
         return;
     }
 
-    while lines.first().is_some_and(|line| line.trim_end().is_empty()) {
-        lines.remove(0);
-    }
-    while lines.last().is_some_and(|line| line.trim_end().is_empty()) {
+    while lines.last().is_some_and(|line| is_blank_line(line)) {
         lines.pop();
     }
+
+    // Remove the leading lines in one step: removing them one at a time would
+    // shift the rest of the vector once per line.
+    let leading = lines.iter().take_while(|line| is_blank_line(line)).count();
+    lines.drain(..leading);
+}
+
+/// Whether Ruby's `rstrip` would reduce `line` to an empty string: it holds
+/// only ASCII whitespace and NUL. Non-ASCII whitespace, such as a no-break
+/// space, counts as content.
+fn is_blank_line(line: &str) -> bool {
+    line.bytes()
+        .all(|b| matches!(b, b'\0' | b'\t'..=b'\r' | b' '))
 }
 
 /// Renders the table-of-contents block Asciidoctor's `html5` backend emits —
@@ -1719,6 +1730,13 @@ fn rewrite_asciimath_breaks(equation: &str, open: &str, close: &str) -> String {
 
             i = end;
             copied = end;
+        } else if bytes[i] == b' ' {
+            // No break follows this run of spaces, so none can start partway
+            // through it either. Skip the whole run rather than rescanning it
+            // from each of its spaces.
+            while bytes.get(i) == Some(&b' ') {
+                i += 1;
+            }
         } else {
             i += 1;
         }
@@ -5510,6 +5528,7 @@ fn render_cell_document<'s>(
 
 #[cfg(test)]
 mod tests {
+    use super::{rewrite_asciimath_breaks, strip_surrounding_blank_lines};
     use crate::{Options, ReferenceTime, SafeMode};
 
     // These renderer tests assert the standalone document shell (the
@@ -7987,6 +8006,64 @@ mod tests {
             html.contains("<div class=\"content\">\n\\$a\\$\n<br>\n\\$b\\$\n</div>"),
             "{html}"
         );
+    }
+
+    #[test]
+    fn asciimath_break_scan_skips_space_runs_that_precede_no_break() {
+        // A run of spaces followed by anything but a line continuation is
+        // copied through unchanged, and a break right after it still matches.
+        for (equation, expected) in [
+            ("a   b\nc", "a   b\nc"),
+            ("a   \nb", "a   \nb"),
+            ("a   \n\nb", "a   \\$\n<br>\n\\$b"),
+            ("a   \\b\nc", "a   \\b\nc"),
+            ("a   b   \\\nc", "a   b\\$\n\\$c"),
+            ("a\nb   ", "a\nb   "),
+        ] {
+            assert_eq!(
+                rewrite_asciimath_breaks(equation, r"\$", r"\$"),
+                expected,
+                "{equation:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn verbatim_keeps_surrounding_lines_of_non_ascii_whitespace() {
+        // Ruby's `rstrip` leaves non-ASCII whitespace alone, so Asciidoctor
+        // treats these lines as content.
+        let content = "\u{a0}\n\u{a0}\nx\n\u{3000}";
+
+        for (open, close) in [
+            ("----", "----"),
+            ("....", "...."),
+            ("[source]\n----", "----"),
+        ] {
+            let html = embed(&format!("{open}\n{content}\n{close}"));
+            assert!(html.contains(&format!("{content}</")), "{html:?}");
+        }
+
+        let html = embed(&format!("++++\n{content}\n++++"));
+        assert!(html.contains(content), "{html:?}");
+    }
+
+    #[test]
+    fn strip_surrounding_blank_lines_matches_ruby_rstrip() {
+        fn strip(lines: &[&str]) -> Vec<String> {
+            let mut lines = lines.iter().map(|line| line.to_string()).collect();
+            strip_surrounding_blank_lines(&mut lines);
+            lines
+        }
+
+        // ASCII whitespace and NUL are blank; interior blank lines stay.
+        assert_eq!(
+            strip(&["", " \t\u{b}\u{c}\r\0", " a", "", "b ", "\0 ", ""]),
+            [" a", "", "b "]
+        );
+
+        assert_eq!(strip(&["\u{a0}", "a", "\u{85}"]), ["\u{a0}", "a", "\u{85}"]);
+        assert!(strip(&["", " ", ""]).is_empty());
+        assert_eq!(strip(&[" "]), [" "]);
     }
 
     #[test]

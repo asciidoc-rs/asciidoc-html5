@@ -56,6 +56,15 @@ jobs:
       - name: Generate code coverage
         run: cargo llvm-cov --workspace --all-features --lcov --ignore-filename-regex tests --output-path lcov.info
 
+      # Neither unit test job runs the examples in the documentation otherwise:
+      # `cargo llvm-cov` leaves doc tests out unless given its unstable
+      # `--doctests` flag, and `--all-targets` selects every kind of target
+      # except them. This is a step here, not a job of its own, because this job
+      # is already a required check.
+      - name: Run doc tests
+        if: matrix.os == 'ubuntu-latest' && matrix.rust_version == 'stable'
+        run: cargo test --doc --workspace --all-features
+
       - name: Remove test code from coverage reports
         uses: scouten/uncover-tests@33042d179886791f4de35ca390b95abb82f0e347 # v1.1.2
 
@@ -208,7 +217,7 @@ jobs:
         # documentation build on docs.rs.
         run: cargo +nightly doc --all-features --no-deps
         env:
-          RUSTDOCFLAGS: --cfg docsrs
+          RUSTDOCFLAGS: --cfg docsrs -D warnings
           DOCS_RS: 1
 
   internal_docs:

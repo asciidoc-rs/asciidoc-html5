@@ -8,19 +8,20 @@
 //! `<link>` resolves. The default stylesheet is written under the public name
 //! `asciidoctor.css`; a custom stylesheet mirrors its `stylesdir` web path.
 //!
-//! `copycss` is set by default (by the parser's built-in attributes), so a copy
-//! happens below the `secure` safe mode unless a document `:!copycss:` (or an
-//! API unset) disables it. Under `secure` the stylesheet is linked but never
-//! copied, matching Asciidoctor, which copies only when converting below
-//! `secure`. When the `stylesheet` attribute is unset outright, `linkcss` and
-//! `copycss` are both ignored.
+//! `copycss` is set by default under the `unsafe` and `safe` modes, so a copy
+//! happens there unless a document `:!copycss:` (or an API unset) disables it.
+//! Under `server` it is locked unset unless the caller sets it through the API,
+//! so a document cannot trigger the copy. Under `secure` the stylesheet is
+//! linked but never copied, matching Asciidoctor, which copies only when
+//! converting below `secure`. When the `stylesheet` attribute is unset
+//! outright, `linkcss` and `copycss` are both ignored.
 //!
 //! This module produces the *plan* — a destination path relative to the output
 //! directory and the CSS to write there. Performing the write is the caller's
 //! job, through an [`AssetWriter`](crate::AssetWriter); the library never
 //! chooses the output directory.
 
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 use asciidoc_parser::{document::InterpretedValue, Document, SafeMode};
 
@@ -29,8 +30,7 @@ use crate::{
     options::Options,
     renderer::{
         attribute_str, custom_stylesheet_value, links_stylesheet, looks_like_uri,
-        normalize_web_path, stylesdir_join, stylesheet_disabled, DEFAULT_STYLESHEET,
-        DEFAULT_STYLESHEET_NAME,
+        normalize_web_path, stylesheet_disabled, DEFAULT_STYLESHEET, DEFAULT_STYLESHEET_NAME,
     },
 };
 
@@ -39,11 +39,22 @@ use crate::{
 pub(crate) struct StylesheetCopy {
     /// Where to write the stylesheet, relative to the output directory — the
     /// same location the HTML's `<link>` references.
-    pub(crate) dest: PathBuf,
+    pub(crate) dest: StylesheetDest,
 
     /// The CSS to write there: the embedded default stylesheet, or a custom
     /// stylesheet read from disk.
     pub(crate) content: String,
+}
+
+/// The destination of a [`StylesheetCopy`].
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum StylesheetDest {
+    /// A relative path that stays within the output directory.
+    Inside(PathBuf),
+
+    /// An absolute path, or a relative one that climbs out of the output
+    /// directory. Only planned under the `unsafe` safe mode.
+    Outside(PathBuf),
 }
 
 /// Computes the [`StylesheetCopy`] the document calls for, or `None` when no
@@ -52,12 +63,13 @@ pub(crate) struct StylesheetCopy {
 /// A copy happens only when converting below the `secure` safe mode, with the
 /// stylesheet *linked*, `copycss` enabled, and the `stylesheet` attribute not
 /// disabled — matching Asciidoctor. A custom stylesheet that is a URI (or lives
-/// under a URI `stylesdir`), or whose source cannot be read, yields `None`.
+/// under a URI `stylesdir`), or whose source cannot be read, yields `None`. So
+/// does a destination outside the output directory, except under `unsafe`.
 pub(crate) fn stylesheet_copy(document: &Document, options: &Options) -> Option<StylesheetCopy> {
     // Asciidoctor copies the stylesheet only when converting below `secure`;
-    // under `secure` the stylesheet is linked but never copied. The parser sets
-    // `copycss` by default in every mode, so this safe-mode gate — not the
-    // attribute — is what keeps `secure` from copying.
+    // under `secure` the stylesheet is linked but never copied. This safe-mode
+    // gate — not the attribute — is what keeps `secure` from copying, even when
+    // the API sets `copycss`.
     if options.safe_mode_or_default() >= SafeMode::Secure {
         return None;
     }
@@ -75,7 +87,7 @@ pub(crate) fn stylesheet_copy(document: &Document, options: &Options) -> Option<
         // same `stylesdir` web path the head links it under (so with no
         // `stylesdir` it lands at the output root as `asciidoctor.css`).
         None => Some(StylesheetCopy {
-            dest: relative_web_path(&normalize_web_path(DEFAULT_STYLESHEET_NAME, &stylesdir))?,
+            dest: stylesheet_dest(options, DEFAULT_STYLESHEET_NAME, &stylesdir)?,
             // Match Asciidoctor's `Stylesheets#primary_stylesheet_data`, which
             // `rstrip`s the embedded CSS, so the copied `asciidoctor.css` has
             // no trailing newline — mirroring the `<style>` embed path.
@@ -112,14 +124,14 @@ fn custom_stylesheet_copy(
         return None;
     }
 
-    // The destination is the same normalized web path the head links to, made
-    // relative to the output directory. A path that is absolute or climbs out
-    // (so `normalize_web_path` gave no `./` prefix) is not a copy target.
-    let dest = relative_web_path(&normalize_web_path(stylesheet, stylesdir))?;
+    let dest = stylesheet_dest(options, stylesheet, stylesdir)?;
 
-    // The source defaults to the stylesheet's own `stylesdir`-joined location,
-    // but `copycss=<path>` overrides where the bytes are read from.
-    let target = read_override(document).unwrap_or_else(|| stylesdir_join(document, stylesheet));
+    // The source defaults to `stylesheet` itself, resolved against the base
+    // directory, but `copycss=<path>` overrides where the bytes are read from.
+    // As in Asciidoctor, `stylesdir` plays no part: it names where the copy
+    // goes, not where it comes from. (An *embedded* stylesheet, by contrast, is
+    // read from `stylesdir`.)
+    let target = read_override(document).unwrap_or_else(|| stylesheet.to_string());
     let content = read_source(options, &target)?;
 
     Some(StylesheetCopy { dest, content })
@@ -157,19 +169,55 @@ fn read_source(options: &Options, target: &str) -> Option<String> {
     }
 }
 
-/// Turns a normalized web path into a path relative to the output directory, or
-/// `None` when it does not stay within it.
+/// Where to copy `stylesheet`: the same normalized web path the head links to,
+/// interpreted relative to the output directory.
+///
+/// Returns `None` when the stylesheet is remote, or when its path is absolute
+/// or climbs out of the output directory and the safe mode confines writes to
+/// it. Asciidoctor follows such a path only under `unsafe`; in its other modes
+/// it relocates the copy to somewhere the HTML does not link to, which is not
+/// worth reproducing.
+fn stylesheet_dest(options: &Options, stylesheet: &str, stylesdir: &str) -> Option<StylesheetDest> {
+    if looks_like_uri(stylesheet) || looks_like_uri(stylesdir) {
+        return None;
+    }
+
+    match classify_web_path(&normalize_web_path(stylesheet, stylesdir))? {
+        StylesheetDest::Outside(_) if include_handler::jailed(options.safe_mode_or_default()) => {
+            None
+        }
+        dest => Some(dest),
+    }
+}
+
+/// Classifies a normalized, non-URI web path by whether it stays within the
+/// output directory, or returns `None` when it is empty.
 ///
 /// [`normalize_web_path`] prefixes a contained relative path with `./` and
-/// leaves absolute paths, URIs, and paths that climb out (`../…`) without one,
-/// so stripping the `./` selects exactly the copy-safe targets and rejects the
-/// rest.
-fn relative_web_path(web_path: &str) -> Option<PathBuf> {
-    let relative = web_path.strip_prefix("./")?;
+/// leaves absolute paths and paths that climb out (`../…`) without one. A
+/// Windows drive path (`C:/…`) looks relative to it, so that is checked for
+/// separately.
+fn classify_web_path(web_path: &str) -> Option<StylesheetDest> {
+    let Some(relative) = web_path.strip_prefix("./") else {
+        return Some(StylesheetDest::Outside(PathBuf::from(web_path)));
+    };
+
     if relative.is_empty() {
         return None;
     }
-    Some(PathBuf::from(relative))
+
+    let path = PathBuf::from(relative);
+    Some(if has_drive_prefix(&path) {
+        StylesheetDest::Outside(path)
+    } else {
+        StylesheetDest::Inside(path)
+    })
+}
+
+/// Whether `path` begins with a Windows drive or other path prefix. Always
+/// `false` on other platforms, where `C:` is an ordinary directory name.
+fn has_drive_prefix(path: &Path) -> bool {
+    matches!(path.components().next(), Some(Component::Prefix(_)))
 }
 
 #[cfg(test)]
@@ -177,7 +225,10 @@ mod tests {
     use std::path::PathBuf;
 
     use crate::{
-        copycss::stylesheet_copy, options::Options, renderer::DEFAULT_STYLESHEET, SafeMode,
+        copycss::{stylesheet_copy, StylesheetDest},
+        options::Options,
+        renderer::DEFAULT_STYLESHEET,
+        SafeMode,
     };
 
     /// Parses `source` under `options` and returns the copy plan as
@@ -186,8 +237,10 @@ mod tests {
     fn plan(source: &str, options: &Options) -> Option<(String, String)> {
         let mut parser = options.apply(asciidoc_parser::Parser::default());
         let document = parser.parse(source);
-        stylesheet_copy(&document, options)
-            .map(|copy| (copy.dest.to_string_lossy().replace('\\', "/"), copy.content))
+        stylesheet_copy(&document, options).map(|copy| {
+            let (StylesheetDest::Inside(dest) | StylesheetDest::Outside(dest)) = copy.dest;
+            (dest.to_string_lossy().replace('\\', "/"), copy.content)
+        })
     }
 
     // With `linkcss` and `copycss` set, the default stylesheet is copied as
@@ -255,22 +308,107 @@ mod tests {
         assert!(plan("= Doc\n:stylesheet!:\n\nBody.", &options).is_none());
     }
 
-    // A custom stylesheet is copied to its `stylesdir` web path, with the CSS
-    // read from disk relative to the base directory.
+    // A custom stylesheet is copied to its `stylesdir` web path, but read from
+    // beside the document: `stylesdir` names only the destination.
     #[test]
-    fn custom_stylesheet_mirrors_its_web_path() {
-        let dir = scratch("custom", &[("css/theme.css", "body { color: red; }")]);
+    fn custom_stylesheet_is_read_from_beside_the_document() {
+        let dir = scratch(
+            "custom",
+            &[
+                ("theme.css", "body { color: red; }"),
+                ("css/theme.css", "body { color: green; }"),
+                ("css/nested.css", "body { color: blue; }"),
+            ],
+        );
         let options = Options::new()
             .safe_mode(SafeMode::Safe)
             .base_dir(dir.clone())
             .set("linkcss")
-            .set("copycss")
-            .attribute("stylesdir", "css")
-            .attribute("stylesheet", "theme.css");
-        let (dest, content) = plan("= Doc\n\nBody.", &options).expect("a copy");
+            .attribute("stylesdir", "css");
+
+        let theme = options.clone().attribute("stylesheet", "theme.css");
+        let (dest, content) = plan("= Doc\n\nBody.", &theme).expect("a copy");
         assert_eq!(dest, "css/theme.css");
         assert_eq!(content, "body { color: red; }");
+
+        // A file that exists only inside `stylesdir` is not found.
+        let nested = options.attribute("stylesheet", "nested.css");
+        assert!(plan("= Doc\n\nBody.", &nested).is_none());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Under `server` a document cannot trigger the copy or direct it, but a
+    // caller can still ask for it.
+    #[test]
+    fn server_mode_locks_copycss_against_the_document() {
+        let dir = scratch("server", &[("custom.css", "body { color: red; }")]);
+        let options = Options::new()
+            .safe_mode(SafeMode::Server)
+            .base_dir(dir.clone());
+
+        assert!(plan("= Doc\n:linkcss:\n\nBody.", &options).is_none());
+        assert!(plan("= Doc\n:linkcss:\n:copycss:\n\nBody.", &options).is_none());
+        assert!(plan(
+            "= Doc\n:linkcss:\n:stylesheet: other.adoc\n:copycss: custom.css\n\nBody.",
+            &options
+        )
+        .is_none());
+        assert!(plan(
+            "= Doc\n:linkcss:\n:copycss:\n\nBody.",
+            &options.clone().unset("copycss")
+        )
+        .is_none());
+
+        let (dest, _) =
+            plan("= Doc\n:linkcss:\n\nBody.", &options.clone().set("copycss")).expect("a copy");
+        assert_eq!(dest, "asciidoctor.css");
+
+        // The path a caller chooses wins over the document's.
+        let (dest, content) = plan(
+            "= Doc\n:linkcss:\n:stylesheet: theme.css\n:copycss: other.css\n\nBody.",
+            &options.attribute("copycss", "custom.css"),
+        )
+        .expect("a copy");
+        assert_eq!(dest, "theme.css");
+        assert_eq!(content, "body { color: red; }");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // A `stylesdir` outside the output directory is a copy target only under
+    // `unsafe`; the other modes keep the copy inside the output directory.
+    #[test]
+    fn only_unsafe_mode_copies_outside_the_output_directory() {
+        for (stylesdir, expected) in [
+            ("../up", "../up/asciidoctor.css"),
+            ("/abs/css", "/abs/css/asciidoctor.css"),
+        ] {
+            let options = Options::new()
+                .set("linkcss")
+                .set("copycss")
+                .attribute("stylesdir", stylesdir);
+
+            let (dest, _) = plan(
+                "= Doc\n\nBody.",
+                &options.clone().safe_mode(SafeMode::Unsafe),
+            )
+            .expect("a copy");
+            assert_eq!(dest, expected);
+
+            for mode in [SafeMode::Safe, SafeMode::Server, SafeMode::Secure] {
+                assert!(plan("= Doc\n\nBody.", &options.clone().safe_mode(mode)).is_none());
+            }
+        }
+    }
+
+    // A URI `stylesdir` is remote, so the default stylesheet is not copied
+    // under it, even under `unsafe`.
+    #[test]
+    fn no_copy_for_a_uri_stylesdir() {
+        let options = Options::new()
+            .safe_mode(SafeMode::Unsafe)
+            .set("linkcss")
+            .attribute("stylesdir", "https://example.org/css");
+        assert!(plan("= Doc\n\nBody.", &options).is_none());
     }
 
     // A custom stylesheet whose source file is missing yields no copy: the read
@@ -317,22 +455,37 @@ mod tests {
         assert!(plan("= Doc\n\nBody.", &options).is_none());
     }
 
-    // `relative_web_path` keeps only web paths that stay within the output
-    // directory: it strips the `./` a contained path carries and rejects an
-    // empty result, an absolute path, a climbing `../` path, and a URI — none
-    // of which `normalize_web_path` prefixes with `./`.
+    // `classify_web_path` strips the `./` a contained path carries, and reports
+    // an absolute or climbing path as outside the output directory.
     #[test]
-    fn relative_web_path_selects_contained_targets() {
-        use super::relative_web_path;
+    fn classify_web_path_separates_contained_targets() {
+        use super::classify_web_path;
 
         assert_eq!(
-            relative_web_path("./css/theme.css"),
-            Some(PathBuf::from("css/theme.css"))
+            classify_web_path("./css/theme.css"),
+            Some(StylesheetDest::Inside(PathBuf::from("css/theme.css")))
         );
-        assert_eq!(relative_web_path("./"), None);
-        assert_eq!(relative_web_path("../up.css"), None);
-        assert_eq!(relative_web_path("/abs.css"), None);
-        assert_eq!(relative_web_path("https://example.org/x.css"), None);
+        assert_eq!(classify_web_path("./"), None);
+        assert_eq!(
+            classify_web_path("../up.css"),
+            Some(StylesheetDest::Outside(PathBuf::from("../up.css")))
+        );
+        assert_eq!(
+            classify_web_path("/abs.css"),
+            Some(StylesheetDest::Outside(PathBuf::from("/abs.css")))
+        );
+    }
+
+    // A drive path is outside the output directory on Windows.
+    #[cfg(windows)]
+    #[test]
+    fn classify_web_path_recognizes_a_drive_path() {
+        use super::classify_web_path;
+
+        assert_eq!(
+            classify_web_path("./C:/css/theme.css"),
+            Some(StylesheetDest::Outside(PathBuf::from("C:/css/theme.css")))
+        );
     }
 
     /// Creates a fresh temp directory named after `tag`, populated with `files`

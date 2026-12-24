@@ -3,7 +3,9 @@ members = ["cli", "html5", "sdd"]
 resolver = "2"
 
 [workspace.package]
+authors = ["Eric Scouten <git@scouten.me>"]
 edition = "2021"
+homepage = "https://asciidoc-rs.org"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/asciidoc-rs/asciidoc-html5"
 # Minimum supported Rust version, matching asciidoc-parser and verified in CI.

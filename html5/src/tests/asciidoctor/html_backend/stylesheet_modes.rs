@@ -159,8 +159,8 @@ Let's find out.
     assert!(html.contains("<link rel=\"stylesheet\" href=\"./asciidoctor.css\">"));
 }
 
-// Under a safe mode of `server` or lower with `linkcss` set (and `copycss` at
-// its on-by-default value), the library reports the linked stylesheet to copy
+// Under a safe mode of `server` or lower with `linkcss` and `copycss` set, the
+// library reports the linked stylesheet to copy
 // through an `AssetWriter`; under `secure`, it does not.
 #[test]
 fn copy_the_stylesheet_to_the_output_directory() {
@@ -221,11 +221,17 @@ You should see a file named [.path]_asciidoctor.css_.
     std::fs::create_dir_all(&dir).expect("create scratch dir");
     std::fs::write(dir.join("my-document.adoc"), "= My Document\n\nHello.").expect("write adoc");
 
+    // Under `server`, Asciidoctor locks `copycss` unset unless the API sets it,
+    // so the page's claim about that mode holds only with `copycss` passed
+    // here.
     let out_dir = dir.join("output");
     let mut writer = DirAssetWriter::new(&out_dir);
     let html = convert_file_with_writer(
         dir.join("my-document.adoc"),
-        &Options::new().safe_mode(SafeMode::Server).set("linkcss"),
+        &Options::new()
+            .safe_mode(SafeMode::Server)
+            .set("linkcss")
+            .set("copycss"),
         &mut writer,
     )
     .expect("convert");
@@ -243,6 +249,7 @@ You should see a file named [.path]_asciidoctor.css_.
         &Options::new()
             .safe_mode(SafeMode::Server)
             .set("linkcss")
+            .set("copycss")
             .attribute("stylesheet", "my-theme.css"),
         &mut custom_writer,
     )
