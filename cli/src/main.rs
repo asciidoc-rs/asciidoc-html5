@@ -21,7 +21,7 @@ use std::{
 use asciidoc_html5::{AssetWriter, DirAssetWriter, Document, Options, ReferenceTime, SafeMode};
 use asciidoc_parser::{
     parser::SourceLine,
-    warnings::{Warning, WarningKind},
+    warnings::{Warning, WarningKind, WarningSeverity},
 };
 use clap::{CommandFactory, Parser};
 
@@ -258,15 +258,15 @@ Cannot be combined with -v/--verbose."
     )]
     quiet: bool,
 
-    /// Show verbose (info-level) log messages too (default: off)
+    /// Show verbose (info- and debug-level) log messages too (default: off)
     #[arg(
         short = 'v',
         long = "verbose",
         long_help = "Show verbose log messages, the way Asciidoctor's -v option does.\n\n\
-By default adoc reports only warnings. With -v it also reports the lower, \
-info-level diagnostics — for example a reference to a missing attribute, or a \
-cross reference whose target is not defined — which are otherwise suppressed as \
-likely false positives.\n\n\
+By default adoc reports only warnings and errors. With -v it also reports the \
+lower, info- and debug-level diagnostics — for example a cross reference whose \
+target is not defined, or a block style adoc does not know — which are otherwise \
+suppressed as likely false positives.\n\n\
 Cannot be combined with -q/--quiet."
     )]
     verbose: bool,
@@ -306,10 +306,11 @@ With several inputs, a separate report is printed for each."
 Asciidoctor's --failure-level option does.\n\n\
 Accepts `INFO`, `WARN` (`WARNING`), `ERROR`, or `FATAL` (case-insensitive). \
 When a diagnostic at or above this level is emitted, adoc exits with status 1 \
-after finishing the conversion. The parser's own diagnostics are warnings (with \
-a handful reported at the lower info level), so `--failure-level=WARN` turns any \
-warning into a failure and `--failure-level=INFO` turns any diagnostic into \
-one.\n\n\
+after finishing the conversion. Each diagnostic has the level Asciidoctor gives \
+it: a missing include file is an error, for example, and an out-of-sequence list \
+item is a warning. So `--failure-level=ERROR` fails on the former alone and \
+`--failure-level=WARN` fails on both. Debug-level diagnostics, shown under -v, \
+never affect the exit code.\n\n\
 The default, `FATAL`, is effectively never reached by a parse — matching \
 Asciidoctor, whose conversions succeed despite warnings unless this option \
 lowers the bar."
@@ -448,7 +449,7 @@ fn run_with_input(cli: &Cli, stdin: &mut dyn Read, stdout: &mut dyn Write) -> io
 
 /// Reads the AsciiDoc input from `stdin` (when `-`/no input file) or the named
 /// files, converts each, writes the HTML5 to `stdout`, and prints any parser
-/// warnings to `stderr` — the fully injectable core of [`run`].
+/// warnings to `stderr` — the fully injectable core of `run`.
 ///
 /// The command's positional arguments are first resolved into a list of
 /// [`InputSource`]s by [`resolve_inputs`], expanding any glob patterns the way
@@ -1582,24 +1583,28 @@ fn parse_safe_mode(name: &str) -> io::Result<SafeMode> {
     }
 }
 
-/// A diagnostic's severity, ordered least to most severe, over the subset
-/// `adoc` routes: the parser reports at the `Info` and `Warn` levels, and
-/// `--failure-level` additionally names the `Error` and `Fatal` thresholds.
+/// A diagnostic's severity, ordered least to most severe. The parser's
+/// diagnostics are reported at the levels from `Debug` to `Error`;
+/// `--failure-level` accepts the levels from `Info` to `Fatal`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum LogLevel {
+    /// A diagnostic shown only under `-v` that never affects the exit code,
+    /// being below every level `--failure-level` accepts (an unknown block
+    /// style).
+    Debug,
+
     /// A low-severity, easily-a-false-positive diagnostic Asciidoctor shows
-    /// only under `-v` (a missing-attribute reference, an unresolved cross
-    /// reference).
+    /// only under `-v` (an unresolved cross reference).
     Info,
 
     /// The level of most parser diagnostics, shown by default.
     Warn,
 
-    /// A threshold above `Warn`; no parse emits at this level, but
-    /// `--failure-level=ERROR` names it.
+    /// A condition that loses or misplaces content, such as a missing include
+    /// file or an incomplete table row.
     Error,
 
-    /// The default `--failure-level`; effectively never reached by a parse.
+    /// The default `--failure-level`; never reached by a parse.
     Fatal,
 }
 
@@ -1608,6 +1613,7 @@ impl LogLevel {
     /// renders as `WARNING`, `FATAL` as `FAILED`).
     fn label(self) -> &'static str {
         match self {
+            LogLevel::Debug => "DEBUG",
             LogLevel::Info => "INFO",
             LogLevel::Warn => "WARNING",
             LogLevel::Error => "ERROR",
@@ -1616,22 +1622,81 @@ impl LogLevel {
     }
 }
 
-/// The severity `adoc` reports a parser warning at.
+/// Whether `document` ends with `attribute-missing` set to `drop-line`.
 ///
-/// Most parser diagnostics are warnings. A few — a reference to a missing
-/// attribute, an `include::` dropped because an attribute in its target is
-/// unset, and a cross reference whose target is not defined — are the lower,
-/// info-level diagnostics Asciidoctor reports only in verbose mode, so `adoc`
-/// classifies them the same way (suppressed unless `-v`). Any warning type not
-/// named here is a warning; the parser's warning set is `non_exhaustive`, so a
-/// newly-recognized condition defaults to `Warn` (printed by default) until it
-/// is deliberately reclassified.
-fn warning_severity(warning: &WarningKind) -> LogLevel {
-    match warning {
-        WarningKind::SkippingReferenceToMissingAttribute { .. }
-        | WarningKind::IncludeDroppedDueToMissingAttribute { .. }
-        | WarningKind::PossibleInvalidReference { .. } => LogLevel::Info,
+/// The parser reports a missing-attribute reference with the same
+/// [`WarningKind`] under `warn` and `drop-line`, but Asciidoctor gives the two
+/// different levels and messages, so the document's mode has to tell them
+/// apart. Only the final value is visible here: a document that switches
+/// between the two modes part-way through has all of its missing references
+/// reported under the last one.
+fn drops_lines_with_missing_attributes(document: &Document) -> bool {
+    document.attribute_value("attribute-missing").as_str() == Some("drop-line")
+}
+
+/// The severity `adoc` reports a parser warning at, or `None` for a condition
+/// Asciidoctor says nothing about at any level.
+///
+/// The levels are the ones Asciidoctor 2.0.26 logs the same conditions at.
+/// `drop_line` is whether the document's `attribute-missing` mode is
+/// `drop-line` (see [`drops_lines_with_missing_attributes`]).
+///
+/// Any warning kind not named here is a warning; the parser's warning set is
+/// `non_exhaustive`, so a newly-recognized condition defaults to `Warn`
+/// (printed by default) until it is deliberately reclassified.
+fn warning_severity(warning: &Warning<'_>, drop_line: bool) -> Option<LogLevel> {
+    let level = match &warning.kind {
+        // Asciidoctor silently ignores an assignment to an attribute that is
+        // locked by the caller or the safe mode, or that only the header may
+        // set.
+        WarningKind::AttributeValueIsLocked { .. } => return None,
+
+        WarningKind::PossibleInvalidReference { .. } => LogLevel::Info,
+        WarningKind::SkippingReferenceToMissingAttribute { .. } if drop_line => LogLevel::Info,
+
+        WarningKind::IncludeFileNotFound { .. }
+        | WarningKind::IncludeFileNotReadable { .. }
+        | WarningKind::MaxIncludeDepthExceeded { .. }
+        | WarningKind::MalformedConditionalDirective { .. }
+        | WarningKind::UnmatchedConditionalDirective { .. }
+        | WarningKind::MismatchedConditionalDirective { .. }
+        | WarningKind::UnterminatedConditionalDirective { .. }
+        | WarningKind::Level0SectionHeadingNotSupported
+        | WarningKind::SpecialSectionCannotHaveNestedSections { .. }
+        | WarningKind::TableCellExceedsColumnCount
+        | WarningKind::TableCsvDataHasUnclosedQuote
+        | WarningKind::TableMissingLeadingSeparator
+        | WarningKind::TableIncompleteRowAtEndOfTable => LogLevel::Error,
+
+        // A `leveloffset` that raises a heading to level 0 or above makes it a
+        // document title in the wrong place, like an authored one.
+        WarningKind::SectionHeadingLevelOutOfRange { level: ..=0, .. } => LogLevel::Error,
+
+        // Asciidoctor has no message of its own for these two, but the same
+        // input fails there at least as severely: a recursive include runs
+        // into the maximum include depth (an error), and an undecodable
+        // include aborts the conversion.
+        WarningKind::RecursiveInclude { .. } | WarningKind::IncludeFileNotDecodable { .. } => {
+            LogLevel::Error
+        }
+
+        _ if warning.severity == WarningSeverity::Debug => LogLevel::Debug,
         _ => LogLevel::Warn,
+    };
+
+    Some(level)
+}
+
+/// The text `adoc` prints for a parser warning: the parser's own message,
+/// except under `attribute-missing=drop-line`, where a missing reference drops
+/// its line rather than being skipped and Asciidoctor words the message to
+/// match.
+fn warning_message(warning: &WarningKind, drop_line: bool) -> String {
+    match warning {
+        WarningKind::SkippingReferenceToMissingAttribute { name, .. } if drop_line => {
+            format!("dropping line containing reference to missing attribute: {name}")
+        }
+        _ => warning.to_string(),
     }
 }
 
@@ -1641,7 +1706,7 @@ struct WarningReporter {
     /// Whether `-q`/`--quiet` silences all warning output.
     quiet: bool,
 
-    /// The lowest severity to print: `Info` under `-v`/`--verbose`, otherwise
+    /// The lowest severity to print: `Debug` under `-v`/`--verbose`, otherwise
     /// `Warn`.
     display_level: LogLevel,
 
@@ -1660,7 +1725,7 @@ impl WarningReporter {
         Ok(Self {
             quiet: cli.quiet,
             display_level: if cli.verbose {
-                LogLevel::Info
+                LogLevel::Debug
             } else {
                 LogLevel::Warn
             },
@@ -1682,9 +1747,12 @@ impl WarningReporter {
         doc_name: String,
         stderr: &mut dyn Write,
     ) -> io::Result<bool> {
+        let drop_line = drops_lines_with_missing_attributes(document);
         let mut failure_reached = false;
         for warning in document.warnings() {
-            let severity = warning_severity(&warning.kind);
+            let Some(severity) = warning_severity(warning, drop_line) else {
+                continue;
+            };
 
             // The failure code follows every diagnostic's severity, even one
             // `-q` keeps off the screen — matching Asciidoctor,
@@ -1703,7 +1771,7 @@ impl WarningReporter {
                 stderr,
                 "adoc: {label}: {file}: line {line}: {message}",
                 label = severity.label(),
-                message = warning.kind,
+                message = warning_message(&warning.kind, drop_line),
             )?;
         }
         Ok(failure_reached)
