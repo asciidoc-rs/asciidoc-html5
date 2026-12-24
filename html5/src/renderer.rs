@@ -603,13 +603,13 @@ pub(crate) fn embeddable_stylesheet_target(attributes: &Attributes<'_>) -> Optio
 
 /// Joins the `stylesdir` attribute ahead of `stylesheet` to form the
 /// filesystem-relative target Asciidoctor's `normalize_system_path` would
-/// resolve — the path from which a custom stylesheet is read (to embed it, or
-/// to copy it under `copycss`). A trailing separator on `stylesdir` is dropped
-/// so the join never doubles the `/`; an empty `stylesdir` leaves the
-/// stylesheet untouched.
-pub(crate) fn stylesdir_join(attributes: &Attributes<'_>, stylesheet: &str) -> String {
+/// resolve — the path from which a custom stylesheet is read to embed it. A
+/// trailing separator on `stylesdir` is dropped so the join never doubles the
+/// `/`; an empty `stylesdir` leaves the stylesheet untouched, as does an
+/// absolute `stylesheet`, which already names its own location.
+fn stylesdir_join(attributes: &Attributes<'_>, stylesheet: &str) -> String {
     let stylesdir = attribute_str(attributes, "stylesdir").unwrap_or_default();
-    if stylesdir.is_empty() {
+    if stylesdir.is_empty() || crate::include_handler::is_absolute(stylesheet) {
         stylesheet.to_string()
     } else {
         format!("{}/{stylesheet}", stylesdir.trim_end_matches(['/', '\\']))

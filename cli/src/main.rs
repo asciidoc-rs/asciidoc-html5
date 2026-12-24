@@ -449,7 +449,7 @@ fn run_with_input(cli: &Cli, stdin: &mut dyn Read, stdout: &mut dyn Write) -> io
 
 /// Reads the AsciiDoc input from `stdin` (when `-`/no input file) or the named
 /// files, converts each, writes the HTML5 to `stdout`, and prints any parser
-/// warnings to `stderr` — the fully injectable core of [`run`].
+/// warnings to `stderr` — the fully injectable core of `run`.
 ///
 /// The command's positional arguments are first resolved into a list of
 /// [`InputSource`]s by [`resolve_inputs`], expanding any glob patterns the way
@@ -714,9 +714,17 @@ fn convert_source(
             // references it — matching Asciidoctor, which copies only when
             // converting to a file. The guard keeps the copy from clobbering
             // the output file itself when the two paths coincide.
+            // Only `unsafe` lets the copy leave the output directory, again
+            // matching Asciidoctor.
             let mut writer = OutputGuard {
-                inner: DirAssetWriter::new(dir),
+                inner: if resolve_safe_mode(cli)? == SafeMode::Unsafe {
+                    DirAssetWriter::unconfined(dir)
+                } else {
+                    DirAssetWriter::new(dir)
+                },
                 output: path.clone(),
+                inputs: input_paths,
+                error: None,
             };
 
             let convert_start = Instant::now();
@@ -725,6 +733,12 @@ fn convert_source(
             let convert = convert_start.elapsed();
 
             write_output(&path, &html, input_ids)?;
+
+            // A stylesheet that could not be copied fails the run, but only
+            // once the HTML is written, as in Asciidoctor.
+            if let Some(error) = writer.error {
+                return Err(error);
+            }
             convert
         }
 
@@ -937,15 +951,28 @@ fn expand_glob(pattern: &Path) -> io::Result<Vec<PathBuf>> {
 /// where the copied stylesheet and the output HTML resolve to the same file:
 /// the `-o` output must win, so the copy is skipped rather than being
 /// overwritten by (or overwriting) the HTML.
-struct OutputGuard {
+///
+/// It likewise refuses to overwrite any input file of the invocation, since a
+/// document chooses the name of the copy. This is stricter than Asciidoctor,
+/// which protects inputs only from the HTML output.
+///
+/// It also holds back a failed write, so that the HTML is still produced before
+/// the failure is reported.
+struct OutputGuard<'a> {
     /// The underlying filesystem writer, rooted at the output directory.
     inner: DirAssetWriter,
 
     /// The primary output file the copy must not collide with.
     output: PathBuf,
+
+    /// The input files the copy must not overwrite.
+    inputs: &'a [PathBuf],
+
+    /// The error from a companion file that could not be written.
+    error: Option<io::Error>,
 }
 
-impl AssetWriter for OutputGuard {
+impl AssetWriter for OutputGuard<'_> {
     fn write_asset(&mut self, path: &Path, content: &[u8]) -> io::Result<()> {
         let dest = self.inner.destination(path);
         if same_file(&dest, &self.output) {
@@ -956,7 +983,30 @@ impl AssetWriter for OutputGuard {
             );
             return Ok(());
         }
-        self.inner.write_asset(path, content)
+
+        let result = if self.inputs.iter().any(|input| same_file(&dest, input)) {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "it is an input file",
+            ))
+        } else {
+            self.inner.write_asset(path, content)
+        };
+
+        if let Err(error) = result {
+            self.error = Some(io::Error::new(
+                error.kind(),
+                format!(
+                    "could not copy the stylesheet to {}: {error}",
+                    dest.display()
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    fn accepts_outside_paths(&self) -> bool {
+        self.inner.accepts_outside_paths()
     }
 }
 

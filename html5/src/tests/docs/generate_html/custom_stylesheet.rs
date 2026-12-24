@@ -186,11 +186,15 @@ non_normative!(
 == Copy a linked stylesheet
 
 When a custom stylesheet is _linked_, the file it references has to exist next
-to the HTML. With `copycss` set (its default in every safe mode but `secure`),
+to the HTML. With `copycss` set (its default in the `unsafe` and `safe` modes),
 the `adoc` command copies it into the output directory at the same `stylesdir`
 web path the `<link>` uses; see
 xref:stylesheet-modes.adoc#copy[Copy the stylesheet to the output directory] for
 the full behavior and the `AssetWriter` API the library exposes.
+
+The `stylesheet` path is resolved against the document's directory to find the
+file to copy. Unlike for an embedded stylesheet, `stylesdir` is not part of that
+path: it only says where the copy goes.
 
 You can also copy the stylesheet _from_ a location other than the one the HTML
 links it under, by setting `copycss` to that path. The file is read from the
