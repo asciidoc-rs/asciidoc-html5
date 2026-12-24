@@ -19,6 +19,7 @@ use std::{
 use asciidoc_parser::{
     blocks::{Block, FindBlocks},
     document::{Attribute, DocinfoLocation, InterpretedValue, TocMode},
+    parser::ModificationContext,
     warnings::WarningKind,
     Document, HasSpan, Parser, SafeMode,
 };
@@ -53,6 +54,10 @@ pub(crate) struct Attributes<'a> {
     /// The values this layer sets. A name that maps to `None` is absent, even
     /// if the base has it.
     values: HashMap<String, Option<InterpretedValue>>,
+
+    /// The names that the API unsets and locks. Only the layer over the
+    /// document itself holds any.
+    locked_unset: HashSet<String>,
 }
 
 /// Where an [`Attributes`] layer reads a name that it does not set itself.
@@ -67,6 +72,7 @@ impl<'a> Attributes<'a> {
         Self {
             base: Base::Document(document),
             values: HashMap::new(),
+            locked_unset: HashSet::new(),
         }
     }
 
@@ -75,6 +81,7 @@ impl<'a> Attributes<'a> {
         Self {
             base: Base::Outer(outer),
             values: HashMap::new(),
+            locked_unset: HashSet::new(),
         }
     }
 
@@ -178,6 +185,12 @@ impl<'a> Attributes<'a> {
         value
     }
 
+    /// Whether the API unsets `name` and locks it.
+    fn is_locked_unset(&self, name: &str) -> bool {
+        self.locked_unset.contains(name)
+            || matches!(&self.base, Base::Outer(outer) if outer.is_locked_unset(name))
+    }
+
     /// Whether [`Options`] keeps the document itself from setting `name`
     /// without a warning, as Asciidoctor does in the stricter safe modes.
     fn is_restricted(&self, name: &str) -> bool {
@@ -193,6 +206,9 @@ impl<'a> Attributes<'a> {
 /// around the body is made from.
 pub(crate) struct HeaderState<'a> {
     pub(crate) document: &'a Document,
+
+    /// The options that `document` was loaded with.
+    options: &'a Options,
 
     /// The attribute values as of the end of the header.
     pub(crate) attributes: Attributes<'a>,
@@ -219,14 +235,17 @@ impl<'a> HeaderState<'a> {
     /// matter only to an attribute that the body changes and the header does
     /// not set, whose value at the end of the header is the one from the
     /// options.
-    pub(crate) fn new(document: &'a Document, options: &Options) -> Self {
+    pub(crate) fn new(document: &'a Document, options: &'a Options) -> Self {
         let mut state = Self {
             document,
+            options,
             attributes: Attributes::of(document),
             header: None,
             changed: HashSet::new(),
             refused: HashSet::new(),
         };
+
+        state.attributes.locked_unset = options.locked_unset_names();
 
         let mut entries = vec![];
         collect_entries(document.child_blocks(), &mut entries);
@@ -250,8 +269,9 @@ impl<'a> HeaderState<'a> {
             return state;
         }
 
-        let source = escape_directives(document.header().span().data());
-        let header = options.apply(Parser::default()).parse(&source);
+        let header = options
+            .apply(Parser::default())
+            .parse(&state.header_source());
 
         let toc = state.changes_any(&TOC_ATTRIBUTES);
         let names = state
@@ -297,13 +317,9 @@ impl<'a> HeaderState<'a> {
         self.document_for(&TOC_ATTRIBUTES).toc_class()
     }
 
-    /// The docinfo content for `location`. Asciidoctor resolves the content of
-    /// the footer after it converts the body, and the rest before.
+    /// The docinfo content for `location` in the head or header, which
+    /// Asciidoctor resolves before it converts the body.
     pub(crate) fn docinfo(&self, location: DocinfoLocation) -> &str {
-        if location == DocinfoLocation::Footer {
-            return self.document.docinfo(location);
-        }
-
         // An attribute reference in the docinfo can name any attribute, so
         // prefer what the header gives. It gives nothing if the options do not
         // name the docinfo files that the document was loaded with.
@@ -311,6 +327,56 @@ impl<'a> HeaderState<'a> {
             Some(header) if !header.docinfo(location).is_empty() => header.docinfo(location),
             _ => self.document_for(&DOCINFO_ATTRIBUTES).docinfo(location),
         }
+    }
+
+    /// The docinfo content for the footer, which Asciidoctor resolves after it
+    /// converts the body. `attributes` holds the values the body leaves.
+    pub(crate) fn footer_docinfo(&self, attributes: &Attributes<'_>) -> Cow<'_, str> {
+        let resolved = Cow::Borrowed(self.document.docinfo(DocinfoLocation::Footer));
+
+        // The parser resolved the content from the values at the end of the
+        // document. Those differ from `attributes` after an entry that no block
+        // follows, because such an entry is discarded.
+        let discarded: Vec<&str> = self
+            .changed
+            .iter()
+            .map(String::as_str)
+            .filter(|name| attributes.value(name) != self.document.attribute_value(name))
+            .collect();
+
+        if discarded.is_empty() {
+            return resolved;
+        }
+
+        // Resolve it again, with every value that the body changes locked to
+        // the one in `attributes`.
+        let mut parser = self.options.apply(Parser::default());
+        for name in &self.changed {
+            let lock = ModificationContext::ApiOnly;
+            parser = match &*attributes.value(name) {
+                InterpretedValue::Value(value) => {
+                    parser.with_intrinsic_attribute(name, value, lock)
+                }
+                InterpretedValue::Set => parser.with_intrinsic_attribute_bool(name, true, lock),
+                InterpretedValue::Unset => parser.with_intrinsic_attribute_bool(name, false, lock),
+            };
+        }
+
+        let document = parser.parse(&self.header_source());
+        let content = document.docinfo(DocinfoLocation::Footer);
+
+        // As in `docinfo`, there may be no content because the options do not
+        // name the docinfo files.
+        if content.is_empty() && !discarded.iter().any(|n| DOCINFO_ATTRIBUTES.contains(n)) {
+            return resolved;
+        }
+
+        Cow::Owned(content.to_string())
+    }
+
+    /// The source of the header, ready to be parsed on its own.
+    fn header_source(&self) -> String {
+        escape_directives(self.document.header().span().data())
     }
 
     /// The document to read a setting that derives from the attributes `names`
@@ -348,10 +414,13 @@ pub(crate) fn locked_in_cell(
 
     last.into_iter()
         .filter(|(name, entry)| {
-            // The cell inherits a set attribute as locked. An attribute that is
-            // locked while unset stays unset after an entry that sets it.
+            // The cell inherits a set attribute as locked, and so one that the
+            // API unsets. If the document was loaded with other options than
+            // those given, the lock still shows if the attribute stays unset
+            // after an entry that sets it.
             parent.is_set(name)
                 || parent.is_restricted(name)
+                || parent.is_locked_unset(name)
                 || (*entry.value() != InterpretedValue::Unset && !is_set(name))
         })
         .map(|(name, _)| name)
@@ -662,6 +731,15 @@ mod tests {
         let html = convert_with(source, &safe().unset("imagesdir"));
         assert!(html.contains("src=\"x.png\""));
 
+        // An entry that unsets it again does not hide the lock.
+        let source = "|===\na|\n:imagesdir: inner\n\nimage::x.png[]\n\n:imagesdir!:\n\n\
+                      image::y.png[]\n|===\n";
+        let html = convert_with(source, &safe().unset("imagesdir"));
+        assert_in_order(&html, &["src=\"x.png\"", "src=\"y.png\""]);
+
+        let html = convert_with(source, &safe().unset_default("imagesdir"));
+        assert_in_order(&html, &["src=\"inner/x.png\"", "src=\"y.png\""]);
+
         // `Secure` keeps the document from setting `icons`, in a cell too.
         let source = "|===\na|\n:icons: font\n\nNOTE: x\n|===\n";
         let html = convert_with(source, &Options::new());
@@ -854,5 +932,35 @@ mod tests {
 
         assert!(changed.contains("<meta name=\"x\" content=\"a\">"));
         assert!(!late.contains("<meta name=\"x\""));
+    }
+
+    #[test]
+    fn docinfo_in_the_footer_follows_the_body() {
+        let dir = std::env::temp_dir().join(format!("adoc-lib-footer-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        std::fs::write(dir.join("docinfo-footer.html"), "<i>{who}</i>").expect("write docinfo");
+
+        let options = safe().standalone(true).base_dir(&dir);
+        let convert = |source: &str| convert_with(source, &options);
+
+        let followed = convert("= T\n:docinfo: shared\n:who: a\n\n:who: b\n\nx\n");
+        let discarded = convert("= T\n:docinfo: shared\n:who: a\n\nx\n\n:who: b\n");
+        let flag = convert("= T\n:docinfo: shared\n:who: a\n\n:f:\n\nx\n\n:who!:\n:f!:\n");
+        let on = convert("= T\n:who: a\n\n:docinfo: shared\n\nx\n");
+        let off = convert("= T\n:who: a\n\nx\n\n:docinfo: shared\n");
+
+        // Options that do not name the directory leave what the parser gave.
+        let source = "= T\n:docinfo: shared\n:who: a\n\nx\n\n:who: b\n";
+        let document = load_with(source, &options);
+        let unnamed = convert_document_with(&document, &safe().standalone(true));
+
+        std::fs::remove_dir_all(&dir).expect("clean up");
+
+        assert!(followed.contains("<i>b</i>"));
+        assert!(discarded.contains("<i>a</i>"));
+        assert!(flag.contains("<i>a</i>"));
+        assert!(on.contains("<i>a</i>"));
+        assert!(!off.contains("<i>"));
+        assert!(unnamed.contains("<i>b</i>"));
     }
 }

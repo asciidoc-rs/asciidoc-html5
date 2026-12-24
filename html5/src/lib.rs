@@ -541,7 +541,8 @@ pub fn load_file_with<P: AsRef<Path>>(path: P, options: &Options) -> io::Result<
 /// [`rendered_content`]: asciidoc_parser::blocks::IsBlock::rendered_content
 /// [`title`]: asciidoc_parser::blocks::IsBlock::title
 pub fn convert_document(document: &Document) -> String {
-    let header = HeaderState::new(document, &Options::for_document(document));
+    let assumed = Options::for_document(document);
+    let header = HeaderState::new(document, &assumed);
     renderer::render_document(&header, None, false, None, false)
 }
 

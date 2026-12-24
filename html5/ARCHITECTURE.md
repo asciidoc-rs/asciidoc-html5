@@ -324,7 +324,8 @@ Known limitations:
   `asciidoc-parser` puts it in the block tree.
 - `convert_document` has no `Options`. An attribute that has a default from the
   API, that the header does not set and that the body changes has no value until
-  the body sets it. Use `convert_document_with` for such a document.
+  the body sets it. An AsciiDoc table cell that sets and then unsets an attribute
+  that the API unsets does set it. Use `convert_document_with` for such a document.
 
 ### Syntax highlighting (`source-highlighter`)
 

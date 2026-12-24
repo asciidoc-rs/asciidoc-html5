@@ -2022,7 +2022,7 @@ impl<'a> Renderer<'a> {
 
         // Head docinfo is appended to the bottom of the `<head>`, below the
         // default stylesheet, matching Asciidoctor.
-        self.docinfo(header, DocinfoLocation::Head);
+        self.docinfo(header.docinfo(DocinfoLocation::Head));
 
         self.line("</head>");
 
@@ -2074,7 +2074,7 @@ impl<'a> Renderer<'a> {
         // Header docinfo is inserted immediately before the header `<div>`,
         // whether or not the header itself is suppressed by `noheader` — this
         // is what lets a docinfo header replace the default one.
-        self.docinfo(header, DocinfoLocation::Header);
+        self.docinfo(header.docinfo(DocinfoLocation::Header));
 
         // The `max-width` attribute constrains the body width by adding an
         // inline `style="max-width: …;"` to each of the standalone layout's
@@ -2148,7 +2148,7 @@ impl<'a> Renderer<'a> {
         // Footer docinfo is inserted immediately after the footer `<div>`,
         // again whether or not the footer itself is suppressed by
         // `nofooter`.
-        self.docinfo(header, DocinfoLocation::Footer);
+        self.docinfo(&header.footer_docinfo(&self.attributes));
 
         self.line("</body>");
         self.line("</html>");
@@ -2385,7 +2385,7 @@ impl<'a> Renderer<'a> {
         self.line("</div>");
     }
 
-    /// Emits the resolved docinfo content for `location`, if any.
+    /// Emits the resolved docinfo `content` for a location, if any.
     ///
     /// Docinfo is auxiliary content the caller supplies from *docinfo files*
     /// (via a [`DocinfoFileHandler`]) and AsciiDoc injects verbatim into fixed
@@ -2399,8 +2399,7 @@ impl<'a> Renderer<'a> {
     /// nothing.
     ///
     /// [`DocinfoFileHandler`]: asciidoc_parser::parser::DocinfoFileHandler
-    fn docinfo(&mut self, header: &HeaderState<'_>, location: DocinfoLocation) {
-        let content = header.docinfo(location);
+    fn docinfo(&mut self, content: &str) {
         if !content.is_empty() {
             self.line(content);
         }

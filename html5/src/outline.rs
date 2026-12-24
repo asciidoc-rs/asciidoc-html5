@@ -76,7 +76,8 @@ impl OutlineOptions {
 /// [`convert_outline_with`](crate::convert_outline_with); see those for the
 /// full contract.
 pub(crate) fn render_outline(document: &Document, options: &OutlineOptions) -> String {
-    let header = HeaderState::new(document, &Options::for_document(document));
+    let assumed = Options::for_document(document);
+    let header = HeaderState::new(document, &assumed);
 
     render_outline_blocks(
         document.child_blocks(),

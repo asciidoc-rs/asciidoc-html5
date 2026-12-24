@@ -51,6 +51,7 @@
 //! [`convert_file_with`]: crate::convert_file_with
 
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -1161,6 +1162,23 @@ impl Options {
     /// the safe mode would otherwise default.
     fn mentions(&self, name: &str) -> bool {
         self.attributes.iter().any(|d| d.name == name)
+    }
+
+    /// The names of the attributes that these options unset and lock against
+    /// the document.
+    pub(crate) fn locked_unset_names(&self) -> HashSet<String> {
+        let mut names = HashSet::new();
+        for directive in &self.attributes {
+            if matches!(
+                (&directive.action, directive.precedence),
+                (Action::Unset, Precedence::Override)
+            ) {
+                names.insert(directive.name.clone());
+            } else {
+                names.remove(&directive.name);
+            }
+        }
+        names
     }
 
     /// The CSS to embed for a custom stylesheet, if the caller supplied any.
