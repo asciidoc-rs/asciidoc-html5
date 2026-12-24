@@ -56,11 +56,12 @@ use std::{
 };
 
 use asciidoc_parser::{
+    document::InterpretedValue,
     parser::{
         DocinfoContext, DocinfoFileHandler, IncludeContext, IncludeFileHandler, IncludeResolution,
         IntrinsicAttributeOptions, ModificationContext, SvgContext, SvgFileHandler,
     },
-    Parser, ReferenceTime, SafeMode,
+    Document, Parser, ReferenceTime, SafeMode,
 };
 
 use crate::{
@@ -1165,6 +1166,21 @@ impl Options {
     /// The CSS to embed for a custom stylesheet, if the caller supplied any.
     pub(crate) fn custom_stylesheet(&self) -> Option<&str> {
         self.stylesheet_content.as_deref()
+    }
+
+    /// The options to assume for a `document` that comes without any: those
+    /// that give the safe mode it was loaded in.
+    pub(crate) fn for_document(document: &Document) -> Self {
+        let level = match document.attribute_value("safe-mode-level").into_owned() {
+            InterpretedValue::Value(level) => level.parse::<u32>().ok(),
+            _ => None,
+        };
+
+        let mode = [SafeMode::Unsafe, SafeMode::Safe, SafeMode::Server]
+            .into_iter()
+            .find(|mode| level == Some(*mode as u32));
+
+        Self::default().safe_mode(mode.unwrap_or(SafeMode::Secure))
     }
 
     /// The safe mode conversion runs under, defaulting to [`SafeMode::Secure`]

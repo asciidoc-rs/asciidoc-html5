@@ -1465,8 +1465,10 @@ mod levels {
             let doc = load(input);
             assert_eq!(doc.header().id(), Some("reference"));
             assert_eq!(
-                crate::renderer::attribute_str(&doc, "css-signature"),
-                Some("refguide".to_string())
+                crate::attributes::Attributes::of(&doc)
+                    .text("css-signature")
+                    .as_deref(),
+                Some("refguide")
             );
 
             let output = convert_standalone(input);

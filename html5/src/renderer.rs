@@ -27,7 +27,7 @@
 //! coverage gaps are obvious. Adding a construct means adding one arm and one
 //! `render_*` method.
 
-use std::{borrow::Cow, path::PathBuf};
+use std::{borrow::Cow, collections::HashSet, path::PathBuf};
 
 use asciidoc_parser::{
     attributes::Attrlist,
@@ -39,11 +39,12 @@ use asciidoc_parser::{
         TableColumn, TableRow, TocBlock, VerticalAlignment,
     },
     content::{SubstitutionGroup, SubstitutionStep},
-    document::{DocinfoLocation, FootnoteEntry, Header, InterpretedValue, TocMode},
+    document::{Attribute, DocinfoLocation, FootnoteEntry, Header, InterpretedValue, TocMode},
     Document, HasSpan, Parser, SafeMode,
 };
 
 use crate::{
+    attributes::{entry_name, locked_in_cell, Attributes, HeaderState},
     html::{
         class_attribute, escape_attribute, escape_quote, id_attribute, source_line_attribute,
         strip_tags,
@@ -113,8 +114,8 @@ impl Highlighter {
     /// enable a highlighter and steer its asset origin) is applied upstream in
     /// [`Options::apply`](crate::Options), so by the time this reads the
     /// resolved attribute a disallowed value has already been dropped.
-    fn from_document(document: &Document) -> Option<Self> {
-        match attribute_str(document, "source-highlighter").as_deref() {
+    fn from_attributes(attributes: &Attributes<'_>) -> Option<Self> {
+        match attribute_str(attributes, "source-highlighter").as_deref() {
             Some("highlightjs" | "highlight.js") => Some(Self::HighlightJs),
             Some("prettify") => Some(Self::Prettify),
             _ => None,
@@ -145,13 +146,6 @@ impl Highlighter {
 /// Asciidoctor.
 fn renders_nothing(block: &Block<'_>) -> bool {
     if block.resolved_context().as_ref() == "comment" || block.declared_style() == Some("comment") {
-        return true;
-    }
-
-    // A document-attribute entry (`:name: value`) that survives into the block
-    // stream — as happens inside an AsciiDoc table cell's nested document —
-    // sets an attribute and renders nothing, matching Asciidoctor.
-    if block.resolved_context().as_ref() == "attribute" {
         return true;
     }
 
@@ -351,12 +345,10 @@ fn is_unsubstituted_author_entry(header: &Header<'_>) -> bool {
 }
 
 /// Reads a document attribute as an explicit string value, if it has one.
-/// `Set`/`Unset`/absent all yield `None` (use `is_attribute_set` for booleans).
-pub(crate) fn attribute_str(document: &Document, name: &str) -> Option<String> {
-    match document.attribute_value(name).into_owned() {
-        InterpretedValue::Value(value) => Some(value),
-        InterpretedValue::Set | InterpretedValue::Unset => None,
-    }
+/// `Set`/`Unset`/absent all yield `None` (use [`Attributes::is_set`] for
+/// booleans).
+pub(crate) fn attribute_str(attributes: &Attributes<'_>, name: &str) -> Option<String> {
+    attributes.text(name).map(Cow::into_owned)
 }
 
 /// The ` style="max-width: <value>;"` fragment Asciidoctor adds to each of the
@@ -365,8 +357,8 @@ pub(crate) fn attribute_str(document: &Document, name: &str) -> Option<String> {
 /// is not. The value is emitted whenever the attribute is *present* — matching
 /// Asciidoctor's `node.attr? 'max-width'` gate, which treats a bare
 /// `:max-width:` (no value) as present, yielding an empty length.
-fn max_width_style(document: &Document) -> String {
-    match &*document.attribute_value("max-width") {
+fn max_width_style(attributes: &Attributes<'_>) -> String {
+    match &*attributes.value("max-width") {
         InterpretedValue::Value(value) => {
             format!(" style=\"max-width: {};\"", escape_attribute(value))
         }
@@ -451,54 +443,57 @@ fn link_constraint_attrs(window: Option<&str>, nofollow: bool, noopener: bool) -
     }
 }
 
-/// The CDN base URL Asciidoctor builds its asset links from —
-/// `{scheme}//cdnjs.cloudflare.com/ajax/libs`. The scheme comes from
-/// `asset-uri-scheme` (Asciidoctor's `attr 'asset-uri-scheme', 'https'`):
-/// absent or explicitly unset falls back to `https`, while a bare
-/// `:asset-uri-scheme:` (or an explicit empty value) yields a protocol-relative
-/// `//…` URL.
-fn cdn_base_url(document: &Document) -> String {
-    let scheme = match &*document.attribute_value("asset-uri-scheme") {
+/// The scheme prefix (`https:`) that `asset-uri-scheme` gives, or an empty
+/// string if the scheme is empty.
+fn asset_uri_scheme_prefix(attributes: &Attributes<'_>) -> String {
+    match &*attributes.value("asset-uri-scheme") {
         InterpretedValue::Value(scheme) if !scheme.is_empty() => format!("{scheme}:"),
         InterpretedValue::Unset => "https:".to_string(),
 
         // A bare `:asset-uri-scheme:` (`Set`) or an explicit empty value: the
         // scheme is empty, so the URL is protocol-relative.
         _ => String::new(),
-    };
+    }
+}
 
+/// The CDN base URL Asciidoctor builds its asset links from —
+/// `{scheme}//cdnjs.cloudflare.com/ajax/libs`. The scheme comes from
+/// `asset-uri-scheme` (Asciidoctor's `attr 'asset-uri-scheme', 'https'`):
+/// absent or explicitly unset falls back to `https`, while a bare
+/// `:asset-uri-scheme:` (or an explicit empty value) yields a protocol-relative
+/// `//…` URL.
+fn cdn_base_url(attributes: &Attributes<'_>) -> String {
+    let scheme = asset_uri_scheme_prefix(attributes);
     format!("{scheme}//cdnjs.cloudflare.com/ajax/libs")
 }
 
-/// The file extension of image-mode admonition icons — the `icontype`
-/// attribute, defaulting to `png`.
+/// The `icontype` that the header gives through `icons`, if it gives one.
 ///
-/// Asciidoctor derives this in `Document#initialize`: when the `icons`
-/// attribute carries a value that is neither empty, `font`, nor `image`, and no
-/// explicit `icontype` is set, that value becomes the `icontype` (and `icons`
-/// is normalized to image mode). So `:icons: jpg` renders `tip.jpg`, while an
-/// explicit `:icontype:` always wins. `asciidoc-parser` does not perform this
-/// normalization, so the renderer replicates it here.
-fn icontype(document: &Document) -> String {
-    if !document.has_attribute("icontype") {
-        if let Some(value) = attribute_str(document, "icons") {
-            if !value.is_empty() && value != "font" && value != "image" {
-                return value;
-            }
-        }
+/// Asciidoctor derives this at the end of the header (`save_attributes`): when
+/// the `icons` attribute carries a value that is neither empty, `font`, nor
+/// `image`, and no explicit `icontype` is set, that value becomes the
+/// `icontype` (and `icons` is normalized to image mode). So `:icons: jpg`
+/// renders `tip.jpg`, while an explicit `:icontype:` always wins.
+/// `asciidoc-parser` does not perform this normalization, so the renderer
+/// replicates it here. An `icons` entry in the body does not have this effect.
+fn icontype_from_icons<'a>(header: &'a Attributes<'_>) -> Option<Cow<'a, str>> {
+    if header.has("icontype") {
+        return None;
     }
 
-    attribute_str(document, "icontype").unwrap_or_else(|| "png".to_string())
+    header
+        .text("icons")
+        .filter(|value| !matches!(&**value, "" | "font" | "image"))
 }
 
 /// The base directory `highlightjs` assets load from: the `highlightjsdir`
 /// attribute, or `{cdn}/highlight.js/{version}` by default.
-fn highlightjs_dir(document: &Document) -> String {
-    attribute_str(document, "highlightjsdir").map_or_else(
+fn highlightjs_dir(attributes: &Attributes<'_>) -> String {
+    attribute_str(attributes, "highlightjsdir").map_or_else(
         || {
             format!(
                 "{}/highlight.js/{HIGHLIGHT_JS_VERSION}",
-                cdn_base_url(document)
+                cdn_base_url(attributes)
             )
         },
         |dir| escape_attribute(&dir),
@@ -507,9 +502,9 @@ fn highlightjs_dir(document: &Document) -> String {
 
 /// The base directory `prettify` assets load from: the `prettifydir`
 /// attribute, or `{cdn}/prettify/r298` by default.
-fn prettify_dir(document: &Document) -> String {
-    attribute_str(document, "prettifydir").map_or_else(
-        || format!("{}/prettify/r298", cdn_base_url(document)),
+fn prettify_dir(attributes: &Attributes<'_>) -> String {
+    attribute_str(attributes, "prettifydir").map_or_else(
+        || format!("{}/prettify/r298", cdn_base_url(attributes)),
         |dir| escape_attribute(&dir),
     )
 }
@@ -557,30 +552,29 @@ fn leading_anchors_len(title: &str) -> usize {
 ///   [`Options`](crate::Options); keying off the safe mode here means
 ///   [`convert_document`](crate::convert_document) on a document parsed under
 ///   `Secure` links it too, so the two paths stay consistent.
-pub(crate) fn links_stylesheet(document: &Document) -> bool {
-    if document.is_attribute_set("linkcss") {
+pub(crate) fn links_stylesheet(attributes: &Attributes<'_>) -> bool {
+    if attributes.is_set("linkcss") {
         return true;
     }
 
     // Present but not set means an explicit `linkcss!` (unset): embed.
-    if document.has_attribute("linkcss") {
+    if attributes.has("linkcss") {
         return false;
     }
 
     // Unmentioned: link under `Secure` (level 20) or greater, else embed. The
     // `safe-mode-level` intrinsic attribute is populated by the parser for
     // every document (its built-in default is `Secure`).
-    matches!(attribute_str(document, "safe-mode-level"), Some(level)
-        if level.parse::<u32>().is_ok_and(|n| n >= SafeMode::Secure as u32))
+    attributes.safe_mode_at_least(SafeMode::Secure)
 }
 
 /// The `stylesheet` value when the document selects a *custom* stylesheet — a
 /// non-empty value other than `DEFAULT` that is not an explicit unset
 /// (`:stylesheet!:`). The default stylesheet and an unset stylesheet both yield
 /// `None`.
-pub(crate) fn custom_stylesheet_value(document: &Document) -> Option<String> {
-    match document.attribute_value("stylesheet").into_owned() {
-        InterpretedValue::Unset if document.has_attribute("stylesheet") => None,
+pub(crate) fn custom_stylesheet_value(attributes: &Attributes<'_>) -> Option<String> {
+    match attributes.value("stylesheet").into_owned() {
+        InterpretedValue::Unset if attributes.has("stylesheet") => None,
         InterpretedValue::Value(value) if !value.is_empty() && value != "DEFAULT" => Some(value),
         _ => None,
     }
@@ -596,15 +590,15 @@ pub(crate) fn custom_stylesheet_value(document: &Document) -> Option<String> {
 /// Reading the file is left to [`convert_with`](crate::convert_with), which
 /// holds the base directory and safe mode; the renderer itself stays free of
 /// filesystem access.
-pub(crate) fn embeddable_stylesheet_target(document: &Document) -> Option<String> {
-    let stylesheet = custom_stylesheet_value(document)?;
+pub(crate) fn embeddable_stylesheet_target(attributes: &Attributes<'_>) -> Option<String> {
+    let stylesheet = custom_stylesheet_value(attributes)?;
 
     // A linked stylesheet needs no file read; a URI cannot be read from disk.
-    if links_stylesheet(document) || looks_like_uri(&stylesheet) {
+    if links_stylesheet(attributes) || looks_like_uri(&stylesheet) {
         return None;
     }
 
-    Some(stylesdir_join(document, &stylesheet))
+    Some(stylesdir_join(attributes, &stylesheet))
 }
 
 /// Joins the `stylesdir` attribute ahead of `stylesheet` to form the
@@ -613,8 +607,8 @@ pub(crate) fn embeddable_stylesheet_target(document: &Document) -> Option<String
 /// to copy it under `copycss`). A trailing separator on `stylesdir` is dropped
 /// so the join never doubles the `/`; an empty `stylesdir` leaves the
 /// stylesheet untouched.
-pub(crate) fn stylesdir_join(document: &Document, stylesheet: &str) -> String {
-    let stylesdir = attribute_str(document, "stylesdir").unwrap_or_default();
+pub(crate) fn stylesdir_join(attributes: &Attributes<'_>, stylesheet: &str) -> String {
+    let stylesdir = attribute_str(attributes, "stylesdir").unwrap_or_default();
     if stylesdir.is_empty() {
         stylesheet.to_string()
     } else {
@@ -625,11 +619,9 @@ pub(crate) fn stylesdir_join(document: &Document, stylesheet: &str) -> String {
 /// Whether the document has *disabled* its stylesheet with an explicit
 /// `:stylesheet!:` (unset). When it has, no stylesheet block is emitted and the
 /// `linkcss`/`copycss` attributes are ignored, matching Asciidoctor.
-pub(crate) fn stylesheet_disabled(document: &Document) -> bool {
-    matches!(
-        &*document.attribute_value("stylesheet"),
-        InterpretedValue::Unset
-    ) && document.has_attribute("stylesheet")
+pub(crate) fn stylesheet_disabled(attributes: &Attributes<'_>) -> bool {
+    matches!(&*attributes.value("stylesheet"), InterpretedValue::Unset)
+        && attributes.has("stylesheet")
 }
 
 /// Computes the web path Asciidoctor's `html5` backend uses when linking to a
@@ -738,21 +730,6 @@ pub(crate) fn looks_like_uri(value: &str) -> bool {
         && scheme
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '+' | '-'))
-}
-
-/// Whether the document's safe mode is below `Secure`, the threshold under
-/// which Asciidoctor enables the security-sensitive SVG `interactive`/`inline`
-/// image referencing (embedding a live `<object>`, or the file's contents). At
-/// `Secure` or above — including the API default — an SVG renders as a plain
-/// `<img>`, matching Asciidoctor.
-///
-/// The parser seeds the `safe-mode-level` intrinsic attribute on every
-/// document; a document with none (or an unparseable level) is treated as
-/// `Secure`.
-fn safe_mode_below_secure(document: &Document) -> bool {
-    attribute_str(document, "safe-mode-level")
-        .and_then(|level| level.parse::<u32>().ok())
-        .is_some_and(|level| level < SafeMode::Secure as u32)
 }
 
 /// Builds the URI reference a media block's `target` resolves to, mirroring
@@ -888,8 +865,8 @@ fn data_uri_mimetype(target: &str) -> String {
 /// value is used verbatim as the `href`; the type comes from its file
 /// extension (`.ico` maps to `image/x-icon`; any other extension becomes
 /// `image/<ext>`; no extension also falls back to `image/x-icon`).
-fn favicon_link(document: &Document) -> Option<(String, String)> {
-    let href = match document.attribute_value("favicon").into_owned() {
+fn favicon_link(attributes: &Attributes<'_>) -> Option<(String, String)> {
+    let href = match attributes.value("favicon").into_owned() {
         InterpretedValue::Value(href) if !href.is_empty() => href,
         InterpretedValue::Value(_) | InterpretedValue::Set => {
             return Some(("favicon.ico".to_string(), "image/x-icon".to_string()));
@@ -1116,7 +1093,7 @@ fn dlist_col(width: Option<&str>) -> String {
 /// optional sign followed by ASCII digits, with any trailing text ignored, and
 /// `0` when no digits lead the string. This is how Asciidoctor coerces the
 /// `tabsize` and `indent` attributes.
-fn ruby_to_i(value: &str) -> i64 {
+pub(crate) fn ruby_to_i(value: &str) -> i64 {
     let value = value.trim_start();
     let (sign, digits) = match value.strip_prefix('-') {
         Some(rest) => (-1, rest),
@@ -1479,14 +1456,20 @@ fn strip_surrounding_blank_lines(lines: &mut Vec<String>) {
 /// document's `toc-class` (which the side-column placements set to `toc2`),
 /// while embeddable output always passes `toc`, since the side-column layout
 /// isn't available there (matching Asciidoctor's `convert_embedded`, which
-/// hardcodes the class). This function only builds the block.
-fn render_toc(document: &Document, class: &str) -> String {
-    let outline = crate::outline::render_outline(document, &crate::OutlineOptions::default());
+/// hardcodes the class). This function only builds the block, from the
+/// `toclevels`, `sectnumlevels` and `toc-title` in `attributes`.
+fn render_toc(document: &Document, attributes: &Attributes<'_>, class: &str) -> String {
+    let outline = crate::outline::render_outline_blocks(
+        document.child_blocks(),
+        attributes.toc_levels(),
+        attributes.sectnumlevels(),
+    );
+
     if outline.is_empty() {
         return String::new();
     }
 
-    toc_container(class, document.toc_title(), &outline)
+    toc_container(class, &attributes.toc_title(), &outline)
 }
 
 /// Wraps a pre-rendered `outline` in the header/preamble TOC container —
@@ -1555,104 +1538,70 @@ impl SvgSource {
 /// unreadable — so it falls back to its alt text — and a `data-uri` image
 /// embedded as an empty data URI. See [`SvgSource`].
 pub(crate) fn render_document<'a>(
-    document: &'a Document,
+    header: &'a HeaderState<'a>,
     custom_stylesheet: Option<&'a str>,
     standalone: bool,
-    svg_source: Option<SvgSource>,
+    svg_source: Option<&'a SvgSource>,
     source_locations: bool,
 ) -> String {
-    // Build the header/preamble TOC block once, up front — it is emitted at the
-    // single site the placement selects. Only the placements that render a TOC
-    // in the document flow relative to fixed structure
-    // (`auto`/`left`/`right`/`top`/`bottom` near the top, `preamble` below the
-    // preamble) produce one here; the `macro` placement renders at its
-    // `toc::[]` block instead (see [`toc_macro`](Renderer::toc_macro)), and
-    // `disabled` produces none.
-    let toc_mode = document.toc_mode();
+    let document = header.document;
 
-    // Choose the TOC's class once, so the block is built a single time. The
-    // header/preamble placements use the document's `toc-class` (which the
-    // side-column placements set to `toc2`). The one exception is the leading
-    // TOC of *embeddable* output: the side-column layout isn't available there,
-    // so it always uses the plain `toc` class, matching Asciidoctor's
-    // `convert_embedded` (its `preamble` placement still honors `toc-class`,
-    // via the same path as standalone output).
-    let toc_class = if !standalone
-        && matches!(
-            toc_mode,
-            TocMode::Auto | TocMode::Left | TocMode::Right | TocMode::Top | TocMode::Bottom
-        ) {
-        "toc"
-    } else {
-        document.toc_class()
-    };
+    // Build the header/preamble TOC block once, up front, from the attributes
+    // as the header leaves them — Asciidoctor builds it before it converts any
+    // of the body. It is emitted at the single site the placement selects. Only
+    // the placements that render a TOC in the document flow relative to fixed
+    // structure (`auto`/`left`/`right`/`top`/`bottom` near the top, `preamble`
+    // below the preamble) produce one here; the `macro` placement renders at
+    // its `toc::[]` block instead, from the attributes in effect there (see
+    // [`toc_macro`](Renderer::toc_macro)), and `disabled` produces none.
+    let toc_mode = header.toc_mode();
 
     let toc_html = match toc_mode {
+        // The side-column layout isn't available in *embeddable* output, so its
+        // leading TOC always uses the plain `toc` class, matching Asciidoctor's
+        // `convert_embedded` (its `preamble` placement still honors
+        // `toc-class`). Standalone output uses the document's `toc-class`,
+        // which the side-column placements set to `toc2`.
+        TocMode::Auto | TocMode::Left | TocMode::Right | TocMode::Top | TocMode::Bottom
+            if !standalone =>
+        {
+            render_toc(document, &header.attributes, "toc")
+        }
+
         TocMode::Auto
         | TocMode::Left
         | TocMode::Right
         | TocMode::Top
         | TocMode::Bottom
-        | TocMode::Preamble => render_toc(document, toc_class),
-
-        TocMode::Disabled | TocMode::Macro => String::new(),
+        | TocMode::Preamble => render_toc(document, &header.attributes, header.toc_class()),
 
         // `TocMode` is non-exhaustive; a placement this renderer does not know
         // emits no TOC.
         _ => String::new(),
     };
 
+    let icontype = icontype_from_icons(&header.attributes).map(Cow::into_owned);
+
     let mut renderer = Renderer {
         out: String::new(),
-        document: Some(document),
+        header: Some(header),
         custom_stylesheet,
         standalone,
         toc_mode,
         toc_html,
         cell_toc: None,
-        icons_set: document.is_attribute_set("icons"),
-        icons_font: attribute_str(document, "icons").as_deref() == Some("font"),
-        iconsdir: attribute_str(document, "iconsdir")
-            .unwrap_or_else(|| "./images/icons".to_string()),
-        icontype: icontype(document),
-        imagesdir: attribute_str(document, "imagesdir").unwrap_or_default(),
-        asset_uri_scheme: attribute_str(document, "asset-uri-scheme")
-            .unwrap_or_else(|| "https".to_string()),
-        doc_tabsize: ruby_to_i(&attribute_str(document, "tabsize").unwrap_or_default()),
-        prewrap: document.is_attribute_set("prewrap"),
-        source_highlighter: Highlighter::from_document(document),
-        source_language: attribute_str(document, "source-language"),
-        section_anchors: if !document.is_attribute_set("sectanchors") {
-            SectionAnchors::None
-        } else if attribute_str(document, "sectanchors").as_deref() == Some("after") {
-            SectionAnchors::After
-        } else {
-            SectionAnchors::Before
-        },
-        sectlinks: document.is_attribute_set("sectlinks"),
-        stem_type: resolve_stem_type(document),
-        cellbgcolor: attribute_str(document, "cellbgcolor"),
-        svg_below_secure: safe_mode_below_secure(document),
-        data_uri: document.is_attribute_set("data-uri"),
+        attributes: Attributes::over(&header.attributes),
+        parse_attributes: Attributes::over(&header.attributes),
+        pending_entries: vec![],
+        locked: HashSet::new(),
+        source_highlighter: Highlighter::from_attributes(&header.attributes),
+        default_icontype: icontype.as_deref().unwrap_or("png"),
+        svg_below_secure: !header.attributes.safe_mode_at_least(SafeMode::Secure),
         svg_source,
         source_locations,
     };
-    renderer.document(document);
+    renderer.document(header);
     renderer.out
-}
-
-/// How the `sectanchors` document attribute decorates a non-discrete section
-/// heading with its `<a class="anchor">` self-link.
-#[derive(Clone, Copy, PartialEq)]
-enum SectionAnchors {
-    /// `sectanchors` is unset: no anchor is injected.
-    None,
-
-    /// `:sectanchors:` — the anchor is prepended before the title text.
-    Before,
-
-    /// `:sectanchors: after` — the anchor is appended after the title text.
-    After,
 }
 
 /// The STEM notation a stem block renders in, selecting its block math
@@ -1685,12 +1634,6 @@ impl StemType {
             Self::LatexMath => (r"\[", r"\]"),
         }
     }
-}
-
-/// Resolves the document's default STEM type from its `stem` attribute, the
-/// notation a bare `[stem]` block renders in.
-fn resolve_stem_type(document: &Document) -> StemType {
-    StemType::from_value(&attribute_str(document, "stem").unwrap_or_default())
 }
 
 /// Rewrites the internal breaks of a multi-line AsciiMath equation, closing and
@@ -1771,50 +1714,11 @@ fn match_stem_break(bytes: &[u8], start: usize) -> Option<usize> {
     None
 }
 
-/// The document-level render settings a nested AsciiDoc table cell inherits
-/// from its parent document, carried into the cell's sub-renderer.
-#[derive(Clone)]
-struct CellRenderConfig {
-    icons_set: bool,
-    icons_font: bool,
-    iconsdir: String,
-    icontype: String,
-    imagesdir: String,
-    asset_uri_scheme: String,
-    doc_tabsize: i64,
-    prewrap: bool,
-    source_highlighter: Option<Highlighter>,
-    source_language: Option<String>,
-    section_anchors: SectionAnchors,
-    sectlinks: bool,
-    stem_type: StemType,
-    cellbgcolor: Option<String>,
-    /// Inherited from the enclosing document so an AsciiDoc cell's images honor
-    /// the same SVG safe-mode gate (see [`Renderer::svg_below_secure`]).
-    svg_below_secure: bool,
-
-    /// Inherited so an AsciiDoc cell's images and image-mode icons embed as
-    /// `data:` URIs under the same `data-uri` context as the parent document
-    /// (see [`Renderer::data_uri`]).
-    data_uri: bool,
-
-    /// Inherited from the enclosing document so an AsciiDoc cell's block image
-    /// can embed an inline SVG — and its images and icons can embed as `data:`
-    /// URIs — from the same anchored, jailed base directory (see
-    /// [`Renderer::svg_source`]).
-    svg_source: Option<SvgSource>,
-
-    /// Inherited from the enclosing document so an AsciiDoc cell's blocks carry
-    /// the same `data-source-line` annotation as the rest of the document (see
-    /// [`Renderer::source_locations`]).
-    source_locations: bool,
-}
-
 /// The table-of-contents settings a nested AsciiDoc table cell resolves from
-/// its *own* document, independent of the parent document's TOC. Unlike
-/// [`CellRenderConfig`], these are not inherited — the cell is a standalone
-/// nested document, so its `toc`/`toclevels`/`toc-title`/`toc-class` come from
-/// the cell body's own attributes (see
+/// its *own* document, independent of the parent document's TOC. Unlike the
+/// attributes that shape blocks, these are not inherited — the cell is a
+/// standalone nested document, so its `toc`/`toclevels`/`toc-title`/`toc-class`
+/// come from the cell body's own attributes (see
 /// [`AsciiDocCell::toc_mode`](asciidoc_parser::blocks::AsciiDocCell::toc_mode)).
 struct CellTocConfig {
     /// Where (and whether) the cell renders a table of contents.
@@ -1856,15 +1760,23 @@ struct CellToc<'a> {
     class: String,
 }
 
+/// The markup that prefixes the text of the items of a checklist, each with its
+/// trailing space.
+#[derive(Clone, Copy)]
+struct CheckboxMarkers {
+    checked: &'static str,
+    unchecked: &'static str,
+}
+
 /// Accumulates HTML as the document tree is walked.
 struct Renderer<'a> {
     out: String,
 
-    /// The document being rendered, or `None` for a nested table-cell
-    /// sub-renderer (which is handed a block slice rather than a `Document`).
-    /// The `toc::[]` block macro reads it to build its outline and resolve the
-    /// TOC defaults; every other construct is self-contained in its block.
-    document: Option<&'a Document>,
+    /// The document being rendered and its state at the end of its header, or
+    /// `None` for a nested table-cell sub-renderer (which is handed a block
+    /// slice rather than a `Document`). The `toc::[]` block macro reads it to
+    /// build its outline.
+    header: Option<&'a HeaderState<'a>>,
 
     /// The CSS to embed for a custom, embedded stylesheet, if the caller
     /// supplied any.
@@ -1899,96 +1811,50 @@ struct Renderer<'a> {
     /// the cell can build its outline without a [`Document`].
     cell_toc: Option<CellToc<'a>>,
 
-    /// Whether the document sets `icons` to any value (Asciidoctor's `attr?
-    /// 'icons'`). It selects the icon-based rendering of callout lists (a
-    /// two-column `<table>` rather than the default `<ol>`).
-    icons_set: bool,
+    /// The attribute values in effect at the block being rendered, which start
+    /// as the header leaves them. As in Asciidoctor, an attribute entry in the
+    /// body takes effect here when the block that follows it is rendered (see
+    /// [`attribute_entry`](Self::attribute_entry)).
+    attributes: Attributes<'a>,
 
-    /// Whether the document sets `:icons: font`, which selects Font Awesome
-    /// checkbox glyphs for interactive-less checklists (matching Asciidoctor).
-    icons_font: bool,
+    /// The attribute values that apply to what Asciidoctor settles while it
+    /// *parses* a block: the default source language, the default STEM notation
+    /// and the tab size, and also what an AsciiDoc table cell inherits. An
+    /// attribute entry takes effect here at once.
+    ///
+    /// This differs from [`attributes`](Self::attributes) only after an entry
+    /// that no block in its container follows. Asciidoctor discards such an
+    /// entry when it converts the document, but not when it parses it.
+    parse_attributes: Attributes<'a>,
 
-    /// The document `iconsdir` attribute (default `./images/icons`), used to
-    /// build the callout-number image URIs of an icon-based callout list.
-    iconsdir: String,
+    /// The attribute entries that wait for the next block to take effect in
+    /// [`attributes`](Self::attributes).
+    pending_entries: Vec<(String, InterpretedValue)>,
 
-    /// The document `icontype` attribute (default `png`), the file extension of
-    /// the callout-number images of an icon-based callout list.
-    icontype: String,
-
-    /// The document `imagesdir` attribute (empty when unset), prepended to a
-    /// media block's target to build its `src`/`poster` URI (Asciidoctor's
-    /// `media_uri`, whose asset directory key is `imagesdir`).
-    imagesdir: String,
-
-    /// The document `asset-uri-scheme` attribute (default `https`), the URI
-    /// scheme prefixed to a hosted video embed (`youtube`/`vimeo`). An empty
-    /// value yields a scheme-relative `//…` URL, matching Asciidoctor.
-    asset_uri_scheme: String,
-
-    /// The document `tabsize` attribute as an integer (Asciidoctor's
-    /// `String#to_i`, so `0` when absent or non-numeric). A verbatim block's
-    /// own `tabsize` attribute overrides this; a positive value expands tabs.
-    /// The parser already applies it to every verbatim block except an
-    /// implicit literal paragraph, whose indentation the renderer rebuilds
-    /// (see [`Renderer::verbatim_content`]).
-    doc_tabsize: i64,
-
-    /// Whether the document `prewrap` attribute is set. Asciidoctor sets it by
-    /// default; when it is unset (`:prewrap!:`) every verbatim `<pre>` gains
-    /// the `nowrap` class.
-    prewrap: bool,
+    /// In an AsciiDoc table cell, the attributes that its entries try to assign
+    /// but that keep the value from the parent document (see
+    /// [`locked_in_cell`]).
+    locked: HashSet<String>,
 
     /// The active client-side syntax highlighter (`highlightjs`/`prettify`),
-    /// resolved once from the document's `source-highlighter` attribute. It
-    /// selects the CSS classes on each source block's `<pre>`/`<code>` and
-    /// drives the CDN `<link>`/`<script>` injected into the document shell.
+    /// resolved once from the `source-highlighter` attribute at the end of the
+    /// header. It selects the CSS classes on each source block's
+    /// `<pre>`/`<code>` and drives the CDN `<link>`/`<script>` injected into
+    /// the document shell.
     source_highlighter: Option<Highlighter>,
 
-    /// The document's `source-language` attribute, when set. It promotes a bare
-    /// `----` listing (no declared style, no language of its own) to a source
-    /// block and supplies the default language for any source block that does
-    /// not declare one of its own. See [`is_promoted_source_listing`].
-    source_language: Option<String>,
-
-    /// How the `sectanchors` document attribute decorates non-discrete section
-    /// headings with a self-anchor.
-    section_anchors: SectionAnchors,
-
-    /// Whether the `sectlinks` document attribute is set, wrapping each
-    /// non-discrete section heading's title text in `<a class="link">`.
-    sectlinks: bool,
-
-    /// The document's default STEM notation (its `stem` attribute), the
-    /// delimiter pair a bare `[stem]` block renders in.
-    stem_type: StemType,
-
-    /// The document `cellbgcolor` attribute, when set to a value. Each table
-    /// cell (`<td>`/`<th>`) then carries a `style="background-color: …;"`
-    /// matching Asciidoctor. This crate honors only the document-attribute form
-    /// (`:cellbgcolor: …`), which colors every cell uniformly; Asciidoctor's
-    /// per-cell, order-dependent form set through inline attribute entries
-    /// (`{set:cellbgcolor:…}`) is not supported, because `asciidoc-parser` does
-    /// not implement inline attribute entries.
-    cellbgcolor: Option<String>,
+    /// The file extension of icon images when `icontype` is not set: `png`, or
+    /// the one that `icons` gives (see [`icontype_from_icons`]).
+    default_icontype: &'a str,
 
     /// Whether the document's safe mode is below `Secure` (see
-    /// [`safe_mode_below_secure`]). It gates the SVG `interactive` and `inline`
-    /// referencing of a block image: an `opts=interactive` SVG renders as an
-    /// `<object>` (and an `opts=inline` SVG as an embedded `<svg>`) only below
-    /// `Secure`, and as a plain `<img>` at `Secure` or above (the API default),
-    /// matching Asciidoctor. A document-less sub-renderer (an AsciiDoc table
-    /// cell) inherits this from its parent.
+    /// [`Attributes::safe_mode_at_least`]). It gates the SVG `interactive` and
+    /// `inline` referencing of a block image: an `opts=interactive` SVG renders
+    /// as an `<object>` (and an `opts=inline` SVG as an embedded `<svg>`) only
+    /// below `Secure`, and as a plain `<img>` at `Secure` or above (the API
+    /// default), matching Asciidoctor. A document-less sub-renderer (an
+    /// AsciiDoc table cell) inherits this from its parent.
     svg_below_secure: bool,
-
-    /// Whether the `data-uri` document attribute is set. When it is — and the
-    /// safe mode is below `Secure` (see
-    /// [`svg_below_secure`](Self::svg_below_secure)) — the renderer embeds
-    /// each referenced image (and image-mode icon) into the output as a
-    /// base64 `data:` URI instead of linking it, matching Asciidoctor's
-    /// `AbstractNode#image_uri`. `Secure` and above disable it. The read is
-    /// anchored and confined by [`svg_source`](Self::svg_source).
-    data_uri: bool,
 
     /// The filesystem anchor (base directory and safe mode) for the renderer's
     /// render-time reads: a block image's inline-embedded SVG
@@ -1999,10 +1865,10 @@ struct Renderer<'a> {
     /// image embeds as an empty data URI. Inherited by a document-less
     /// sub-renderer (an AsciiDoc table cell) so its block images embed the
     /// same way. See [`SvgSource`].
-    svg_source: Option<SvgSource>,
+    svg_source: Option<&'a SvgSource>,
 }
 
-impl Renderer<'_> {
+impl<'a> Renderer<'a> {
     /// Appends a line of markup followed by a newline, matching Asciidoctor's
     /// convention of one element per line with no indentation.
     fn line(&mut self, s: &str) {
@@ -2014,17 +1880,20 @@ impl Renderer<'_> {
     /// the `<head>` preamble, the `<div id="header">`, the `<div id="content">`
     /// body, and the footer; in embedded mode it is the body-only output
     /// emitted by [`embedded_document`](Self::embedded_document).
-    fn document(&mut self, document: &Document) {
+    fn document(&mut self, header: &'a HeaderState<'a>) {
+        let document = header.document;
+        let attributes = &header.attributes;
+
         // The `inline` doctype converts a fragment, not a document: it emits
         // only the first block's inline content, ignoring the standalone /
         // embedded distinction entirely.
-        if attribute_str(document, "doctype").as_deref() == Some("inline") {
+        if attribute_str(attributes, "doctype").as_deref() == Some("inline") {
             self.inline_document(document);
             return;
         }
 
         if !self.standalone {
-            self.embedded_document(document);
+            self.embedded_document(header);
             return;
         }
 
@@ -2033,8 +1902,8 @@ impl Renderer<'_> {
         // `article`. The footer's "Last updated" timestamp still needs a
         // docdatetime the caller supplies, so it stays deferred.
         let doctitle_sanitized = document.doctitle_sanitized();
-        let lang = attribute_str(document, "lang").unwrap_or_else(|| "en".to_string());
-        let doctype = attribute_str(document, "doctype").unwrap_or_else(|| "article".to_string());
+        let lang = attribute_str(attributes, "lang").unwrap_or_else(|| "en".to_string());
+        let doctype = attribute_str(attributes, "doctype").unwrap_or_else(|| "article".to_string());
 
         self.line("<!DOCTYPE html>");
         self.line(&format!("<html lang=\"{}\">", escape_attribute(&lang)));
@@ -2046,7 +1915,7 @@ impl Renderer<'_> {
         // The `generator` meta names the tool and its version, which changes
         // from build to build; `reproducible` suppresses it (matching
         // Asciidoctor) so reproducible builds emit byte-identical output.
-        if !document.is_attribute_set("reproducible") {
+        if !attributes.is_set("reproducible") {
             self.line(&format!(
                 "<meta name=\"generator\" content=\"asciidoc-html5 {}\">",
                 env!("CARGO_PKG_VERSION")
@@ -2074,19 +1943,19 @@ impl Renderer<'_> {
         // access, not HTML output — so this is deliberate hardening rather than
         // a closed security boundary, and a documented, intentional divergence
         // from the parity oracle (see `html5/ARCHITECTURE.md`).
-        if let Some(app_name) = attribute_str(document, "app-name") {
+        if let Some(app_name) = attribute_str(attributes, "app-name") {
             let app_name = escape_quote(&app_name);
             self.line(&format!(
                 "<meta name=\"application-name\" content=\"{app_name}\">"
             ));
         }
-        if let Some(description) = attribute_str(document, "description") {
+        if let Some(description) = attribute_str(attributes, "description") {
             let description = escape_quote(&description);
             self.line(&format!(
                 "<meta name=\"description\" content=\"{description}\">"
             ));
         }
-        if let Some(keywords) = attribute_str(document, "keywords") {
+        if let Some(keywords) = attribute_str(attributes, "keywords") {
             let keywords = escape_quote(&keywords);
             self.line(&format!("<meta name=\"keywords\" content=\"{keywords}\">"));
         }
@@ -2100,7 +1969,7 @@ impl Renderer<'_> {
             let joined = escape_quote(&strip_tags(&joined));
             self.line(&format!("<meta name=\"author\" content=\"{joined}\">"));
         }
-        if let Some(copyright) = attribute_str(document, "copyright") {
+        if let Some(copyright) = attribute_str(attributes, "copyright") {
             let copyright = escape_quote(&copyright);
             self.line(&format!(
                 "<meta name=\"copyright\" content=\"{copyright}\">"
@@ -2118,7 +1987,7 @@ impl Renderer<'_> {
         // `favicon` is an attribute entry like the metas above, so both `href`
         // and the extension-derived `icon_type` get the same `escape_quote`
         // pass before landing in their double-quoted attributes.
-        if let Some((href, icon_type)) = favicon_link(document) {
+        if let Some((href, icon_type)) = favicon_link(attributes) {
             let href = escape_quote(&href);
             let icon_type = escape_quote(&icon_type);
             self.line(&format!(
@@ -2139,21 +2008,21 @@ impl Renderer<'_> {
         // relies on) into the `<head>` of a standalone document, right after
         // the `<title>`. This renderer always produces standalone output, so it
         // does the same unless the document opts out.
-        self.stylesheet(document);
+        self.stylesheet(attributes);
 
         // Under `:icons: font`, the Font Awesome stylesheet `<link>` the icon
         // glyphs depend on sits right after the primary stylesheet, matching
         // Asciidoctor's placement (before the syntax highlighter's `<head>`).
-        self.iconfont_head(document);
+        self.iconfont_head(attributes);
 
         // The active syntax highlighter's `<head>` docinfo (its stylesheet
         // `<link>`) sits after the stylesheet and before the head docinfo,
         // matching Asciidoctor's placement.
-        self.highlighter_head(document);
+        self.highlighter_head(attributes);
 
         // Head docinfo is appended to the bottom of the `<head>`, below the
         // default stylesheet, matching Asciidoctor.
-        self.docinfo(document, DocinfoLocation::Head);
+        self.docinfo(header, DocinfoLocation::Head);
 
         self.line("</head>");
 
@@ -2162,8 +2031,8 @@ impl Renderer<'_> {
         // move onto the standalone `<body>`: the id becomes `id="…"` and each
         // role is appended to the doctype class, matching Asciidoctor's
         // `<body id="idname" class="article rolename">`.
-        let header = document.header();
-        let id_attr = header
+        let title = document.header();
+        let id_attr = title
             .id()
             .map(|id| format!(" id=\"{}\"", escape_attribute(id)))
             .unwrap_or_default();
@@ -2181,17 +2050,17 @@ impl Renderer<'_> {
                 self.toc_mode,
                 TocMode::Auto | TocMode::Left | TocMode::Right | TocMode::Top | TocMode::Bottom
             )
-            && document.has_attribute("toc-class")
+            && attributes.has("toc-class")
         {
             let position =
-                attribute_str(document, "toc-position").unwrap_or_else(|| "header".into());
+                attribute_str(attributes, "toc-position").unwrap_or_else(|| "header".into());
             classes.push(' ');
-            classes.push_str(document.toc_class());
+            classes.push_str(header.toc_class());
             classes.push_str(" toc-");
             classes.push_str(&position);
         }
 
-        for role in header.roles() {
+        for role in title.roles() {
             classes.push(' ');
             classes.push_str(role);
         }
@@ -2205,17 +2074,18 @@ impl Renderer<'_> {
         // Header docinfo is inserted immediately before the header `<div>`,
         // whether or not the header itself is suppressed by `noheader` — this
         // is what lets a docinfo header replace the default one.
-        self.docinfo(document, DocinfoLocation::Header);
+        self.docinfo(header, DocinfoLocation::Header);
 
         // The `max-width` attribute constrains the body width by adding an
         // inline `style="max-width: …;"` to each of the standalone layout's
         // container divs (`#header`, `#content`, `#footnotes`, `#footer`),
         // matching Asciidoctor's `html5` backend.
-        let max_width = max_width_style(document);
+        let max_width = max_width_style(attributes);
+        let cdn_base_url = cdn_base_url(attributes);
 
         // The header is suppressed by `noheader`.
-        if !document.is_attribute_set("noheader") {
-            self.header(document, &max_width);
+        if !attributes.is_set("noheader") {
+            self.header(header, &max_width);
         }
 
         self.line(&format!("<div id=\"content\"{max_width}>"));
@@ -2224,14 +2094,17 @@ impl Renderer<'_> {
 
         // The footnotes block sits between the content and the footer, matching
         // Asciidoctor's standalone layout.
-        self.footnotes(document);
+        self.footnotes(document, &max_width);
+
+        // Asciidoctor converts the body before it reaches the footer, so from
+        // here on the attributes are those the body leaves.
 
         // The footer is suppressed by `nofooter`. Its text carries two optional
         // lines, matching Asciidoctor's html5 footer: a "{version-label}
         // {revnumber}" line when the document has a revision number, and a
         // "{last-update-label} {docdatetime}" line (the "Last updated …" stamp)
         // unless the document is `reproducible`.
-        if !document.is_attribute_set("nofooter") {
+        if !self.attributes.is_set("nofooter") {
             self.line(&format!("<div id=\"footer\"{max_width}>"));
             self.line("<div id=\"footer-text\">");
 
@@ -2239,8 +2112,9 @@ impl Renderer<'_> {
             // `version-label` intrinsic defaults to "Version"; a trailing
             // `<br>` separates it from the "Last updated" line that
             // may follow.
-            if let Some(revnumber) = attribute_str(document, "revnumber") {
-                let version_label = attribute_str(document, "version-label").unwrap_or_default();
+            if let Some(revnumber) = attribute_str(&self.attributes, "revnumber") {
+                let version_label =
+                    attribute_str(&self.attributes, "version-label").unwrap_or_default();
                 self.line(&format!("{version_label} {revnumber}<br>"));
             }
 
@@ -2248,10 +2122,10 @@ impl Renderer<'_> {
             // intrinsic (defaulting to "Last updated", unset to drop the line)
             // and suppressed by `reproducible` so reproducible builds omit the
             // volatile timestamp.
-            if !document.is_attribute_set("reproducible") {
+            if !self.attributes.is_set("reproducible") {
                 if let (Some(label), Some(docdatetime)) = (
-                    attribute_str(document, "last-update-label"),
-                    attribute_str(document, "docdatetime"),
+                    attribute_str(&self.attributes, "last-update-label"),
+                    attribute_str(&self.attributes, "docdatetime"),
                 ) {
                     self.line(&format!("{label} {docdatetime}"));
                 }
@@ -2264,17 +2138,17 @@ impl Renderer<'_> {
         // The active syntax highlighter's `<footer>` docinfo (the scripts that
         // load and run the highlighter) is emitted after the footer `<div>`,
         // matching Asciidoctor — where JavaScript loads at the end of the body.
-        self.highlighter_footer(document);
+        self.highlighter_footer();
 
         // When STEM is active, the MathJax loader follows the highlighter
         // scripts and precedes any footer docinfo, matching Asciidoctor's
         // ordering in `convert_document`.
-        self.mathjax_footer(document);
+        self.mathjax_footer(&cdn_base_url);
 
         // Footer docinfo is inserted immediately after the footer `<div>`,
         // again whether or not the footer itself is suppressed by
         // `nofooter`.
-        self.docinfo(document, DocinfoLocation::Footer);
+        self.docinfo(header, DocinfoLocation::Footer);
 
         self.line("</body>");
         self.line("</html>");
@@ -2293,8 +2167,10 @@ impl Renderer<'_> {
     /// defaults off for embedded output — the canonical resolution of the
     /// linked `showtitle`/`notitle` pair, rather than a raw read of either
     /// attribute (see its doc comment and asciidoc-rs/asciidoc-parser#1148).
-    fn embedded_document(&mut self, document: &Document) {
-        if document.show_title(false) {
+    fn embedded_document(&mut self, header: &'a HeaderState<'a>) {
+        let document = header.document;
+
+        if header.show_title(false) {
             if let Some(title) = document.doctitle() {
                 self.line(&format!("<h1>{title}</h1>"));
             }
@@ -2323,8 +2199,9 @@ impl Renderer<'_> {
         self.blocks(document.child_blocks());
 
         // Embedded output still carries the footnotes block, matching
-        // Asciidoctor's `convert_string_to_embedded`.
-        self.footnotes(document);
+        // Asciidoctor's `convert_embedded`, which does not apply `max-width`
+        // to it.
+        self.footnotes(document, "");
     }
 
     /// Emits the document-level footnotes block — Asciidoctor's `#footnotes`
@@ -2336,9 +2213,9 @@ impl Renderer<'_> {
     /// already a substituted inline HTML fragment (with cross references
     /// resolved once the document's references are), so it is emitted verbatim,
     /// like all other block content.
-    fn footnotes(&mut self, document: &Document) {
+    fn footnotes(&mut self, document: &Document, max_width: &str) {
         let footnotes = document.catalog().footnotes();
-        if footnotes.is_empty() || document.is_attribute_set("nofootnotes") {
+        if footnotes.is_empty() || self.attributes.is_set("nofootnotes") {
             return;
         }
 
@@ -2346,7 +2223,7 @@ impl Renderer<'_> {
         // constraint like the other standalone container divs; the
         // cell-local block (which has no document to read the attribute
         // from) never does.
-        self.footnotes_block(footnotes, &max_width_style(document));
+        self.footnotes_block(footnotes, max_width);
     }
 
     /// Emits the `#footnotes` block for the given footnotes — the `<div
@@ -2408,8 +2285,9 @@ impl Renderer<'_> {
     /// of contents. `max_width` is the ` style="max-width: …;"` fragment
     /// applied to the opening `<div id="header">` when the `max-width`
     /// attribute is set.
-    fn header(&mut self, document: &Document, max_width: &str) {
-        let header: &Header<'_> = document.header();
+    fn header(&mut self, state: &HeaderState<'_>, max_width: &str) {
+        let attributes = &state.attributes;
+        let header: &Header<'_> = state.document.header();
 
         // A standalone document shows its title as the header `<h1>` by
         // default; the resolved `showtitle`/`notitle` toggle (see
@@ -2418,7 +2296,7 @@ impl Renderer<'_> {
         // title, matching Asciidoctor's `node.header.title` — not the
         // effective `doctitle`, so a `title` attribute entry (which overrides
         // only the HTML `<title>` element) does not change the `<h1>`.
-        let title = header.title().filter(|_| document.show_title(true));
+        let title = header.title().filter(|_| state.show_title(true));
 
         // The byline is driven entirely by resolved attributes, matching
         // Asciidoctor's `html5` backend: `authors` (from the author line *or*
@@ -2429,9 +2307,9 @@ impl Renderer<'_> {
         // whose Ruby parser leaves the attribute unset (rather than empty) when
         // a revision line omits it.
         let authors = header.authors();
-        let revnumber = attribute_str(document, "revnumber").filter(|s| !s.is_empty());
-        let revdate = attribute_str(document, "revdate").filter(|s| !s.is_empty());
-        let revremark = attribute_str(document, "revremark").filter(|s| !s.is_empty());
+        let revnumber = attribute_str(attributes, "revnumber").filter(|s| !s.is_empty());
+        let revdate = attribute_str(attributes, "revdate").filter(|s| !s.is_empty());
+        let revremark = attribute_str(attributes, "revremark").filter(|s| !s.is_empty());
         let has_details =
             !authors.is_empty() || revnumber.is_some() || revdate.is_some() || revremark.is_some();
 
@@ -2481,7 +2359,7 @@ impl Renderer<'_> {
                 // Asciidoctor prefixes the revision number with the lowercased
                 // `version-label` (default "Version", empty when unset) and
                 // appends a comma when a revision date follows.
-                let version_label = attribute_str(document, "version-label")
+                let version_label = attribute_str(attributes, "version-label")
                     .unwrap_or_default()
                     .to_lowercase();
 
@@ -2521,8 +2399,8 @@ impl Renderer<'_> {
     /// nothing.
     ///
     /// [`DocinfoFileHandler`]: asciidoc_parser::parser::DocinfoFileHandler
-    fn docinfo(&mut self, document: &Document, location: DocinfoLocation) {
-        let content = document.docinfo(location);
+    fn docinfo(&mut self, header: &HeaderState<'_>, location: DocinfoLocation) {
+        let content = header.docinfo(location);
         if !content.is_empty() {
             self.line(content);
         }
@@ -2550,22 +2428,22 @@ impl Renderer<'_> {
     /// is attribute-driven rather than gated a second time in the renderer
     /// — mirroring how the syntax highlighter's CDN `<link>` follows its
     /// (safe-mode-locked) attribute.
-    fn iconfont_head(&mut self, document: &Document) {
-        if !self.icons_font {
+    fn iconfont_head(&mut self, attributes: &Attributes<'_>) {
+        if attributes.text("icons").as_deref() != Some("font") {
             return;
         }
 
-        let href = if document.is_attribute_set("iconfont-remote") {
-            attribute_str(document, "iconfont-cdn").unwrap_or_else(|| {
+        let href = if attributes.is_set("iconfont-remote") {
+            attribute_str(attributes, "iconfont-cdn").unwrap_or_else(|| {
                 format!(
                     "{}/font-awesome/{FONT_AWESOME_VERSION}/css/font-awesome.min.css",
-                    cdn_base_url(document)
+                    cdn_base_url(attributes)
                 )
             })
         } else {
-            let name = attribute_str(document, "iconfont-name")
+            let name = attribute_str(attributes, "iconfont-name")
                 .unwrap_or_else(|| "font-awesome".to_string());
-            let stylesdir = attribute_str(document, "stylesdir").unwrap_or_default();
+            let stylesdir = attribute_str(attributes, "stylesdir").unwrap_or_default();
 
             normalize_web_path(&format!("{name}.css"), &stylesdir)
         };
@@ -2585,7 +2463,7 @@ impl Renderer<'_> {
     /// (`{prettifydir}/{prettify-theme}.min.css`, default theme `prettify`),
     /// or, when `prettify-theme` is itself an `http(s)` URL, that URL
     /// directly.
-    fn highlighter_head(&mut self, document: &Document) {
+    fn highlighter_head(&mut self, attributes: &Attributes<'_>) {
         let href = match self.source_highlighter {
             // No client-side highlighter, and the server-side ones
             // (`coderay`/`pygments`/`rouge`) are not supported — they emit no
@@ -2593,18 +2471,18 @@ impl Renderer<'_> {
             None => return,
 
             Some(Highlighter::HighlightJs) => {
-                let theme = attribute_str(document, "highlightjs-theme")
+                let theme = attribute_str(attributes, "highlightjs-theme")
                     .unwrap_or_else(|| "github".to_string());
 
                 format!(
                     "{}/styles/{}.min.css",
-                    highlightjs_dir(document),
+                    highlightjs_dir(attributes),
                     escape_attribute(&theme)
                 )
             }
 
             Some(Highlighter::Prettify) => {
-                let theme = attribute_str(document, "prettify-theme")
+                let theme = attribute_str(attributes, "prettify-theme")
                     .unwrap_or_else(|| "prettify".to_string());
 
                 if theme.starts_with("http://") || theme.starts_with("https://") {
@@ -2612,7 +2490,7 @@ impl Renderer<'_> {
                 } else {
                     format!(
                         "{}/{}.min.css",
-                        prettify_dir(document),
+                        prettify_dir(attributes),
                         escape_attribute(&theme)
                     )
                 }
@@ -2629,17 +2507,17 @@ impl Renderer<'_> {
     /// `highlightjs` loads the core script, then one script per
     /// `highlightjs-languages` entry, then an inline initializer;
     /// `prettify` loads its single `run_prettify.min.js`.
-    fn highlighter_footer(&mut self, document: &Document) {
+    fn highlighter_footer(&mut self) {
         match self.source_highlighter {
             None => {}
 
             Some(Highlighter::HighlightJs) => {
-                let base = highlightjs_dir(document);
+                let base = highlightjs_dir(&self.attributes);
                 let mut footer = format!("<script src=\"{base}/highlight.min.js\"></script>\n");
 
                 // Each comma-separated `highlightjs-languages` entry loads an
                 // extra language pack (Ruby `lstrip`s the leading whitespace).
-                if let Some(languages) = attribute_str(document, "highlightjs-languages") {
+                if let Some(languages) = attribute_str(&self.attributes, "highlightjs-languages") {
                     for language in languages.split(',') {
                         let language = language.trim_start();
                         if language.is_empty() {
@@ -2669,7 +2547,7 @@ impl Renderer<'_> {
             Some(Highlighter::Prettify) => {
                 self.line(&format!(
                     "<script src=\"{}/run_prettify.min.js\"></script>",
-                    prettify_dir(document)
+                    prettify_dir(&self.attributes)
                 ));
             }
         }
@@ -2688,8 +2566,8 @@ impl Renderer<'_> {
     /// The `eqnums` attribute controls TeX equation numbering: absent, it
     /// defaults to `none`; set with no value, it becomes `AMS`; otherwise its
     /// value passes through.
-    fn mathjax_footer(&mut self, document: &Document) {
-        if !document.is_attribute_set("stem") {
+    fn mathjax_footer(&mut self, cdn_base_url: &str) {
+        if !self.attributes.is_set("stem") {
             return;
         }
 
@@ -2707,7 +2585,7 @@ impl Renderer<'_> {
         // file and network access, not HTML output. Escaping here would
         // only break parity with the oracle without closing that far
         // wider, by-design surface.
-        let eqnums = match &*document.attribute_value("eqnums") {
+        let eqnums = match &*self.attributes.value("eqnums") {
             InterpretedValue::Value(value) if !value.is_empty() => value.to_string(),
             InterpretedValue::Unset => "none".to_string(),
             _ => "AMS".to_string(),
@@ -2738,7 +2616,7 @@ impl Renderer<'_> {
              }})\n\
              </script>\n\
              <script src=\"{}/mathjax/{MATHJAX_VERSION}/MathJax.js?config=TeX-MML-AM_CHTML\"></script>",
-            cdn_base_url(document)
+            cdn_base_url
         ));
     }
 
@@ -2754,31 +2632,31 @@ impl Renderer<'_> {
     /// - Explicitly unset (`:stylesheet!:`): no stylesheet block at all.
     /// - Any other value: a *custom* stylesheet, handled by
     ///   [`custom_stylesheet`](Self::custom_stylesheet).
-    fn stylesheet(&mut self, document: &Document) {
+    fn stylesheet(&mut self, attributes: &Attributes<'_>) {
         // Explicitly unset (`:stylesheet!:`): no stylesheet block at all.
-        if stylesheet_disabled(document) {
+        if stylesheet_disabled(attributes) {
             return;
         }
 
         // A custom stylesheet: link to it, or embed CSS the caller supplied /
         // that was read from disk.
-        if let Some(value) = custom_stylesheet_value(document) {
-            self.custom_stylesheet(document, &value);
+        if let Some(value) = custom_stylesheet_value(attributes) {
+            self.custom_stylesheet(attributes, &value);
             return;
         }
 
         // Otherwise the default stylesheet applies (absent, `Set`, empty, or
         // `DEFAULT`).
 
-        self.webfonts_link(document);
+        self.webfonts_link(attributes);
 
-        if links_stylesheet(document) {
+        if links_stylesheet(attributes) {
             // Asciidoctor links the default stylesheet under its public name
             // `asciidoctor.css`, normalized to a web path against `stylesdir`
             // (the same join a custom stylesheet's link uses) — so with no
             // `stylesdir` the href is `./asciidoctor.css`, and under
             // `stylesdir=css` it becomes `./css/asciidoctor.css`.
-            let stylesdir = attribute_str(document, "stylesdir").unwrap_or_default();
+            let stylesdir = attribute_str(attributes, "stylesdir").unwrap_or_default();
             let href = normalize_web_path(DEFAULT_STYLESHEET_NAME, &stylesdir);
             self.line(&format!(
                 "<link rel=\"stylesheet\" href=\"{}\">",
@@ -2814,9 +2692,9 @@ impl Renderer<'_> {
     ///   neither produced any CSS — as for the string-only
     ///   [`convert`](crate::convert) entry point, which has no base directory
     ///   to read from — the block is omitted.
-    fn custom_stylesheet(&mut self, document: &Document, stylesheet: &str) {
-        if links_stylesheet(document) {
-            let stylesdir = attribute_str(document, "stylesdir").unwrap_or_default();
+    fn custom_stylesheet(&mut self, attributes: &Attributes<'_>, stylesheet: &str) {
+        if links_stylesheet(attributes) {
+            let stylesdir = attribute_str(attributes, "stylesdir").unwrap_or_default();
             let href = normalize_web_path(stylesheet, &stylesdir);
             self.line(&format!(
                 "<link rel=\"stylesheet\" href=\"{}\">",
@@ -2833,13 +2711,13 @@ impl Renderer<'_> {
     /// stylesheet prefers, unless the `webfonts` attribute has been explicitly
     /// unset (`:webfonts!:`). A non-empty `webfonts` value replaces the default
     /// font family; an empty value (or a bare `:webfonts:`) keeps the default.
-    fn webfonts_link(&mut self, document: &Document) {
+    fn webfonts_link(&mut self, attributes: &Attributes<'_>) {
         // Present but unset means the user opted out of web fonts.
-        if document.has_attribute("webfonts") && !document.is_attribute_set("webfonts") {
+        if attributes.has("webfonts") && !attributes.is_set("webfonts") {
             return;
         }
 
-        let family = match document.attribute_value("webfonts").into_owned() {
+        let family = match attributes.value("webfonts").into_owned() {
             InterpretedValue::Value(value) if !value.is_empty() => value,
             _ => DEFAULT_WEBFONTS.to_string(),
         };
@@ -2859,6 +2737,30 @@ impl Renderer<'_> {
         ));
     }
 
+    /// Whether `icons` is `font`, which selects Font Awesome glyphs.
+    fn has_font_icons(&self) -> bool {
+        self.attributes.text("icons").as_deref() == Some("font")
+    }
+
+    /// The directory of the images that serve as icons.
+    fn iconsdir(&self) -> Cow<'_, str> {
+        self.attributes
+            .text("iconsdir")
+            .unwrap_or(Cow::Borrowed("./images/icons"))
+    }
+
+    /// The file extension of the images that serve as icons.
+    fn icontype(&self) -> Cow<'_, str> {
+        self.attributes
+            .text("icontype")
+            .unwrap_or(Cow::Borrowed(self.default_icontype))
+    }
+
+    /// The directory that media targets are relative to (empty when unset).
+    fn imagesdir(&self) -> Cow<'_, str> {
+        self.attributes.text("imagesdir").unwrap_or_default()
+    }
+
     /// Walks a sequence of sibling blocks in document order.
     fn blocks<'src>(&mut self, blocks: impl Iterator<Item = &'src Block<'src>>) {
         for block in blocks {
@@ -2868,6 +2770,11 @@ impl Renderer<'_> {
 
     /// The dispatch point: routes one block to the matching renderer.
     fn block<'src>(&mut self, block: &'src Block<'src>) {
+        if let Block::DocumentAttribute(entry) = block {
+            self.attribute_entry(entry);
+            return;
+        }
+
         // Comment blocks render to nothing in Asciidoctor. This crate drops
         // them here, in the renderer, rather than in the parser (which
         // preserves them so other tools can inspect them). See
@@ -2876,6 +2783,36 @@ impl Renderer<'_> {
             return;
         }
 
+        for (name, value) in std::mem::take(&mut self.pending_entries) {
+            self.attributes.assign(&name, value);
+        }
+
+        self.render_block(block);
+
+        // An entry at the end of a section takes effect at the next section.
+        // One at the end of any other container is discarded, as it is in
+        // Asciidoctor.
+        if !matches!(block, Block::Section(_) | Block::Preamble(_)) {
+            self.pending_entries.clear();
+        }
+    }
+
+    /// Replays an attribute entry in the body. It renders nothing itself.
+    fn attribute_entry(&mut self, entry: &Attribute<'_>) {
+        let name = match self.header {
+            Some(header) => header.accept(entry),
+            None => Some(entry_name(entry)).filter(|name| !self.locked.contains(name)),
+        };
+
+        if let Some(name) = name {
+            let value = self.attributes.entry_value(entry);
+            self.parse_attributes.assign(&name, value.clone());
+            self.pending_entries.push((name, value));
+        }
+    }
+
+    /// Routes a block that renders something to the method that renders it.
+    fn render_block<'src>(&mut self, block: &'src Block<'src>) {
         match block {
             Block::Simple(simple) => match simple.style() {
                 // A styled paragraph can convert to a different block: `[open]`
@@ -2917,7 +2854,12 @@ impl Renderer<'_> {
                 // shorthand, or a bare `----` promoted by a document
                 // `source-language`. A plain `----` listing is a verbatim
                 // block.
-                "listing" if is_promoted_source_listing(block, self.source_language.as_deref()) => {
+                "listing"
+                    if is_promoted_source_listing(
+                        block,
+                        self.parse_attributes.text("source-language").as_deref(),
+                    ) =>
+                {
                     self.source(block)
                 }
                 "listing" => self.verbatim(block, "listingblock"),
@@ -3040,11 +2982,12 @@ impl Renderer<'_> {
         // document's `source-language` attribute (Asciidoctor's default source
         // language), which is also what promotes a bare listing to a source
         // block.
+        let default_language = self.parse_attributes.text("source-language");
         let language = block
             .attrlist()
             .and_then(|attrlist| attrlist.named_or_positional_attribute("language", 2))
             .map(|attr| attr.value())
-            .or(self.source_language.as_deref())
+            .or(default_language.as_deref())
             // A fenced code block's info string reaches the parser as a single
             // positional attribute — ```` ```ruby,numbered ```` yields the
             // language `ruby,numbered` — because `asciidoc-parser` does not split
@@ -3152,7 +3095,7 @@ impl Renderer<'_> {
     /// honoring the block title, `id`, and roles on the wrapper.
     ///
     /// A bare `[stem]` follows the document `stem` attribute default (see
-    /// [`stem_type`](Self::stem_type)); an explicit `[asciimath]` /
+    /// [`parse_attributes`](Self::parse_attributes)); an explicit `[asciimath]` /
     /// `[latexmath]` style — or a notation named as the block's second
     /// positional attribute (`[stem, asciimath]`) — overrides it. The
     /// equation's special characters have already been escaped by the parser;
@@ -3176,7 +3119,7 @@ impl Renderer<'_> {
             {
                 Some("latexmath" | "latex" | "tex") => StemType::LatexMath,
                 Some("asciimath") => StemType::AsciiMath,
-                _ => self.stem_type,
+                _ => StemType::from_value(&self.parse_attributes.text("stem").unwrap_or_default()),
             },
         };
 
@@ -3238,7 +3181,9 @@ impl Renderer<'_> {
                 .attrlist()
                 .and_then(|attrlist| attrlist.named_attribute("tabsize"))
                 .map(|attr| ruby_to_i(attr.value()))
-                .unwrap_or(self.doc_tabsize);
+                .unwrap_or_else(|| {
+                    ruby_to_i(&self.parse_attributes.text("tabsize").unwrap_or_default())
+                });
 
             let indent_size = block
                 .attrlist()
@@ -3256,7 +3201,7 @@ impl Renderer<'_> {
     /// block declares the `nowrap` option, or the document has disabled
     /// `prewrap` (`:prewrap!:`).
     fn is_nowrap(&self, block: &Block<'_>) -> bool {
-        block.has_option("nowrap") || !self.prewrap
+        block.has_option("nowrap") || !self.attributes.is_set("prewrap")
     }
 
     /// The `class="nowrap"` attribute for a bare verbatim `<pre>`, or an empty
@@ -3458,7 +3403,7 @@ impl Renderer<'_> {
     fn admonition_icon(&self, block: &Block<'_>, admonition: &AdmonitionBlock<'_>) -> String {
         let label = admonition.label();
 
-        if !self.icons_set {
+        if !self.attributes.is_set("icons") {
             return format!("<div class=\"title\">{label}</div>");
         }
 
@@ -3468,7 +3413,7 @@ impl Renderer<'_> {
             .and_then(|attrlist| attrlist.named_attribute("icon"))
             .map(|attr| attr.value().to_string());
 
-        if self.icons_font && custom_icon.is_none() {
+        if self.has_font_icons() && custom_icon.is_none() {
             return format!(
                 "<i class=\"fa icon-{name}\" title=\"{}\"></i>",
                 escape_attribute(label)
@@ -3477,10 +3422,10 @@ impl Renderer<'_> {
 
         let target = match custom_icon {
             Some(icon) if has_file_extension(&icon) => icon,
-            Some(icon) => format!("{icon}.{}", self.icontype),
-            None => format!("{name}.{}", self.icontype),
+            Some(icon) => format!("{icon}.{}", self.icontype()),
+            None => format!("{name}.{}", self.icontype()),
         };
-        let src = escape_attribute(&self.image_uri(&target, &self.iconsdir));
+        let src = escape_attribute(&self.image_uri(&target, &self.iconsdir()));
 
         format!("<img src=\"{src}\" alt=\"{}\">", escape_attribute(label))
     }
@@ -3533,9 +3478,10 @@ impl Renderer<'_> {
         };
         self.line(&format!("<ul{ul_class}>"));
 
-        let interactive = block.has_option("interactive");
+        // Asciidoctor picks the markers before it converts the items.
+        let markers = checklist.then(|| self.checkbox_markers(block.has_option("interactive")));
         for item in list.child_blocks() {
-            self.list_item(item, checklist, interactive);
+            self.list_item(item, markers);
         }
 
         self.line("</ul>");
@@ -3598,7 +3544,7 @@ impl Renderer<'_> {
         ));
 
         for item in list.child_blocks() {
-            self.list_item(item, false, false);
+            self.list_item(item, None);
         }
 
         self.line("</ol>");
@@ -3628,16 +3574,20 @@ impl Renderer<'_> {
         ));
         self.block_title(block);
 
-        if self.icons_set {
+        if self.attributes.is_set("icons") {
+            // Asciidoctor picks between glyphs and images before it converts
+            // the items.
+            let font_icons = self.has_font_icons();
+
             self.line("<table>");
             for (index, item) in list.child_blocks().filter_map(as_list_item).enumerate() {
-                self.colist_row(item, index + 1);
+                self.colist_row(item, index + 1, font_icons);
             }
             self.line("</table>");
         } else {
             self.line("<ol>");
             for item in list.child_blocks() {
-                self.list_item(item, false, false);
+                self.list_item(item, None);
             }
             self.line("</ol>");
         }
@@ -3649,7 +3599,7 @@ impl Renderer<'_> {
     /// icon in the first cell, then the item's principal text (and any attached
     /// blocks) in the second, matching Asciidoctor's `convert_colist` table
     /// branch.
-    fn colist_row<'src>(&mut self, list_item: &'src ListItem<'src>, num: usize) {
+    fn colist_row<'src>(&mut self, list_item: &'src ListItem<'src>, num: usize, font_icons: bool) {
         // The Font Awesome pair carries the number in `<b>`; the image form
         // points at `{iconsdir}/callouts/{num}.{icontype}` — a port of
         // Asciidoctor's `icon_uri "callouts/#{num}"`, so under `data-uri`
@@ -3659,11 +3609,11 @@ impl Renderer<'_> {
         // break out of the quoted `src` (Asciidoctor leaves it raw; we
         // harden it, which only diverges when those attributes contain
         // `& < > "`).
-        let num_label = if self.icons_font {
+        let num_label = if font_icons {
             format!("<i class=\"conum\" data-value=\"{num}\"></i><b>{num}</b>")
         } else {
-            let target = format!("callouts/{num}.{}", self.icontype);
-            let src = escape_attribute(&self.image_uri(&target, &self.iconsdir));
+            let target = format!("callouts/{num}.{}", self.icontype());
+            let src = escape_attribute(&self.image_uri(&target, &self.iconsdir()));
             format!("<img src=\"{src}\" alt=\"{num}\">")
         };
 
@@ -3703,6 +3653,7 @@ impl Renderer<'_> {
         for block in blocks {
             self.block(block);
         }
+        self.pending_entries.clear();
         let rendered = std::mem::replace(&mut self.out, saved);
         rendered.strip_suffix('\n').unwrap_or(&rendered).to_string()
     }
@@ -3905,6 +3856,7 @@ impl Renderer<'_> {
         for &block in attached {
             self.block(block);
         }
+        self.pending_entries.clear();
     }
 
     /// Emits one `<li>…</li>` for a list item: the principal text as a bare
@@ -3912,10 +3864,10 @@ impl Renderer<'_> {
     /// lists), matching Asciidoctor's `convert_ulist`/`convert_olist` item
     /// loop.
     ///
-    /// An item's own id/roles decorate the `<li>`. When `checklist` is set and
+    /// An item's own id/roles decorate the `<li>`. When `markers` is given and
     /// the item carries a checkbox, the principal text is prefixed with the
-    /// checkbox marker selected by [`checkbox_marker`](Self::checkbox_marker).
-    fn list_item<'src>(&mut self, item: &'src Block<'src>, checklist: bool, interactive: bool) {
+    /// checkbox marker selected by [`checkbox_markers`](Self::checkbox_markers).
+    fn list_item<'src>(&mut self, item: &'src Block<'src>, markers: Option<CheckboxMarkers>) {
         let Block::ListItem(list_item) = item else {
             return;
         };
@@ -3953,9 +3905,13 @@ impl Renderer<'_> {
                 .unwrap_or_default()
         };
 
-        match (checklist, list_item.checkbox()) {
-            (true, Some(checked)) => {
-                let marker = self.checkbox_marker(checked, interactive);
+        match (markers, list_item.checkbox()) {
+            (Some(markers), Some(checked)) => {
+                let marker = if checked {
+                    markers.checked
+                } else {
+                    markers.unchecked
+                };
                 self.line(&format!("<p>{marker}{principal}</p>"));
             }
             _ => self.line(&format!("<p>{principal}</p>")),
@@ -3964,23 +3920,31 @@ impl Renderer<'_> {
         for block in blocks {
             self.block(block);
         }
+        self.pending_entries.clear();
 
         self.line("</li>");
     }
 
-    /// The checkbox glyph that prefixes a checklist item's text, mirroring
-    /// Asciidoctor's `convert_ulist`: an interactive `<input>` under the
-    /// `%interactive` option, a Font Awesome icon when `:icons: font` is set,
-    /// and the plain-text ballot-box entities otherwise. The trailing space is
-    /// part of the marker.
-    fn checkbox_marker(&self, checked: bool, interactive: bool) -> &'static str {
-        match (interactive, self.icons_font, checked) {
-            (true, _, true) => "<input type=\"checkbox\" data-item-complete=\"1\" checked> ",
-            (true, _, false) => "<input type=\"checkbox\" data-item-complete=\"0\"> ",
-            (false, true, true) => "<i class=\"fa fa-check-square-o\"></i> ",
-            (false, true, false) => "<i class=\"fa fa-square-o\"></i> ",
-            (false, false, true) => "&#10003; ",
-            (false, false, false) => "&#10063; ",
+    /// The glyphs that prefix a checklist item's text, mirroring Asciidoctor's
+    /// `convert_ulist`: an interactive `<input>` under the `%interactive`
+    /// option, a Font Awesome icon when `:icons: font` is set, and the
+    /// plain-text ballot-box entities otherwise.
+    fn checkbox_markers(&self, interactive: bool) -> CheckboxMarkers {
+        if interactive {
+            CheckboxMarkers {
+                checked: "<input type=\"checkbox\" data-item-complete=\"1\" checked> ",
+                unchecked: "<input type=\"checkbox\" data-item-complete=\"0\"> ",
+            }
+        } else if self.has_font_icons() {
+            CheckboxMarkers {
+                checked: "<i class=\"fa fa-check-square-o\"></i> ",
+                unchecked: "<i class=\"fa fa-square-o\"></i> ",
+            }
+        } else {
+            CheckboxMarkers {
+                checked: "&#10003; ",
+                unchecked: "&#10063; ",
+            }
         }
     }
 
@@ -4164,32 +4128,10 @@ impl Renderer<'_> {
                         title: ad.toc_title().to_string(),
                         class: ad.toc_class().to_string(),
                     },
-                    CellRenderConfig {
-                        icons_set: self.icons_set,
-                        icons_font: self.icons_font,
-                        iconsdir: self.iconsdir.clone(),
-                        icontype: self.icontype.clone(),
-                        imagesdir: self.imagesdir.clone(),
-                        asset_uri_scheme: self.asset_uri_scheme.clone(),
-                        doc_tabsize: self.doc_tabsize,
-                        prewrap: self.prewrap,
-                        source_highlighter: self.source_highlighter,
-                        // The cell inherits the enclosing document's
-                        // `source-language`, matching Asciidoctor: a value the
-                        // parent set wins over a cell-local override or unset
-                        // (verified against 2.0.26). Like every other
-                        // document-scoped setting here, it is not re-resolved
-                        // from the cell's own attribute entries.
-                        source_language: self.source_language.clone(),
-                        section_anchors: self.section_anchors,
-                        sectlinks: self.sectlinks,
-                        stem_type: self.stem_type,
-                        cellbgcolor: self.cellbgcolor.clone(),
-                        svg_below_secure: self.svg_below_secure,
-                        data_uri: self.data_uri,
-                        svg_source: self.svg_source.clone(),
-                        source_locations: self.source_locations,
-                    },
+                    self,
+                    locked_in_cell(ad.blocks(), &self.parse_attributes, |name| {
+                        ad.is_attribute_set(name)
+                    }),
                 )
             ),
             TableCellContent::Simple(simple) => {
@@ -4241,16 +4183,17 @@ impl Renderer<'_> {
         // Asciidoctor stamps `style="background-color: …;"` on every cell when
         // the `cellbgcolor` document attribute is set, reading its value as it
         // renders each cell. This crate honors the document-attribute form
-        // (uniform across the table); see the `cellbgcolor` field for why the
-        // inline per-cell form is out of scope. The value is
+        // (uniform across the table). Asciidoctor's per-cell form, set through
+        // inline attribute entries (`{set:cellbgcolor:…}`), is not supported,
+        // because `asciidoc-parser` does not implement those. The value is
         // document-controlled and lands inside a quoted attribute, so
         // escape it to keep a stray `"` from breaking out and injecting
         // markup (as we do for author fields). This is a deliberate
         // divergence: Asciidoctor interpolates the value
         // raw, but escaping only differs for values that would be malformed
         // anyway, never for a real color.
-        let style = match &self.cellbgcolor {
-            Some(color) => format!(" style=\"background-color: {};\"", escape_attribute(color)),
+        let style = match self.attributes.text("cellbgcolor") {
+            Some(color) => format!(" style=\"background-color: {};\"", escape_attribute(&color)),
             None => String::new(),
         };
 
@@ -4385,7 +4328,7 @@ impl Renderer<'_> {
         // a *sibling before* the link rather than nesting inside it — an `<a>`
         // cannot contain another `<a>` under html5 tree construction — so the
         // link opens only after those anchors.
-        let mut title = if self.sectlinks {
+        let mut title = if self.attributes.is_set("sectlinks") {
             let split = leading_anchors_len(title);
             let (leading, text) = title.split_at(split);
 
@@ -4394,14 +4337,14 @@ impl Renderer<'_> {
             title.to_string()
         };
 
-        match self.section_anchors {
-            SectionAnchors::Before => {
-                title = format!("<a class=\"anchor\" href=\"#{href}\"></a>{title}");
+        if self.attributes.is_set("sectanchors") {
+            let anchor = format!("<a class=\"anchor\" href=\"#{href}\"></a>");
+
+            if self.attributes.text("sectanchors").as_deref() == Some("after") {
+                title.push_str(&anchor);
+            } else {
+                title.insert_str(0, &anchor);
             }
-            SectionAnchors::After => {
-                title.push_str(&format!("<a class=\"anchor\" href=\"#{href}\"></a>"));
-            }
-            SectionAnchors::None => {}
         }
 
         title
@@ -4453,28 +4396,27 @@ impl Renderer<'_> {
         // `Document`), from the cell's own TOC context. Anything else falls
         // through to the placeholder below.
         //
-        // A `Macro`-mode renderer always has exactly one of `document` /
+        // A `Macro`-mode renderer always has exactly one of `header` /
         // `cell_toc`, so the final `else` is a defensive, unreachable
         // catch-all (hence uncovered) that keeps the expression exhaustive.
         let (outline, default_title, default_class) = if self.toc_mode != TocMode::Macro {
             (String::new(), String::new(), String::new())
-        } else if let Some(document) = self.document {
-            let mut options = crate::OutlineOptions::new();
-            if let Some(levels) = macro_levels {
-                options = options.toclevels(levels);
-            }
-
+        } else if let Some(header) = self.header {
             (
-                crate::outline::render_outline(document, &options),
-                document.toc_title().to_string(),
-                document.toc_class().to_string(),
+                crate::outline::render_outline_blocks(
+                    header.document.child_blocks(),
+                    macro_levels.unwrap_or_else(|| self.attributes.toc_levels()),
+                    self.attributes.sectnumlevels(),
+                ),
+                self.attributes.toc_title().into_owned(),
+                self.attributes.toc_class().into_owned(),
             )
         } else if let Some(cell_toc) = self.cell_toc.as_ref() {
             let levels = macro_levels.unwrap_or(cell_toc.toclevels);
 
             (
                 crate::outline::render_outline_blocks(
-                    cell_toc.blocks,
+                    cell_toc.blocks.iter(),
                     levels,
                     cell_toc.sectnumlevels,
                 ),
@@ -4570,7 +4512,7 @@ impl Renderer<'_> {
         // asset directory — those would need a network read this crate
         // does not perform, so they pass through unchanged
         // (Asciidoctor's no-`allow-uri-read` behavior).
-        if self.data_uri
+        if self.attributes.is_set("data-uri")
             && self.svg_below_secure
             && !looks_like_uri(target)
             && !looks_like_uri(asset_dir)
@@ -4599,7 +4541,7 @@ impl Renderer<'_> {
     fn generate_data_uri(&self, target: &str, asset_dir: &str) -> String {
         let mimetype = data_uri_mimetype(target);
 
-        let bytes = self.svg_source.as_ref().and_then(|svg| {
+        let bytes = self.svg_source.and_then(|svg| {
             let path =
                 crate::include_handler::resolve_in_dir(&svg.base_dir, svg.safe, asset_dir, target);
             match crate::include_handler::read_confined_bytes(&svg.base_dir, svg.safe, &path) {
@@ -4664,7 +4606,7 @@ impl Renderer<'_> {
         };
 
         let target = media.resolved_target();
-        let src = self.image_uri(target, &self.imagesdir);
+        let src = self.image_uri(target, &self.imagesdir());
 
         // Asciidoctor's `attributes['alt'] ||= style || default-alt`: an
         // explicit alt from the macro (or block attribute line) wins;
@@ -4732,7 +4674,7 @@ impl Renderer<'_> {
             // missing/unreadable file, or empty contents), fall back to the alt
             // text — raw, as Asciidoctor emits it.
             self.inline_svg(
-                &media_uri(target, &self.imagesdir),
+                &media_uri(target, &self.imagesdir()),
                 positional("width", 2),
                 positional("height", 3),
             )
@@ -4744,7 +4686,7 @@ impl Renderer<'_> {
             let fallback = match named("fallback") {
                 Some(fallback) => format!(
                     "<img src=\"{}\" alt=\"{alt_attr}\"{dimensions}>",
-                    escape_attribute(&self.image_uri(fallback, &self.imagesdir)),
+                    escape_attribute(&self.image_uri(fallback, &self.imagesdir())),
                 ),
 
                 None => format!("<span class=\"alt\">{alt_span}</span>"),
@@ -4830,7 +4772,7 @@ impl Renderer<'_> {
     /// `width`/`height` are given — by
     /// [`svg_file_handler::prepare_inline_svg`].
     fn inline_svg(&self, src: &str, width: Option<&str>, height: Option<&str>) -> Option<String> {
-        let source = self.svg_source.as_ref()?;
+        let source = self.svg_source?;
         let raw = svg_file_handler::read_svg_file(&source.base_dir, source.safe, src)?;
         svg_file_handler::prepare_inline_svg(raw, width, height)
     }
@@ -4854,11 +4796,7 @@ impl Renderer<'_> {
     /// default `asset-uri-scheme`, or `""` when it is empty (yielding a
     /// scheme-relative `//…` URL), mirroring Asciidoctor's `convert_video`.
     fn asset_uri_scheme_prefix(&self) -> String {
-        if self.asset_uri_scheme.is_empty() {
-            String::new()
-        } else {
-            format!("{}:", self.asset_uri_scheme)
-        }
+        asset_uri_scheme_prefix(&self.attributes)
     }
 
     /// The `#t=<start>,<end>` media fragment appended to a self-hosted
@@ -4957,7 +4895,7 @@ impl Renderer<'_> {
     ) {
         let poster_attr = match poster {
             Some(p) if !p.is_empty() => {
-                format!(" poster=\"{}\"", media_uri(p, &self.imagesdir))
+                format!(" poster=\"{}\"", media_uri(p, &self.imagesdir()))
             }
 
             _ => String::new(),
@@ -4974,7 +4912,7 @@ impl Renderer<'_> {
 
         self.line(&format!(
             "<video src=\"{}{time_anchor}\"{width_attr}{height_attr}{poster_attr}{}{}{}{}{preload_attr}>",
-            media_uri(media.resolved_target(), &self.imagesdir),
+            media_uri(media.resolved_target(), &self.imagesdir()),
             boolean_option(attrs, "autoplay", "autoplay"),
             boolean_option(attrs, "muted", "muted"),
             controls_option(attrs),
@@ -5125,7 +5063,7 @@ impl Renderer<'_> {
         // note in [`video`](Self::video)).
         self.line(&format!(
             "<audio src=\"{}{time_anchor}\"{}{}{}>",
-            media_uri(media.resolved_target(), &self.imagesdir),
+            media_uri(media.resolved_target(), &self.imagesdir()),
             boolean_option(attrs, "autoplay", "autoplay"),
             controls_option(attrs),
             boolean_option(attrs, "loop", "loop"),
@@ -5403,7 +5341,8 @@ fn render_cell_document<'s>(
     inline: bool,
     footnotes: &[FootnoteEntry],
     toc: CellTocConfig,
-    config: CellRenderConfig,
+    parent: &Renderer<'_>,
+    locked: HashSet<String>,
 ) -> String {
     if inline {
         // The inline doctype renders the first block's inline content; skip any
@@ -5429,7 +5368,8 @@ fn render_cell_document<'s>(
     );
 
     let toc_html = if leading_toc {
-        let outline = crate::outline::render_outline_blocks(blocks, toc.levels, toc.sectnumlevels);
+        let outline =
+            crate::outline::render_outline_blocks(blocks.iter(), toc.levels, toc.sectnumlevels);
         if outline.is_empty() {
             String::new()
         } else {
@@ -5439,15 +5379,13 @@ fn render_cell_document<'s>(
         String::new()
     };
 
-    // The cell is a nested document that inherits the parent's verbatim-layout
-    // attributes (`tabsize`, `prewrap`) and section-heading
-    // toggles (`sectanchors`, `sectlinks`), so the sub-renderer carries them
-    // forward.
+    // The cell is a nested document that starts with its parent's attributes.
+    // Its scopes are layers over the parent's, so no value is copied.
     let mut renderer = Renderer {
         out: String::new(),
         // The cell sub-renderer is handed a block slice, not a `Document`; the
         // `toc::[]` macro path reads the cell's TOC from `cell_toc` instead.
-        document: None,
+        header: None,
         custom_stylesheet: None,
         standalone: false,
         toc_mode: toc.mode,
@@ -5459,24 +5397,15 @@ fn render_cell_document<'s>(
             title: toc.title,
             class: toc.class,
         }),
-        icons_set: config.icons_set,
-        icons_font: config.icons_font,
-        iconsdir: config.iconsdir.clone(),
-        icontype: config.icontype.clone(),
-        imagesdir: config.imagesdir.clone(),
-        asset_uri_scheme: config.asset_uri_scheme.clone(),
-        doc_tabsize: config.doc_tabsize,
-        prewrap: config.prewrap,
-        source_highlighter: config.source_highlighter,
-        source_language: config.source_language,
-        section_anchors: config.section_anchors,
-        sectlinks: config.sectlinks,
-        stem_type: config.stem_type,
-        cellbgcolor: config.cellbgcolor,
-        svg_below_secure: config.svg_below_secure,
-        data_uri: config.data_uri,
-        svg_source: config.svg_source,
-        source_locations: config.source_locations,
+        attributes: Attributes::over(&parent.parse_attributes),
+        parse_attributes: Attributes::over(&parent.parse_attributes),
+        pending_entries: vec![],
+        locked,
+        source_highlighter: parent.source_highlighter,
+        default_icontype: parent.default_icontype,
+        svg_below_secure: parent.svg_below_secure,
+        svg_source: parent.svg_source,
+        source_locations: parent.source_locations,
     };
     if let Some(title) = title {
         renderer.line(&format!("<h1>{title}</h1>"));
@@ -5496,7 +5425,7 @@ fn render_cell_document<'s>(
     // `#footnotes` block inside the cell content, after the cell's blocks. The
     // `footnote-number` counter is document-wide, so the indices (and thus the
     // `_footnotedef_N` ids) stay globally unique.
-    if !footnotes.is_empty() {
+    if !footnotes.is_empty() && !renderer.attributes.is_set("nofootnotes") {
         renderer.footnotes_block(footnotes, "");
     }
 
@@ -5510,7 +5439,9 @@ fn render_cell_document<'s>(
 
 #[cfg(test)]
 mod tests {
-    use crate::{Options, ReferenceTime, SafeMode};
+    use std::collections::HashSet;
+
+    use crate::{attributes::Attributes, Document, Options, ReferenceTime, SafeMode};
 
     // These renderer tests assert the standalone document shell (the
     // `<!DOCTYPE>`/`<head>`/`<body>` frame, the header, and the footer), so
@@ -9593,31 +9524,22 @@ mod tests {
     /// A minimal, document-less [`Renderer`] for exercising a single helper in
     /// isolation. Every field takes its neutral default; call the method under
     /// test and inspect [`Renderer::out`].
-    fn bare_renderer() -> super::Renderer<'static> {
+    fn bare_renderer(document: &Document) -> super::Renderer<'_> {
         super::Renderer {
             out: String::new(),
-            document: None,
+            header: None,
             custom_stylesheet: None,
             standalone: false,
             toc_mode: super::TocMode::Disabled,
             toc_html: String::new(),
             cell_toc: None,
-            icons_set: false,
-            icons_font: false,
-            iconsdir: String::new(),
-            icontype: String::new(),
-            imagesdir: String::new(),
-            asset_uri_scheme: String::new(),
-            doc_tabsize: 0,
-            prewrap: false,
+            attributes: Attributes::of(document),
+            parse_attributes: Attributes::of(document),
+            pending_entries: vec![],
+            locked: HashSet::new(),
             source_highlighter: None,
-            source_language: None,
-            section_anchors: super::SectionAnchors::None,
-            sectlinks: false,
-            stem_type: super::StemType::AsciiMath,
-            cellbgcolor: None,
+            default_icontype: "png",
             svg_below_secure: false,
-            data_uri: false,
             svg_source: None,
             source_locations: false,
         }
@@ -9630,7 +9552,8 @@ mod tests {
         // document currently reaches it — every parser block context is either
         // handled or dropped — so its contract is pinned here directly: a
         // single well-formed HTML comment naming the offending context.
-        let mut renderer = bare_renderer();
+        let document = crate::load("");
+        let mut renderer = bare_renderer(&document);
         renderer.unsupported("mystery");
         assert_eq!(
             renderer.out,
@@ -9654,7 +9577,8 @@ mod tests {
         let list = doc.child_blocks().next().unwrap();
         let item = list.child_blocks().next().unwrap();
 
-        let mut renderer = bare_renderer();
+        let document = crate::load("");
+        let mut renderer = bare_renderer(&document);
         renderer.block(item);
         assert!(
             renderer
@@ -9676,8 +9600,9 @@ mod tests {
         let doc = parser.parse("just a paragraph\n");
         let paragraph = doc.child_blocks().next().unwrap();
 
-        let mut renderer = bare_renderer();
-        renderer.list_item(paragraph, false, false);
+        let document = crate::load("");
+        let mut renderer = bare_renderer(&document);
+        renderer.list_item(paragraph, None);
         assert!(renderer.out.is_empty(), "{}", renderer.out);
     }
 

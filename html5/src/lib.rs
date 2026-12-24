@@ -41,6 +41,7 @@
 use std::{fs, io, path::Path};
 
 mod asset_writer;
+mod attributes;
 mod base64;
 mod copycss;
 mod docinfo_handler;
@@ -53,6 +54,7 @@ mod svg_file_handler;
 
 pub use asciidoc_parser::{Document, Parser, ReferenceTime, SafeMode};
 pub use asset_writer::{AssetWriter, DirAssetWriter};
+use attributes::HeaderState;
 pub use options::Options;
 pub use outline::OutlineOptions;
 
@@ -156,7 +158,7 @@ pub fn convert_with_writer(
 /// Renders `document` to HTML, resolving the embedded custom stylesheet the way
 /// [`convert_with`] does. Shared by the string entry points with and without an
 /// [`AssetWriter`].
-fn render(document: &Document, options: &Options) -> String {
+fn render(header: &HeaderState<'_>, options: &Options) -> String {
     // A custom, embedded stylesheet takes its CSS from the caller when
     // supplied, otherwise from disk. Keeping this a separate binding keeps
     // the borrow of `document` from the read helper separate from the
@@ -165,7 +167,7 @@ fn render(document: &Document, options: &Options) -> String {
     let stylesheet = options
         .custom_stylesheet()
         .map(str::to_owned)
-        .or_else(|| read_embedded_stylesheet(document, options));
+        .or_else(|| read_embedded_stylesheet(header, options));
 
     // Anchor a block image's inline-embedded SVG (`image::…[opts=inline]`)
     // read, and the `data-uri` embedding of images and icons, at the same
@@ -178,10 +180,10 @@ fn render(document: &Document, options: &Options) -> String {
         .map(|base| renderer::SvgSource::new(base, options.safe_mode_or_default()));
 
     renderer::render_document(
-        document,
+        header,
         stylesheet.as_deref(),
         options.is_standalone(),
-        svg_source,
+        svg_source.as_ref(),
         options.source_locations_enabled(),
     )
 }
@@ -193,11 +195,11 @@ fn render(document: &Document, options: &Options) -> String {
 /// CodeRay's), but the server-side highlighters are not supported here (see the
 /// project README), so there is no highlighter stylesheet to copy.
 fn emit_stylesheet_copy(
-    document: &Document,
+    header: &HeaderState<'_>,
     options: &Options,
     writer: &mut impl AssetWriter,
 ) -> io::Result<()> {
-    if let Some(copy) = copycss::stylesheet_copy(document, options) {
+    if let Some(copy) = copycss::stylesheet_copy(&header.attributes, options) {
         writer.write_asset(&copy.dest, copy.content.as_bytes())?;
     }
 
@@ -210,8 +212,8 @@ fn emit_stylesheet_copy(
 /// `None` when there is nothing to read — the stylesheet is linked, a URI, the
 /// default, or unset — or when no base directory anchors the lookup (the plain
 /// [`convert`] case) or the file cannot be read.
-fn read_embedded_stylesheet(document: &Document, options: &Options) -> Option<String> {
-    let target = renderer::embeddable_stylesheet_target(document)?;
+fn read_embedded_stylesheet(header: &HeaderState<'_>, options: &Options) -> Option<String> {
+    let target = renderer::embeddable_stylesheet_target(&header.attributes)?;
     let base_dir = options.effective_base_dir()?;
     let safe = options.safe_mode_or_default();
 
@@ -529,11 +531,18 @@ pub fn load_file_with<P: AsRef<Path>>(path: P, options: &Options) -> io::Result<
 /// SVG is unaffected either way: `asciidoc-parser` reads and embeds it at parse
 /// time, so it is already present in the [`Document`] this renders.
 ///
+/// For the same reason, this cannot tell what default the API gave to an
+/// attribute that the document changes only in its body (see
+/// [`Options::attribute_default`]). Such an attribute has no value until the
+/// body sets it. [`convert_document_with`] takes the default from its
+/// [`Options`].
+///
 /// [`InlineRenderer`]: asciidoc_parser::parser::InlineRenderer
 /// [`rendered_content`]: asciidoc_parser::blocks::IsBlock::rendered_content
 /// [`title`]: asciidoc_parser::blocks::IsBlock::title
 pub fn convert_document(document: &Document) -> String {
-    renderer::render_document(document, None, false, None, false)
+    let header = HeaderState::new(document, &Options::for_document(document));
+    renderer::render_document(&header, None, false, None, false)
 }
 
 /// Renders an already-parsed [`Document`] to HTML5 under `options` — the
@@ -552,7 +561,7 @@ pub fn convert_document(document: &Document) -> String {
 /// how the stylesheet's CSS is resolved. It does not emit the `copycss`
 /// companion file; for that, render with [`convert_document_with_writer`].
 pub fn convert_document_with(document: &Document, options: &Options) -> String {
-    render(document, options)
+    render(&HeaderState::new(document, options), options)
 }
 
 /// Renders an already-parsed [`Document`] like [`convert_document_with`], and
@@ -576,14 +585,15 @@ pub fn convert_document_with_writer(
     options: &Options,
     writer: &mut impl AssetWriter,
 ) -> io::Result<String> {
-    let html = render(document, options);
+    let header = HeaderState::new(document, options);
+    let html = render(&header, options);
 
     // Embedded output emits no stylesheet, so there is nothing to copy
     // alongside it — matching Asciidoctor, which skips the `copycss` copy
     // for embeddable output. Only a standalone document can reference a
     // copied stylesheet.
     if options.is_standalone() {
-        emit_stylesheet_copy(document, options, writer)?;
+        emit_stylesheet_copy(&header, options, writer)?;
     }
 
     Ok(html)
