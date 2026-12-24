@@ -32,6 +32,12 @@ where nothing is piped in, and it prints its usage summary and exits instead of
 waiting on standard input, so a bare `adoc` does not appear to hang. An explicit
 `-` always reads standard input.
 
+A named pipe works the same way when it is the only input. That includes the
+process substitution that some shells offer, so this command also writes to
+standard output:
+
+ $ adoc <(echo 'content')
+
 == Write to a file
 
 To capture the full standalone HTML document in a file instead of standard

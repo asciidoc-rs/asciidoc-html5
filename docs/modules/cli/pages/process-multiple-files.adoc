@@ -55,6 +55,15 @@ will not expand for you:
 
  $ adoc '**/*.adoc'
 
+A wildcard skips files and directories whose names start with a dot, unless the
+pattern spells out that dot. So `**/*.adoc` leaves out anything under
+[.path]_.git_ or [.path]_.cache_. Braces list alternatives, and `[^...]` matches
+any character that is not in the brackets:
+
+ $ adoc '{a,b}.adoc'
+
+ $ adoc '[^a].adoc'
+
 We always recommend quoting a glob pattern, so `adoc` expands it the same way
 everywhere.
 
@@ -64,7 +73,21 @@ everywhere.
 An argument is treated as a glob pattern only when it does not name an existing
 file, mirroring Asciidoctor. A pattern that matches nothing is left as-is, so it
 surfaces as a missing-file error, exactly as a misspelled filename would.
+
+A directory that a pattern matches is skipped. Asciidoctor stops with an error
+instead.
 ====
+
+== When a file cannot be converted
+
+`adoc` checks every input before it converts the first one. If a file is missing
+or cannot be read, `adoc` names it and converts nothing:
+
+ $ adoc a.adoc missing.adoc b.adoc
+
+An error that comes up later, such as an output file that cannot be written,
+stops the run at that file. The outputs already written are kept, and the
+remaining inputs are not converted.
 
 You can also set the xref:cli:set-safe-mode.adoc[safe mode from the CLI], which
 governs how far each converted document may reach when resolving includes.

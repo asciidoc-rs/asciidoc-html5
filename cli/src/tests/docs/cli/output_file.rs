@@ -206,6 +206,75 @@ linked stylesheet) are written to.
     assert_eq!(output_dir(Path::new("out.html")), PathBuf::from("."));
 }
 
+// A device or a pipe has no contents to truncate, so it is only written to.
+#[test]
+fn the_output_can_be_a_device() {
+    verifies!(
+        r#"
+The output does not have to be a regular file. For example, write to
+[.path]_/dev/null_ to check a document for warnings without keeping the HTML:
+
+ $ adoc -o /dev/null mydoc.adoc
+
+"#
+    );
+
+    let dir = sandbox("device");
+    let input = dir.join("mydoc.adoc");
+    std::fs::write(&input, "= Doc\n\nBody.\n").expect("write input");
+    let device = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let stdout = run_argv(&["adoc", "-o", device, input.to_str().unwrap()]);
+    assert!(
+        stdout.is_empty(),
+        "adoc wrote to stdout instead of the device"
+    );
+    assert!(!dir.join("mydoc.html").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// `outfilesuffix` names the derived output, from `-a` or the document header,
+// and links agree with it.
+#[test]
+fn the_outfilesuffix_attribute_changes_the_extension() {
+    verifies!(
+        r#"
+== Change the output file extension
+
+To derive a name with an extension other than `.html`, set the `outfilesuffix`
+attribute, including its leading dot:
+
+ $ adoc -a outfilesuffix=.htm mydoc.adoc
+
+A document can also set `outfilesuffix` in its header. Links to other AsciiDoc
+documents use the same extension, so documents that share a setting link to the
+files `adoc` writes. The value cannot contain a path separator.
+
+"#
+    );
+
+    assert_eq!(
+        output_file(&["adoc", "-a", "outfilesuffix=.htm", "mydoc.adoc"]),
+        Some(PathBuf::from("mydoc.htm"))
+    );
+
+    let dir = sandbox("suffix");
+    let input = dir.join("mydoc.adoc");
+    std::fs::write(
+        &input,
+        "= Doc\n:outfilesuffix: .htm\n\nSee xref:other.adoc[other].\n",
+    )
+    .expect("write input");
+    run_argv(&["adoc", input.to_str().unwrap()]);
+    let html = std::fs::read_to_string(dir.join("mydoc.htm")).expect("read output");
+    assert!(html.contains(r#"<a href="other.htm">other</a>"#));
+    assert!(!dir.join("mydoc.html").exists());
+
+    let cli = Cli::parse_from(["adoc", "-a", "outfilesuffix=/x", input.to_str().unwrap()]);
+    let err = run(&cli, &mut Vec::new()).expect_err("a path separator is rejected");
+    assert!(err.to_string().contains("path separator"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // `-D` names the output directory while the file name defaults to the derived
 // `.html` name; a relative `-o` is then resolved inside that directory, while
 // an absolute `-o` path is left unchanged. Because the destination applies per
