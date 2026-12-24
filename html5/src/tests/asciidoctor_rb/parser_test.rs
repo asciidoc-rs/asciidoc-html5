@@ -1425,11 +1425,15 @@ fn attribute_entry_overrides_generated_author_initials() {
 "#
     );
 
-    let doc = header("Stuart Rackham <founder@asciidoc.org>\n:Author Initials: SJR");
-    // The name still partitions to the computed initials ...
+    // The author line on its own generates the initials `SR` ...
+    let doc = header("Stuart Rackham <founder@asciidoc.org>");
     assert_eq!(doc.authors()[0].initials(), "SR");
-    // ... but the explicit attribute entry wins for the document attribute.
+
+    // ... but an explicit attribute entry wins, both for the document attribute
+    // and for the author (as in Asciidoctor's `Document#authors`).
+    let doc = header("Stuart Rackham <founder@asciidoc.org>\n:Author Initials: SJR");
     assert_eq!(attr(&doc, "authorinitials").as_deref(), Some("SJR"));
+    assert_eq!(doc.authors()[0].initials(), "SJR");
 }
 
 // The `adjust indentation` cases exercise the static
