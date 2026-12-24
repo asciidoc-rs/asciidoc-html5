@@ -4,6 +4,10 @@ categories = ["text-processing"]
 description = "HTML5 renderer for AsciiDoc, compatible with Asciidoctor's html5 backend"
 documentation = "https://docs.rs/asciidoc-html5"
 edition.workspace = true
+# The tests quote the AsciiDoc and Asciidoctor documentation that the coverage
+# markers track. Crates that depend on this one never compile them, so leave them
+# out of the download. The published crate therefore can't run its own tests.
+exclude = ["src/tests/**"]
 homepage.workspace = true
 keywords = ["asciidoc", "html5", "converter", "renderer"]
 license.workspace = true
