@@ -520,7 +520,8 @@ impl Options {
     /// The path is made absolute without resolving symbolic links, so a link
     /// is treated as a file in its own right: `docname`, `docfile`, and
     /// relative includes follow the link's name and directory, not its
-    /// target's. Without a primary document, messages use the name `<stdin>`.
+    /// target's. Without a primary document, the text that replaces an
+    /// unresolved include uses the name `<stdin>`.
     ///
     /// [`convert_file_with`](crate::convert_file_with) sets this automatically
     /// from the path it reads; callers that convert already-read source with
@@ -1097,8 +1098,10 @@ impl Options {
         // unresolved include. Only the base name is used, as in Asciidoctor:
         // a full path would make the output depend on the machine, and would
         // reveal the host location that `Server` and above conceal.
-        let name = docfile_source.as_deref().map(file_basename);
-        parser = parser.with_primary_file_name(name.as_deref().unwrap_or(UNNAMED_DOCUMENT));
+        // A document without a file is named in `parser_for`.
+        if let Some(source) = &docfile_source {
+            parser = parser.with_primary_file_name(file_basename(source));
+        }
 
         // Anchor filesystem-relative resources: `include::` targets, docinfo
         // files, and SVG images embedded inline (`opts=inline`, both the inline
@@ -1178,6 +1181,23 @@ impl Options {
         }
 
         parser
+    }
+
+    /// The parser to parse `source` with: a default one with these options
+    /// [applied](Self::apply), which also calls a document without a file
+    /// `<stdin>`.
+    ///
+    /// The name is given only to a source that may have an include directive,
+    /// whose replacement text is the only output that shows it. The parser
+    /// skips preprocessing for a source that has neither a name nor any
+    /// preprocessor directive, which is much of the cost of a small document.
+    pub(crate) fn parser_for(&self, source: &str) -> Parser {
+        let parser = self.apply(Parser::default());
+        if parser.primary_file_name().is_none() && source.contains("include::") {
+            parser.with_primary_file_name(UNNAMED_DOCUMENT)
+        } else {
+            parser
+        }
     }
 
     /// The base directory that anchors include and docinfo resolution, or
@@ -2169,7 +2189,8 @@ mod tests {
         let options = Options::new()
             .safe_mode(SafeMode::Safe)
             .docinfo_file_handler(EchoHandler);
-        let source = "= Doc\n:docinfo: shared,private\n\n{docname}";
+        let source =
+            "= Doc\n:docinfo: shared,private\n\n{docname}\n\ninclude::a.adoc[opts=optional]";
 
         let html = convert_with(source, &options);
         assert!(html.contains("asked for docinfo.html"), "{html}");

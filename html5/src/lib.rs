@@ -367,7 +367,7 @@ pub fn load(source: &str) -> Document {
 /// (passing the same `options`) rather than [`convert_document`], which renders
 /// without them.
 pub fn load_with(source: &str, options: &Options) -> Document {
-    let mut parser = options.apply(Parser::default());
+    let mut parser = options.parser_for(source);
     parser.parse(source)
 }
 
@@ -433,7 +433,7 @@ pub fn load_with(source: &str, options: &Options) -> Document {
 /// [`HtmlInlineRenderer`]: asciidoc_parser::parser::HtmlInlineRenderer
 /// [`InlineRenderer`]: asciidoc_parser::parser::InlineRenderer
 pub fn load_deferred(source: &str, options: &Options) -> Document {
-    options.apply(Parser::default()).parse_deferred(source)
+    options.parser_for(source).parse_deferred(source)
 }
 
 /// Reads the AsciiDoc file at `path` and parses it into a [`Document`] — the
