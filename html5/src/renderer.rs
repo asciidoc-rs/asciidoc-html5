@@ -27,16 +27,16 @@
 //! coverage gaps are obvious. Adding a construct means adding one arm and one
 //! `render_*` method.
 
-use std::{borrow::Cow, collections::HashSet, path::PathBuf};
+use std::{borrow::Cow, collections::HashSet, ops::Range, path::PathBuf};
 
 use asciidoc_parser::{
     attributes::{Attrlist, ElementAttribute},
     blocks::{
         AdmonitionBlock, Block, Break, BreakType, ColumnStyle, CompoundDelimitedContext,
-        ContentModel, FindBlocks, Frame, Grid, HorizontalAlignment, IsBlock, ListBlock, ListItem,
+        ContentModel, FindBlocks, HorizontalAlignment, IsBlock, ListBlock, ListItem,
         ListItemMarker, ListType, MediaBlock, MediaType, QuoteBlock, QuoteBlockType, SectionBlock,
-        SectionType, SimpleBlockStyle, Stripes, TableBlock, TableCell, TableCellContent,
-        TableColumn, TableRow, TocBlock, VerticalAlignment,
+        SectionType, SimpleBlockStyle, TableBlock, TableCell, TableCellContent, TableColumn,
+        TableRow, TocBlock, VerticalAlignment,
     },
     content::{SubstitutionGroup, SubstitutionStep},
     document::{Attribute, DocinfoLocation, FootnoteEntry, Header, InterpretedValue, TocMode},
@@ -1038,9 +1038,10 @@ fn dlist_entries<'src>(list: &'src ListBlock<'src>) -> Vec<DlistEntry<'src>> {
     for list_item in list.child_blocks().filter_map(as_list_item) {
         pending_terms.extend(dlist_term_text(list_item));
 
-        // A described item (one with child blocks) closes the entry, taking the
-        // terms accumulated so far with it.
-        if list_item.child_blocks().next().is_some() {
+        // A described item (one with child blocks, or with a description that
+        // renders empty) closes the entry, taking the terms accumulated so far
+        // with it.
+        if list_item.has_empty_principal_text() || list_item.child_blocks().next().is_some() {
             entries.push((std::mem::take(&mut pending_terms), Some(list_item)));
         }
     }
@@ -1239,32 +1240,34 @@ fn common_leading_indent(lines: &[&str]) -> Option<usize> {
 /// the principal's first source line coincides with the marker line (a flush-
 /// left folded first line is otherwise indistinguishable from inline text).
 ///
-/// The content lines are the trailing `lines.len()` lines of the span, once the
-/// interior line comments the parser dropped are filtered out (see
-/// [`is_line_comment`]) and any leading `.title`/`[[anchor]]`/`[attrlist]`
-/// metadata is skipped; inline substitutions otherwise never add, drop, or
-/// reindent lines, so the two align line for line. A raw span that, so aligned,
-/// has fewer lines than `lines` (which should not happen) leaves them
-/// untouched.
-fn restore_list_principal_indent(lines: &mut [String], raw_span: &str, has_inline_text: bool) {
-    // `split_terminator` (not `split`) so a raw span ending in a newline does
-    // not yield a phantom trailing element: the content lines align as a
-    // *suffix*, so an extra entry would shift every pairing by one. Line
-    // comments the parser stripped from the rendered content are dropped here
-    // too, keeping the pairing aligned.
-    let raw_lines: Vec<&str> = raw_span
-        .split_terminator('\n')
-        .filter(|line| !is_line_comment(line))
+/// The content lines are the lines of the span, once the interior line comments
+/// the parser dropped are filtered out (see [`is_line_comment`]). Inline
+/// substitutions otherwise never add or reindent lines, so the two align line
+/// for line. If they do not, `lines` is left untouched.
+///
+/// `is_kept` says whether the line at a byte range of the span made it into the
+/// rendered content. It is asked only when the span has more lines than the
+/// content, which is when the parser dropped some for a missing attribute
+/// reference (see [`is_line_kept`]). The dropped lines still count towards the
+/// common indent, because Asciidoctor removes the indent before it drops them.
+fn restore_list_principal_indent(
+    lines: &mut [String],
+    raw_span: &str,
+    has_inline_text: bool,
+    is_kept: impl Fn(Range<usize>) -> bool,
+) {
+    let mut offset = 0;
+    let raw: Vec<(Range<usize>, &str)> = raw_span
+        .split_inclusive('\n')
+        .map(|line| {
+            let range = offset..offset + line.len();
+            offset = range.end;
+            (range, line.strip_suffix('\n').unwrap_or(line))
+        })
+        // Line comments the parser stripped from the rendered content are
+        // dropped here too, keeping the pairing aligned.
+        .filter(|(_, line)| !is_line_comment(line))
         .collect();
-
-    if raw_lines.len() < lines.len() {
-        return;
-    }
-
-    // Only the trailing lines of the raw span are content; skip any leading
-    // metadata lines.
-    let offset = raw_lines.len() - lines.len();
-    let raw = &raw_lines[offset..];
 
     // The inline marker/term text (kept verbatim) is the first line; the folded
     // paragraph adjust_indentation! applies to starts after it. With no inline
@@ -1273,26 +1276,59 @@ fn restore_list_principal_indent(lines: &mut [String], raw_span: &str, has_inlin
 
     // The common indent removed from the folded lines, or `None` when any is
     // flush left — `adjust_indentation!` at indent 0.
-    let block_indent = common_leading_indent(raw.get(folded_start..).unwrap_or_default());
+    let folded: Vec<&str> = raw
+        .iter()
+        .skip(folded_start)
+        .map(|(_, line)| *line)
+        .collect();
+    let block_indent = common_leading_indent(&folded).unwrap_or(0);
 
-    for (i, (line, raw)) in lines.iter_mut().zip(raw).enumerate() {
-        let raw_indent = leading_whitespace_len(raw);
+    let all_kept = raw.len() == lines.len();
+    let indents: Vec<&str> = raw
+        .iter()
+        .enumerate()
+        .filter(|(_, (range, _))| all_kept || is_kept(range.clone()))
+        .map(|(i, (_, raw))| {
+            let raw_indent = leading_whitespace_len(raw);
 
-        // The verbatim inline line keeps its indent; a folded line drops the
-        // common indent from the front of its whitespace (clamped so an
-        // interior blank line, which the block indent skips, cannot
-        // underflow).
-        let start = if i < folded_start {
-            0
-        } else {
-            block_indent.unwrap_or(0).min(raw_indent)
-        };
+            // The verbatim inline line keeps its indent; a folded line drops
+            // the common indent from the front of its whitespace (clamped so an
+            // interior blank line, which the block indent skips, cannot
+            // underflow).
+            let start = if i < folded_start {
+                0
+            } else {
+                block_indent.min(raw_indent)
+            };
 
+            &raw[start..raw_indent]
+        })
+        .collect();
+
+    if indents.len() != lines.len() {
+        return;
+    }
+
+    for (line, indent) in lines.iter_mut().zip(indents) {
         // Replace the parser's residual leading whitespace with the recovered
         // indentation.
         let body = &line[leading_whitespace_len(line)..];
-        *line = format!("{}{body}", &raw[start..raw_indent]);
+        *line = format!("{indent}{body}");
     }
+}
+
+/// Whether the source line at the byte range `line` (its line feed included)
+/// made it into the rendered content of the paragraph whose inline nodes cover
+/// the byte ranges in `nodes`.
+///
+/// The parser leaves no node for a line that it drops, nor for the line feed at
+/// its end. A kept line has one or the other: a line that renders empty still
+/// has its line feed, and the last line, which has none, has its text.
+fn is_line_kept(source: &str, line: Range<usize>, nodes: &[Range<usize>]) -> bool {
+    let indent = leading_whitespace_len(&source[line.clone()]);
+    nodes
+        .iter()
+        .any(|node| node.start < line.end && node.end > line.start + indent)
 }
 
 /// The indent-corrected principal (first attached block) text of a list item,
@@ -1316,16 +1352,57 @@ fn restore_list_principal_indent(lines: &mut [String], raw_span: &str, has_inlin
 fn list_principal_content<'src>(block: &'src Block<'src>, item_line: usize) -> Cow<'src, str> {
     let content = block.rendered_content().unwrap_or_default();
 
-    if !content.contains('\n')
-        || !matches!(block, Block::Simple(simple) if simple.style() == SimpleBlockStyle::Paragraph)
-    {
-        return Cow::Borrowed(content);
-    }
+    let simple = match block {
+        Block::Simple(simple)
+            if content.contains('\n') && simple.style() == SimpleBlockStyle::Paragraph =>
+        {
+            simple
+        }
+        _ => return Cow::Borrowed(content),
+    };
 
     let has_inline_text = block.span().line() == item_line;
     let mut lines: Vec<String> = content.split('\n').map(str::to_string).collect();
-    restore_list_principal_indent(&mut lines, block.span().data(), has_inline_text);
+
+    // The ranges of the source, relative to the block, that the content's
+    // inline nodes come from.
+    let base = block.span().byte_offset();
+    let source = block.span().data();
+    let nodes: Vec<Range<usize>> = simple
+        .content()
+        .inlines()
+        .iter()
+        .map(|node| {
+            let start = node.span().byte_offset().saturating_sub(base);
+            start..start + node.span().data().len()
+        })
+        .collect();
+
+    restore_list_principal_indent(&mut lines, source, has_inline_text, |line| {
+        is_line_kept(source, line, &nodes)
+    });
     Cow::Owned(lines.join("\n"))
+}
+
+/// Takes the principal text of a list item off the front of its child `blocks`,
+/// leaving the attached blocks.
+///
+/// When the principal text is present but renders empty (an `{empty}`
+/// reference), the parser drops that node from the child blocks and flags it on
+/// the item instead. Asciidoctor still emits the empty text ahead of the
+/// attached blocks, so every child block then stays an attached block.
+fn take_principal_text<'src>(
+    list_item: &'src ListItem<'src>,
+    blocks: &mut impl Iterator<Item = &'src Block<'src>>,
+) -> Cow<'src, str> {
+    if list_item.has_empty_principal_text() {
+        return Cow::Borrowed("");
+    }
+
+    blocks
+        .next()
+        .map(|block| list_principal_content(block, list_item.span().line()))
+        .unwrap_or_default()
 }
 
 /// Removes the common indent from `lines` in place, as Asciidoctor's
@@ -3433,7 +3510,9 @@ impl<'a> Renderer<'a> {
     /// for a checklist, otherwise the declared style as its class, or no class
     /// at all for a plain bullet list.
     fn ulist<'src>(&mut self, block: &'src Block<'src>, list: &'src ListBlock<'src>) {
-        let checklist = list.is_checklist();
+        // Asciidoctor tests the `checklist` option, which its parser sets when
+        // an item has a checkbox but an author can also set by hand.
+        let checklist = list.is_checklist() || block.has_option("checklist");
 
         // Use the *resolved* style (Asciidoctor's `node.style`): a top-level
         // list inside a `[bibliography]` section inherits the
@@ -3619,11 +3698,7 @@ impl<'a> Renderer<'a> {
         // appended inside the same `<td>`, matching Asciidoctor's
         // `#{item.text}#{item.blocks? ? LF + item.content : ''}`.
         let mut blocks = list_item.child_blocks();
-        let item_line = list_item.span().line();
-        let text = blocks
-            .next()
-            .map(|block| list_principal_content(block, item_line))
-            .unwrap_or_default();
+        let text = take_principal_text(list_item, &mut blocks);
 
         let content = self.render_blocks_to_string(blocks);
         if content.is_empty() {
@@ -3830,14 +3905,19 @@ impl<'a> Renderer<'a> {
         let blocks: Vec<&Block<'_>> = description.child_blocks().collect();
 
         // The first block folds into the principal text only when it is a
-        // paragraph the term did not attach with a `+` continuation. An entry
-        // reaching here always has at least one block (it is why the entry has
-        // a description at all), so `first` drives the decision without
-        // a separate empty case.
-        let foldable = blocks.first().is_some_and(|first| {
-            first.resolved_context().as_ref() == "paragraph"
-                && !continuation_before_first_child(description, first)
-        });
+        // paragraph the term did not attach with a `+` continuation. A
+        // description that renders empty has no block of its own, so there
+        // every block is an attached one.
+        let empty_text = description.has_empty_principal_text();
+        if empty_text {
+            self.line("<p></p>");
+        }
+
+        let foldable = !empty_text
+            && blocks.first().is_some_and(|first| {
+                first.resolved_context().as_ref() == "paragraph"
+                    && !continuation_before_first_child(description, first)
+            });
 
         let attached = if foldable {
             let text = list_principal_content(blocks[0], description.span().line());
@@ -3885,21 +3965,9 @@ impl<'a> Renderer<'a> {
         self.line(&li_open);
 
         // The first attached block is the item's principal text, emitted as a
-        // bare `<p>`; the remainder render as ordinary nested blocks. When the
-        // principal text is present but renders empty (an `{empty}` reference),
-        // the parser drops that node from the child blocks and flags it here:
-        // Asciidoctor still emits the empty `<p></p>` ahead of the attached
-        // blocks, so the first child block stays an attached block.
+        // bare `<p>`; the remainder render as ordinary nested blocks.
         let mut blocks = list_item.child_blocks();
-        let principal = if list_item.has_empty_principal_text() {
-            Cow::Borrowed("")
-        } else {
-            let item_line = item.span().line();
-            blocks
-                .next()
-                .map(|block| list_principal_content(block, item_line))
-                .unwrap_or_default()
-        };
+        let principal = take_principal_text(list_item, &mut blocks);
 
         match (markers, list_item.checkbox()) {
             (Some(markers), Some(checked)) => {
@@ -3952,22 +4020,21 @@ impl<'a> Renderer<'a> {
         // frame and grid classes, an optional stripes class, then the
         // width-driven class (`fit-content`/`stretch`) or an inline width
         // style, then an optional float class, then the block's roles.
-        let frame = match table.frame() {
-            Frame::All => "all",
-            Frame::Ends => "ends",
-            Frame::Sides => "sides",
-            Frame::None => "none",
+        let frame = match self.table_style_value(table, "frame", "table-frame") {
+            // `topbot` is the older synonym for `ends`.
+            Some(frame) if frame == "topbot" => "ends".to_string(),
+            Some(frame) => frame,
+            None => "all".to_string(),
         };
-        let grid = match table.grid() {
-            Grid::All => "all",
-            Grid::Rows => "rows",
-            Grid::Cols => "cols",
-            Grid::None => "none",
-        };
+        let grid = self
+            .table_style_value(table, "grid", "table-grid")
+            .unwrap_or_else(|| "all".to_string());
         let mut classes = format!("tableblock frame-{frame} grid-{grid}");
 
-        if let Some(stripes) = table_stripes_class(table) {
-            classes.push(' ');
+        // Any value emits the class, even `none`; only a table with no value at
+        // all goes without.
+        if let Some(stripes) = self.table_style_value(table, "stripes", "table-stripes") {
+            classes.push_str(" stripes-");
             classes.push_str(&stripes);
         }
 
@@ -3975,12 +4042,12 @@ impl<'a> Renderer<'a> {
         // marks that in HTML. Otherwise a table at the full content width gets
         // `stretch`, and any other width becomes an inline `style`.
         let autowidth = table.is_autowidth();
-        let has_width = table.width().is_some();
+        let width = table_width(table);
         let mut style_attr = String::new();
-        if autowidth && !has_width {
+        if autowidth && width.is_none() {
             classes.push_str(" fit-content");
         } else {
-            let tablewidth = table.width().unwrap_or(100);
+            let tablewidth = width.unwrap_or(100);
             if tablewidth == 100 {
                 classes.push_str(" stretch");
             } else {
@@ -4049,6 +4116,32 @@ impl<'a> Renderer<'a> {
         }
 
         self.line("</table>");
+    }
+
+    /// The value of a table's `frame`, `grid` or `stripes`, escaped for a
+    /// `class` attribute: the table's own attribute `name`, or else the
+    /// document attribute `document_name`, or `None` when neither is set.
+    ///
+    /// Asciidoctor puts whatever value it finds into the class name, so this
+    /// reads the raw value. The accessors of [`TableBlock`] replace a value
+    /// they do not know with a default. Only a `"` is escaped, because the
+    /// parser has already escaped the other special characters wherever
+    /// Asciidoctor does.
+    fn table_style_value(
+        &self,
+        table: &TableBlock<'_>,
+        name: &str,
+        document_name: &str,
+    ) -> Option<String> {
+        if let Some(attr) = table.attrlist().and_then(|a| a.named_attribute(name)) {
+            return Some(escape_quote(attr.value()));
+        }
+
+        match &*self.attributes.value(document_name) {
+            InterpretedValue::Value(value) => Some(escape_quote(value)),
+            InterpretedValue::Set => Some(String::new()),
+            InterpretedValue::Unset => None,
+        }
     }
 
     /// Emits the `<colgroup>` of `<col>` elements. An autowidth table (or an
@@ -4199,13 +4292,13 @@ impl<'a> Renderer<'a> {
     /// `asciidoc-parser` does not implement those.
     ///
     /// The value is document-controlled and lands inside a quoted attribute, so
-    /// escape it to keep a stray `"` from breaking out and injecting markup (as
-    /// we do for author fields). This is a deliberate divergence: Asciidoctor
-    /// interpolates the value raw, but escaping only differs for values that
-    /// would be malformed anyway, never for a real color.
+    /// a stray `"` is escaped to keep it from breaking out and injecting
+    /// markup. This is a deliberate divergence: Asciidoctor interpolates the
+    /// value raw. An attribute entry has had its other special characters
+    /// escaped already, so those stay as they are.
     fn cell_style(&self) -> String {
         match self.attributes.text("cellbgcolor") {
-            Some(color) => format!(" style=\"background-color: {};\"", escape_attribute(&color)),
+            Some(color) => format!(" style=\"background-color: {};\"", escape_quote(&color)),
             None => String::new(),
         }
     }
@@ -5113,31 +5206,25 @@ enum TableSection {
     Foot,
 }
 
-/// The `stripes-<value>` class for a table, or `None` when no striping applies.
+/// The width of a table as a percentage, or `None` when the table has no
+/// `width` attribute.
 ///
-/// Asciidoctor emits the class whenever the resolved `stripes` value is truthy
-/// — an explicit `stripes` attribute on the table (even `stripes=none`) or a
-/// `table-stripes` document default. The parser folds the document default into
-/// [`TableBlock::stripes`], so a non-`None` value means striping is on; an
-/// explicit attribute is honored on top of that so `[stripes=none]` still emits
-/// `stripes-none`.
-fn table_stripes_class(table: &TableBlock<'_>) -> Option<String> {
-    let has_attr = table
-        .attrlist()
-        .and_then(|a| a.named_attribute("stripes"))
-        .is_some();
-    let stripes = table.stripes();
-    if !has_attr && stripes == Stripes::None {
+/// This reads the raw attribute rather than [`TableBlock::width`], which
+/// accepts only a whole number. Asciidoctor reads the leading integer
+/// (`33.5%` is `33`) and takes a result outside 1 to 100 as 100.
+///
+/// A `width` of `0` or `0%` counts as no width, as it does in
+/// `asciidoc-parser`. Asciidoctor writes `width: 0%;` there.
+fn table_width(table: &TableBlock<'_>) -> Option<i64> {
+    let value = table.attrlist()?.named_attribute("width")?.value();
+    if matches!(value, "0" | "0%") {
         return None;
     }
-    let value = match stripes {
-        Stripes::None => "none",
-        Stripes::Even => "even",
-        Stripes::Odd => "odd",
-        Stripes::All => "all",
-        Stripes::Hover => "hover",
-    };
-    Some(format!("stripes-{value}"))
+
+    Some(match ruby_to_i(value) {
+        width @ 1..=100 => width,
+        _ => 100,
+    })
 }
 
 /// The formatted percentage-width string for every column, mirroring
@@ -8556,7 +8643,7 @@ mod tests {
         // indent (2) of the two continuation lines is removed —
         // Asciidoctor's dedent.
         let mut lines = vec!["Foo".to_string(), "five".to_string(), "two".to_string()];
-        super::restore_list_principal_indent(&mut lines, "Foo\n     five\n  two", true);
+        super::restore_list_principal_indent(&mut lines, "Foo\n     five\n  two", true, |_| true);
         assert_eq!(lines, ["Foo", "   five", "two"]);
     }
 
@@ -8575,6 +8662,7 @@ mod tests {
             &mut lines,
             "list item 1\n  // not line comment\nsecond wrapped line",
             true,
+            |_| true,
         );
 
         assert_eq!(
@@ -8593,7 +8681,7 @@ mod tests {
         // inline first line, so every line is folded and the common indent (2)
         // comes off the first line too.
         let mut lines = vec!["def1".to_string()];
-        super::restore_list_principal_indent(&mut lines, "  def1", false);
+        super::restore_list_principal_indent(&mut lines, "  def1", false, |_| true);
         assert_eq!(lines, ["def1"]);
     }
 
@@ -8608,6 +8696,7 @@ mod tests {
             &mut lines,
             "  def2\n// comment\n  def2 continued",
             false,
+            |_| true,
         );
 
         assert_eq!(lines, ["def2", "def2 continued"]);
@@ -8619,7 +8708,7 @@ mod tests {
         // content (which should not happen) leaves the lines untouched
         // rather than underflowing the suffix offset.
         let mut lines = vec!["a".to_string(), "b".to_string(), "c".to_string()];
-        super::restore_list_principal_indent(&mut lines, "only one line", true);
+        super::restore_list_principal_indent(&mut lines, "only one line", true, |_| true);
         assert_eq!(lines, ["a", "b", "c"]);
     }
 
@@ -9779,6 +9868,173 @@ mod tests {
             html.contains("<td class=\"tableblock halign-left valign-top\"><p class=\"tableblock\">a</p></td>"),
             "{html}"
         );
+    }
+
+    #[test]
+    fn cellbgcolor_special_characters_are_escaped_once() {
+        let html = crate::convert(":cellbgcolor: #a&b\n\n|===\n|a\n|===\n");
+        assert!(
+            html.contains("style=\"background-color: #a&amp;b;\""),
+            "{html}"
+        );
+    }
+
+    /// The `<table …>` start tag of the first table in `html`.
+    fn table_tag(html: &str) -> &str {
+        let start = html.find("<table").unwrap();
+        let end = start + html[start..].find('>').unwrap();
+        &html[start..=end]
+    }
+
+    #[test]
+    fn table_width_reads_the_leading_integer() {
+        // Expected output from Asciidoctor 2.0.26.
+        for (width, expected) in [
+            ("33.5%", " style=\"width: 33%;\""),
+            ("75.0", " style=\"width: 75%;\""),
+            ("50px", " style=\"width: 50%;\""),
+            ("\"50 %\"", " style=\"width: 50%;\""),
+            ("50%", " style=\"width: 50%;\""),
+        ] {
+            let expected = format!("<table class=\"tableblock frame-all grid-all\"{expected}>");
+            for option in ["", "%autowidth,"] {
+                let html = crate::convert(&format!("[{option}width={width}]\n|===\n|a\n|===\n"));
+                assert_eq!(table_tag(&html), expected, "{option}width={width}");
+            }
+        }
+    }
+
+    #[test]
+    fn table_width_out_of_range_is_full_width() {
+        // Asciidoctor 2.0.26 stretches the table even with `%autowidth`.
+        for width in ["0.5", "-5", "150", "abc", "100%"] {
+            for option in ["", "%autowidth,"] {
+                let html = crate::convert(&format!("[{option}width={width}]\n|===\n|a\n|===\n"));
+                assert_eq!(
+                    table_tag(&html),
+                    "<table class=\"tableblock frame-all grid-all stretch\">",
+                    "{option}width={width}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn zero_table_width_counts_as_no_width() {
+        // A documented difference: Asciidoctor writes `width: 0%;`.
+        for width in ["0", "0%"] {
+            let html = crate::convert(&format!("[width={width}]\n|===\n|a\n|===\n"));
+            assert_eq!(
+                table_tag(&html),
+                "<table class=\"tableblock frame-all grid-all stretch\">"
+            );
+
+            let html = crate::convert(&format!("[%autowidth,width={width}]\n|===\n|a\n|===\n"));
+            assert_eq!(
+                table_tag(&html),
+                "<table class=\"tableblock frame-all grid-all fit-content\">"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_table_style_values_pass_through_to_the_class() {
+        let expected = "<table class=\"tableblock frame-bogus grid-bogus stripes-bogus stretch\">";
+        let html = crate::convert("[frame=bogus,grid=bogus,stripes=bogus]\n|===\n|a\n|===\n");
+        assert_eq!(table_tag(&html), expected);
+
+        let html = crate::convert(
+            ":table-frame: bogus\n:table-grid: bogus\n:table-stripes: bogus\n\n|===\n|a\n|===\n",
+        );
+        assert_eq!(table_tag(&html), expected);
+    }
+
+    #[test]
+    fn table_style_values_cannot_break_out_of_the_class() {
+        for html in [
+            crate::convert("[frame='x\" onclick=\"y']\n|===\n|a\n|===\n"),
+            crate::convert(":table-frame: x\" onclick=\"y\n\n|===\n|a\n|===\n"),
+        ] {
+            assert_eq!(
+                table_tag(&html),
+                "<table class=\"tableblock frame-x&quot; onclick=&quot;y grid-all stretch\">"
+            );
+        }
+    }
+
+    #[test]
+    fn table_stripes_none_document_attribute_emits_the_class() {
+        let html = crate::convert_with(
+            "|===\n|a\n|===\n",
+            &crate::Options::new().attribute("table-stripes", "none"),
+        );
+        assert_eq!(
+            table_tag(&html),
+            "<table class=\"tableblock frame-all grid-all stripes-none stretch\">"
+        );
+    }
+
+    #[test]
+    fn checklist_option_applies_without_checkbox_items() {
+        let html = crate::convert("[%checklist]\n* a\n");
+        assert!(
+            html.contains(
+                "<div class=\"ulist checklist\">\n<ul class=\"checklist\">\n<li>\n<p>a</p>"
+            ),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn dlist_description_that_renders_empty_keeps_its_paragraph() {
+        let html = crate::convert("t:: {empty}\n+\natt\n");
+        assert!(
+            html.contains("<dd>\n<p></p>\n<div class=\"paragraph\">\n<p>att</p>\n</div>\n</dd>"),
+            "{html}"
+        );
+
+        // With nothing attached, the description still closes its entry.
+        let html = crate::convert("t1:: {empty}\nt2:: b\n");
+        assert!(
+            html.contains("t1</dt>\n<dd>\n<p></p>\n</dd>\n<dt class=\"hdlist1\">t2</dt>"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn colist_row_with_empty_text_keeps_the_attached_block() {
+        let html = crate::convert_with(
+            "----\nx <1>\n----\n<1> {empty}\n+\nblock\n",
+            &crate::Options::new().attribute("icons", "font"),
+        );
+        assert!(
+            html.contains("<td>\n<div class=\"paragraph\">\n<p>block</p>\n</div></td>"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn list_text_keeps_its_indentation_when_a_line_is_dropped() {
+        // Expected text from Asciidoctor 2.0.26. The dropped lines count
+        // towards the common indent.
+        for (text, expected) in [
+            ("line one\n  {nope} x\n  line three", "line one\nline three"),
+            ("{nope} one\n  two\n  three", "two\nthree"),
+            ("one\n  {nope}\n    two\n   three", "one\n  two\n three"),
+            ("one\n// c\n  {nope}\n  z\n   y", "one\nz\n y"),
+            ("one\n      a\n  {nope}\n      b", "one\n    a\n    b"),
+            ("one\n    a\n  {empty}\n  {nope}\n   b", "one\n  a\n\n b"),
+        ] {
+            for marker in ["* ", ". ", "t:: "] {
+                let html = crate::convert(&format!(
+                    ":attribute-missing: drop-line\n\n{marker}{text}\n"
+                ));
+                assert!(
+                    html.contains(&format!("<p>{expected}</p>")),
+                    "{marker}{text}\n{html}"
+                );
+            }
+        }
     }
 
     #[test]
