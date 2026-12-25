@@ -21,7 +21,7 @@ content, which has no input file name to derive an output name from.
 
 == Name the output file
 
-To choose the output file, use the `-o` (longhand `--output`) option. For
+To choose the output file, use the `-o` (longhand `--out-file`) option. For
 example, to convert [.path]_mydoc.adoc_ and write the output to a name that
 includes a version string:
 

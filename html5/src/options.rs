@@ -779,6 +779,16 @@ impl Options {
         parser = parser.with_safe_mode(mode);
 
         for directive in &self.attributes {
+            // Asciidoctor lets an API `showtitle` control the title of embedded
+            // output only. The parser treats it as the inverse of `notitle`, so
+            // unsetting it would hide the title of a standalone document too.
+            if self.is_standalone()
+                && directive.name == "showtitle"
+                && matches!(directive.action, Action::Unset)
+            {
+                continue;
+            }
+
             let context = directive.precedence.intrinsic_options();
             parser = match &directive.action {
                 Action::Value(value) => {
