@@ -837,7 +837,7 @@ mod writer_tests {
         let dir = std::env::temp_dir().join(format!("adoc-lib-abscss-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("create dir");
         std::fs::write(dir.join("main.adoc"), "= Doc\n\nBody.").expect("write adoc");
-        let sheet = dir.canonicalize().expect("canonicalize").join("theme.css");
+        let sheet = dir.join("theme.css");
         std::fs::write(&sheet, "body { color: teal; }").expect("write css");
 
         for mode in [SafeMode::Unsafe, SafeMode::Safe, SafeMode::Server] {
