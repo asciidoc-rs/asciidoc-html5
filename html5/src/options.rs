@@ -1651,7 +1651,11 @@ mod tests {
         let doc = crate::load_with(source, &options);
 
         assert_eq!(doc.warnings().count(), 0);
-        assert_eq!(doc.attribute_value("toc").as_str(), Some("right"));
+
+        // As in Asciidoctor, a side given through `toc` ends up in
+        // `toc-position`, and `toc` itself becomes empty.
+        assert_eq!(doc.attribute_value("toc").as_str(), Some(""));
+        assert_eq!(doc.attribute_value("toc-position").as_str(), Some("right"));
         assert!(doc.is_attribute_set("sectnums"));
         assert!(!doc.is_attribute_set("icons"));
     }

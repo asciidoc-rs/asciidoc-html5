@@ -3687,7 +3687,9 @@ impl<'a> Renderer<'a> {
     /// [`dlist_entries`] regroups them into Asciidoctor's `[terms, dd]` pairs
     /// before rendering.
     fn dlist<'src>(&mut self, block: &'src Block<'src>, list: &'src ListBlock<'src>) {
-        let style = block.declared_style();
+        // The resolved style also covers a named `[style=horizontal]`, which
+        // Asciidoctor treats like the positional form here.
+        let style = block.resolved_style();
         let entries = dlist_entries(list);
 
         match style {
@@ -7046,6 +7048,21 @@ mod tests {
              <td class=\"hdlist1\">\nCPU\n</td>\n\
              <td class=\"hdlist2\">\n<p>brain</p>\n</td>\n</tr>\n</table>\n</div>"
         ));
+    }
+
+    #[test]
+    fn description_list_accepts_a_named_style() {
+        for style in ["horizontal", "qanda", "glossary"] {
+            let named = convert(&format!("[style={style}]\nCPU:: brain"));
+            assert_eq!(named, convert(&format!("[{style}]\nCPU:: brain")));
+            assert_ne!(named, convert("CPU:: brain"));
+        }
+
+        // A positional style wins over a named one.
+        assert_eq!(
+            convert("[horizontal,style=qanda]\nCPU:: brain"),
+            convert("[horizontal]\nCPU:: brain")
+        );
     }
 
     #[test]
