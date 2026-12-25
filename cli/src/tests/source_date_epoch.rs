@@ -14,10 +14,12 @@
 use std::time::{Duration, UNIX_EPOCH};
 
 use asciidoc_html5::ReferenceTime;
+use chrono::{FixedOffset, Utc};
 use clap::Parser as _;
 
 use crate::{
-    resolve_source_date_epoch, run_with_streams_using, unix_seconds, Cli, TEST_STDIN_NOT_A_TERMINAL,
+    reference_time_in, resolve_source_date_epoch, run_with_streams_using, unix_seconds, Cli,
+    TEST_STDIN_NOT_A_TERMINAL,
 };
 
 // `unix_seconds` counts forward from the Unix epoch for a later instant.
@@ -45,6 +47,35 @@ fn unix_seconds_is_negative_before_the_epoch() {
     // Fractional instants floor down: -0.5s -> -1, -1.5s -> -2.
     assert_eq!(unix_seconds(UNIX_EPOCH - Duration::from_millis(500)), -1);
     assert_eq!(unix_seconds(UNIX_EPOCH - Duration::from_millis(1_500)), -2);
+}
+
+// An instant is given in the wall-clock time of the zone, which can fall on
+// another date than in UTC.
+#[test]
+fn reference_time_is_local_to_the_zone() {
+    // 2026-03-01 02:30:00 UTC.
+    let seconds = 1_772_332_200;
+    let west = FixedOffset::west_opt(8 * 3600).expect("a valid offset");
+    assert_eq!(
+        reference_time_in(&west, seconds),
+        ReferenceTime::from_local(2026, 2, 28, 18, 30, 0, -8 * 3600)
+    );
+    let east = FixedOffset::east_opt(5 * 3600 + 1800).expect("a valid offset");
+    assert_eq!(
+        reference_time_in(&east, seconds),
+        ReferenceTime::from_local(2026, 3, 1, 8, 0, 0, 5 * 3600 + 1800)
+    );
+    assert_eq!(
+        reference_time_in(&Utc, seconds),
+        ReferenceTime::from_unix_timestamp(seconds)
+    );
+
+    // A year that `chrono` cannot represent falls back to UTC.
+    let far = 100_000_000_000_000;
+    assert_eq!(
+        reference_time_in(&west, far),
+        ReferenceTime::from_unix_timestamp(far)
+    );
 }
 
 // A valid raw value resolves to exactly its instant. `1234123412` is

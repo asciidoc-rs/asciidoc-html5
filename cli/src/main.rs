@@ -25,6 +25,7 @@ use asciidoc_parser::{
     parser::SourceLine,
     warnings::{Warning, WarningKind, WarningSeverity},
 };
+use chrono::{Datelike, Local, Offset, TimeZone, Timelike};
 use clap::{
     builder::{OsStringValueParser, TypedValueParser},
     ArgMatches, Args, CommandFactory, FromArgMatches, Parser,
@@ -771,9 +772,8 @@ fn run_with_streams_using(
     }
 
     // Absent a pinned `SOURCE_DATE_EPOCH`, each file input's modification time
-    // seeds its `doc*` attributes; standard input has no mtime, so it falls
-    // through to the wall clock.
-    let seed_input_mtime = source_date_epoch.is_none();
+    // seeds its `doc*` attributes, and the current time seeds the rest.
+    let seed_clock = source_date_epoch.is_none();
 
     let reporter = WarningReporter::from_cli(cli)?;
 
@@ -839,7 +839,7 @@ fn run_with_streams_using(
             source,
             &input_paths,
             &input_ids,
-            seed_input_mtime,
+            seed_clock,
             &reporter,
             stdin,
             stdout,
@@ -857,8 +857,9 @@ fn run_with_streams_using(
 /// The shared `base_options` are cloned and the source's own base directory and
 /// input file are applied, so a file's top-level `include::` targets resolve
 /// against its own directory and each file gets its own derived output name.
-/// When `seed_input_mtime` is set (no `SOURCE_DATE_EPOCH` pinned the clock), a
-/// file source's modification time seeds its `doc*` date/time attributes.
+/// When `seed_clock` is set (no `SOURCE_DATE_EPOCH` pinned the clock), the
+/// current time and a file source's modification time seed its date/time
+/// attributes.
 ///
 /// `input_paths` and `input_ids` describe the same set of inputs two ways:
 /// `input_paths` drives the up-front, best-effort path check below, while
@@ -874,7 +875,7 @@ fn convert_source(
     source: &InputSource,
     input_paths: &[PathBuf],
     input_ids: &[FileId],
-    seed_input_mtime: bool,
+    seed_clock: bool,
     reporter: &WarningReporter,
     stdin: &mut dyn Read,
     stdout: &mut dyn Write,
@@ -883,11 +884,14 @@ fn convert_source(
     let input = source.file();
     let mut options = apply_base_dir(cli, base_options.clone(), input)?;
 
-    // Seed the `doc*` date/time attributes from the input file's modification
-    // time, matching Asciidoctor's `input_mtime`. Skipped when a
-    // `SOURCE_DATE_EPOCH` already pinned the clock (it takes precedence), and
-    // for standard input, which has no file to stat.
-    if seed_input_mtime {
+    // Seed the date/time attributes from the current time and, for the `doc*`
+    // family, from the input file's modification time, matching Asciidoctor's
+    // `input_mtime`. Standard input has no file to stat, so its `doc*`
+    // attributes follow the current time. Skipped when a `SOURCE_DATE_EPOCH`
+    // already pinned the clock (it takes precedence).
+    if seed_clock {
+        options =
+            options.reference_time(reference_time_in(&Local, unix_seconds(SystemTime::now())));
         if let Some(mtime) = input.and_then(input_file_mtime) {
             options = options.input_mtime(mtime);
         }
@@ -1852,22 +1856,41 @@ fn source_date_epoch_error(value: &str) -> io::Error {
 
 /// Reads `path`'s modification time as a [`ReferenceTime`] that seeds the
 /// `doc*` document attributes (`docdate`, `doctime`, `docdatetime`, `docyear`),
-/// matching Asciidoctor's `input_mtime`.
+/// matching Asciidoctor's `input_mtime`. Like Asciidoctor, it gives the time in
+/// the local time zone.
 ///
-/// The time is read as UTC: this toolchain carries no timezone database, so the
-/// computed `doctime`/`docdatetime` print a `UTC` zone rather than a local
-/// offset — the same convention `asciidoc-parser` uses for an unpinned clock.
 /// Returns `None` when the file's metadata or modification time is unavailable,
 /// leaving the `doc*` attributes to fall back to the wall clock.
 fn input_file_mtime(path: &Path) -> Option<ReferenceTime> {
     let modified = fs::metadata(path).ok()?.modified().ok()?;
 
-    Some(ReferenceTime::from_unix_timestamp(unix_seconds(modified)))
+    Some(reference_time_in(&Local, unix_seconds(modified)))
+}
+
+/// The instant `seconds` after the Unix epoch in `zone`, with the UTC offset
+/// that is in effect there at that instant.
+///
+/// The library and `asciidoc-parser` have no time zone data, so they read the
+/// clock as UTC. The CLI resolves the zone for them.
+fn reference_time_in<Tz: TimeZone>(zone: &Tz, seconds: i64) -> ReferenceTime {
+    let Some(local) = zone.timestamp_opt(seconds, 0).single() else {
+        // The year is out of the range that `chrono` supports.
+        return ReferenceTime::from_unix_timestamp(seconds);
+    };
+
+    ReferenceTime::from_local(
+        local.year().into(),
+        local.month(),
+        local.day(),
+        local.hour(),
+        local.minute(),
+        local.second(),
+        local.offset().fix().local_minus_utc(),
+    )
 }
 
 /// Whole seconds from the Unix epoch to `time`, negative for an instant before
-/// it (a source file whose modification time predates 1970). Split out from
-/// [`input_file_mtime`] so the sign handling can be unit-tested without a file.
+/// it (a source file whose modification time predates 1970).
 fn unix_seconds(time: SystemTime) -> i64 {
     match time.duration_since(UNIX_EPOCH) {
         Ok(delta) => delta.as_secs() as i64,
