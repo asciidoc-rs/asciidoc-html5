@@ -24,8 +24,7 @@ track_file!("ref/asciidoctor/docs/modules/api/pages/sourcemap.adoc");
 // * The file/line split is recovered differently. `span().line()` is the line
 //   in the preprocessed source; `Document::source_map().original_file_and_line`
 //   maps that back to a `SourceLine { file, line }` -- the counterpart to the
-//   Cursor's `path`/`lineno`, with `None` standing in for a string input's
-//   `nil` file.
+//   Cursor's `path`/`lineno`, including its `<stdin>` for a string input.
 //
 // One behavioral divergence is called out where it appears below: a block's
 // span begins at its first *metadata* line (an anchor/attrlist above the
@@ -150,9 +149,8 @@ Now that the sourcemap is enabled, your extension can access the source location
 );
 
 // The worked example: the first paragraph of the sample document starts on line
-// 5, which `span().line()` reports. For a string input the source map has no
-// file (the counterpart to the Cursor's `nil` file), so
-// `original_file_and_line` yields a `SourceLine` with no file and line 5.
+// 5, which `span().line()` reports. For a string input the source map names
+// the file `<stdin>`, like the Cursor's `path`.
 #[test]
 fn use_the_sourcemap_reports_the_start_line() {
     verifies!(
@@ -207,10 +205,10 @@ doc.adoc: line 5
     // The paragraph starts on line 5, as the example's output shows.
     assert_eq!(paragraph.span().line(), 5);
 
-    // For a string input there is no file (the Cursor's `nil`); the source map
-    // translates the line to itself with no file.
+    // For a string input the source map translates the line to itself, in a
+    // file named like the Cursor's `path`.
     let origin = doc.source_map().original_file_and_line(5).unwrap();
-    assert_eq!(origin.file, None);
+    assert_eq!(origin.file.as_deref(), Some("<stdin>"));
     assert_eq!(origin.line, 5);
 }
 

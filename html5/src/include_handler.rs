@@ -77,9 +77,9 @@ use asciidoc_parser::{
 #[derive(Debug)]
 pub(crate) struct FsIncludeFileHandler {
     /// The base directory: the anchor for relative targets and, when jailed,
-    /// the boundary reads may not cross. Expected to be absolute and
-    /// canonical, so the jailed symlink-containment check (which compares a
-    /// canonicalized path against it) is sound.
+    /// the boundary reads may not cross. Expected to be absolute. It may
+    /// contain symbolic links, which [`confined_target`] resolves for its
+    /// containment check.
     base_dir: PathBuf,
 
     /// The safe mode in force, which decides whether resolution is jailed.
@@ -102,8 +102,7 @@ impl FsIncludeFileHandler {
     }
 
     /// Sets the directory of the primary document, which need not be the base
-    /// directory. Expected to be absolute and canonical, like the base
-    /// directory.
+    /// directory. Expected to be absolute, like the base directory.
     ///
     /// A directory outside the jail is ignored, because the includes in the
     /// primary document itself then resolve against the base directory.
@@ -117,8 +116,8 @@ impl FsIncludeFileHandler {
     /// Resolves the include `target` — as written in the directive of the file
     /// named by `source` — to a filesystem path.
     ///
-    /// `source` is the path of the including file: the primary document's path
-    /// for a top-level include, or an included file's path relative to the
+    /// `source` is the path of the including file: the primary document's base
+    /// name for a top-level include, or an included file's path relative to the
     /// primary document for a nested one. Its directory is the starting point
     /// for a relative `target`; when `source` is `None` the base directory is
     /// used.
@@ -347,9 +346,9 @@ pub(crate) fn read_confined_bytes(
 /// `None` when the jail forbids it.
 ///
 /// Under a jailed safe mode (`safe`/`server`) the real path is canonicalized
-/// (following symlinks) and must remain within `base_dir`; a path that does not
-/// resolve or escapes the jail yields `None`, which callers report as a
-/// "not found" outcome. Under `unsafe` there is no jail and `path` is used
+/// (following symlinks) and must remain within the real `base_dir`; a path that
+/// does not resolve or escapes the jail yields `None`, which callers report as
+/// a "not found" outcome. Under `unsafe` there is no jail and `path` is used
 /// as-is. Shared by the UTF-8 ([`read_confined`]) and raw-byte
 /// ([`read_confined_bytes`]) reads.
 fn confined_target(base_dir: &Path, safe: SafeMode, path: &Path) -> Option<PathBuf> {
@@ -366,7 +365,8 @@ fn confined_target(base_dir: &Path, safe: SafeMode, path: &Path) -> Option<PathB
     // exist. Either way the resource is unavailable, which reads as "not
     // found".
     let real = path.canonicalize().ok()?;
-    real.starts_with(base_dir).then_some(real)
+    let real_base = base_dir.canonicalize().ok()?;
+    real.starts_with(real_base).then_some(real)
 }
 
 /// Reads `path` as UTF-8 text, classifying failure the way Asciidoctor does: a

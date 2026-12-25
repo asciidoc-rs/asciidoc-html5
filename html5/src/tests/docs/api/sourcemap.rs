@@ -164,8 +164,9 @@ includes are spliced in. To recover the original file and line, pass that line t
 https://docs.rs/asciidoc-parser/latest/asciidoc_parser/parser/struct.SourceMap.html[`Document::source_map`]
 and call `original_file_and_line`. It returns a
 https://docs.rs/asciidoc-parser/latest/asciidoc_parser/parser/struct.SourceLine.html[`SourceLine`],
-whose `file` field is the include's path (or `None` for the top-level input) and
-whose `line` field is the 1-based line within that file.
+whose `file` field is the include's path (or, for the top-level input, its base
+name, or `<stdin>` for a source string) and whose `line` field is the 1-based
+line within that file.
 
 Include resolution runs only outside the most restrictive safe modes, so load the
 file under `SafeMode::Safe` (the counterpart to Asciidoctor's `safe: :safe`):

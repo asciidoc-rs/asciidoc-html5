@@ -31,8 +31,10 @@ use asciidoc_parser::{
 };
 
 use crate::{
-    attributes::resolve_alias, docinfo_handler::FsDocinfoFileHandler,
-    include_handler::FsIncludeFileHandler, svg_file_handler::FsSvgFileHandler,
+    attributes::resolve_alias,
+    docinfo_handler::FsDocinfoFileHandler,
+    include_handler::{normalize, FsIncludeFileHandler},
+    svg_file_handler::FsSvgFileHandler,
 };
 
 /// Options for an intrinsic attribute that is locked against the document and
@@ -48,6 +50,10 @@ const SILENT_API_ONLY: IntrinsicAttributeOptions =
 /// `ifdef::asciidoctor-version[]` then behave as they would under that
 /// Asciidoctor.
 const ASCIIDOCTOR_COMPAT_VERSION: &str = "2.0.26";
+
+/// The name by which messages refer to a document that has no file, matching
+/// Asciidoctor. It applies to a source string as well as to standard input.
+const UNNAMED_DOCUMENT: &str = "<stdin>";
 
 /// The options to supply to a conversion from outside the document source: a
 /// set of document attributes and the [safe mode](SafeMode).
@@ -282,13 +288,26 @@ impl IncludeFileHandler for DynIncludeFileHandler {
     }
 }
 
-/// Delegates to a caller-supplied [`DocinfoFileHandler`] trait object stored in
-/// [`Options`]. See the note above [`DynIncludeFileHandler`].
+/// Delegates to a [`DocinfoFileHandler`] trait object, either supplied by the
+/// caller and stored in [`Options`] or this crate's own, after refusing the
+/// private docinfo of a document without a file. See the note above
+/// [`DynIncludeFileHandler`].
 #[derive(Clone, Debug)]
 struct DynDocinfoFileHandler(Arc<dyn DocinfoFileHandler + Send + Sync>);
 
 impl DocinfoFileHandler for DynDocinfoFileHandler {
     fn resolve_docinfo(&self, context: &DocinfoContext<'_>) -> Option<String> {
+        // The parser derives the name of a private docinfo file from the name
+        // of the document. `<stdin>` is only a label, so a document without a
+        // file has no private docinfo.
+        if context
+            .file_name()
+            .strip_prefix(UNNAMED_DOCUMENT)
+            .is_some_and(|rest| rest.starts_with("-docinfo"))
+        {
+            return None;
+        }
+
         self.0.resolve_docinfo(context)
     }
 }
@@ -483,12 +502,19 @@ impl Options {
 
     /// Sets the path of the primary document.
     ///
-    /// This names the document in diagnostics, anchors the resolution of its
-    /// top-level `include::` directives (a relative include target resolves
+    /// This names the document in diagnostics and in the text that replaces an
+    /// unresolved `include::` directive (by its base name only, so that neither
+    /// depends on where the file is), anchors the resolution of its top-level
+    /// `include::` directives (a relative include target resolves
     /// against this file's directory), and provides the `docname` from which
     /// *private* docinfo file names are built (`<docname>-docinfo.html`, …).
     /// When [`base_dir`](Self::base_dir) is unset, this file's directory also
     /// becomes the base directory.
+    ///
+    /// The path is made absolute without resolving symbolic links, so a link
+    /// is treated as a file in its own right: `docname`, `docfile`, and
+    /// relative includes follow the link's name and directory, not its
+    /// target's. Without a primary document, messages use the name `<stdin>`.
     ///
     /// [`convert_file_with`](crate::convert_file_with) sets this automatically
     /// from the path it reads; callers that convert already-read source with
@@ -627,6 +653,12 @@ impl Options {
     /// ([`docinfo_file_handler`](Self::docinfo_file_handler),
     /// [`svg_file_handler`](Self::svg_file_handler)) install unless those are
     /// likewise overridden.
+    ///
+    /// For a directive in the primary document,
+    /// [`IncludeContext::source`] is the base name of the
+    /// [`input_file`](Self::input_file), or `<stdin>` without one. For a
+    /// directive in an included file, it is that file's path relative to the
+    /// primary document.
     ///
     /// The parser converts `include::` directives to links (without
     /// consulting any handler) under [`SafeMode::Secure`] and above, so a
@@ -949,7 +981,7 @@ impl Options {
         let docfile_source = self.last_value("docfile").map(str::to_owned).or_else(|| {
             self.primary_file
                 .as_deref()
-                .map(|path| canonicalize_or(path).to_string_lossy().into_owned())
+                .map(|path| absolute(path).to_string_lossy().into_owned())
         });
         if let Some(source) = &docfile_source {
             // `docfile` names the source document; `Server` and above trim it
@@ -1055,11 +1087,16 @@ impl Options {
             SILENT_API_ONLY,
         );
 
+        // Name the document in warnings and in the text that replaces an
+        // unresolved include. Only the base name is used, as in Asciidoctor:
+        // a full path would make the output depend on the machine, and would
+        // reveal the host location that `Server` and above conceal.
+        let name = docfile_source.as_deref().map(file_basename);
+        parser = parser.with_primary_file_name(name.as_deref().unwrap_or(UNNAMED_DOCUMENT));
+
         // Anchor filesystem-relative resources: `include::` targets, docinfo
         // files, and SVG images embedded inline (`opts=inline`, both the inline
-        // `image:` and block `image::` forms). Naming the primary file lets the
-        // parser resolve top-level includes against that file's directory and
-        // derive the `docname` for private docinfo; supplying a base directory
+        // `image:` and block `image::` forms). Supplying a base directory
         // (given directly or derived from the primary file) installs the
         // filesystem include, docinfo, and SVG handlers, each confined by the
         // safe mode. Under `secure` the parser converts includes to links,
@@ -1074,9 +1111,6 @@ impl Options {
         // two — a caller resolving includes through, say, a content catalog
         // can still get filesystem-backed docinfo and SVG resolution from a
         // base directory, or replace any subset of the three.
-        if let Some(primary) = &self.primary_file {
-            parser = parser.with_primary_file_name(canonicalize_or(primary).to_string_lossy());
-        }
         let base_dir = self.effective_base_dir();
         match (&self.include_file_handler, &base_dir) {
             (Some(handler), _) => {
@@ -1085,7 +1119,7 @@ impl Options {
             (None, Some(base)) => {
                 let mut handler = FsIncludeFileHandler::new(base.clone(), mode);
                 if let Some(primary) = &self.primary_file {
-                    if let Some(dir) = canonicalize_or(primary).parent() {
+                    if let Some(dir) = absolute(primary).parent() {
                         handler = handler.with_document_dir(dir);
                     }
                 }
@@ -1098,8 +1132,8 @@ impl Options {
                 parser = parser.with_docinfo_file_handler(DynDocinfoFileHandler(handler.clone()));
             }
             (None, Some(base)) => {
-                parser =
-                    parser.with_docinfo_file_handler(FsDocinfoFileHandler::new(base.clone(), mode));
+                let handler = Arc::new(FsDocinfoFileHandler::new(base.clone(), mode));
+                parser = parser.with_docinfo_file_handler(DynDocinfoFileHandler(handler));
             }
             (None, None) => {}
         }
@@ -1143,17 +1177,18 @@ impl Options {
     /// failing that, a caller-supplied `docdir` attribute (Asciidoctor's
     /// `-a docdir=…`) seeds the base directory, so a piped or string document
     /// with no file on disk can still resolve relative `include::` targets;
-    /// failing both, the primary file's directory is used (an empty directory
-    /// component — a bare file name — means the current directory). The result
-    /// is canonicalized when it exists on disk, so the handler's jail
-    /// comparisons and the primary file's name share one absolute form.
+    /// failing both, the primary file's directory is used. The result
+    /// is absolute, but keeps any symbolic links as given, like Asciidoctor's:
+    /// it is what `{docdir}` reports and what paths resolve against. Whether a
+    /// read stays inside it is checked against its real location, when the read
+    /// is made.
     ///
     /// `-B` outranking `docdir` mirrors Asciidoctor, which resolves the base
     /// directory from the `base_dir` option first and only falls back to the
     /// `docdir` attribute when that option is absent.
     pub(crate) fn effective_base_dir(&self) -> Option<PathBuf> {
         if let Some(base) = &self.base_dir {
-            return Some(canonicalize_or(base));
+            return Some(absolute(base));
         }
 
         // With no explicit base directory, an explicitly set `docdir` attribute
@@ -1162,15 +1197,11 @@ impl Options {
         // fixing include resolution when piping (`-a docdir=/abs/dir`), which
         // Asciidoctor treats as equivalent to `-B /abs/dir`.
         if let Some(docdir) = self.last_value("docdir") {
-            return Some(canonicalize_or(Path::new(docdir)));
+            return Some(absolute(Path::new(docdir)));
         }
 
         let primary = self.primary_file.as_deref()?;
-        let dir = primary
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        Some(canonicalize_or(dir))
+        absolute(primary).parent().map(Path::to_path_buf)
     }
 
     /// Whether any recorded directive names `name` (already lowercased). Used
@@ -1321,35 +1352,16 @@ fn document_name(path: &str, suffix: &str) -> String {
     base
 }
 
-/// Resolves `path` to an absolute form for anchoring the include and docinfo
-/// handlers.
+/// Makes `path` absolute against the current directory and folds its `.` and
+/// `..` components, without resolving symbolic links — Ruby's
+/// `File.absolute_path`, which Asciidoctor applies to the input file.
 ///
-/// When `path` exists on disk it is canonicalized, so the handlers' jail
-/// comparisons — which test a canonicalized (absolute) target against the base
-/// directory — sit on the same footing as the paths the parser reports. When it
-/// does not exist (so `canonicalize` fails), it is instead made absolute
-/// against the process's current directory; only when even that is unavailable
-/// is it returned as given. Keeping the result absolute upholds
-/// [`FsIncludeFileHandler`](crate::include_handler::FsIncludeFileHandler)'s
-/// invariant that the base directory is absolute, so a relative `base_dir` or
-/// `docdir` that names a directory not present on disk cannot leave the
-/// handlers with a relative jail root.
-fn canonicalize_or(path: &Path) -> PathBuf {
-    path.canonicalize()
-        .ok()
-        .or_else(|| absolutize(path))
-        .unwrap_or_else(|| path.to_path_buf())
-}
-
-/// Makes `path` absolute by joining a relative one onto the current directory,
-/// or returns `None` when the current directory cannot be determined. An
-/// already-absolute path is returned unchanged.
-fn absolutize(path: &Path) -> Option<PathBuf> {
-    if path.is_absolute() {
-        Some(path.to_path_buf())
-    } else {
-        std::env::current_dir().ok().map(|cwd| cwd.join(path))
-    }
+/// The path need not exist. It is returned as given only when it cannot be made
+/// absolute, because it is empty or the current directory is unavailable.
+fn absolute(path: &Path) -> PathBuf {
+    std::path::absolute(path)
+        .map(|path| normalize(&path))
+        .unwrap_or_else(|_| path.to_path_buf())
 }
 
 #[cfg(test)]
@@ -2032,7 +2044,7 @@ mod tests {
     // empty `docdir`, matching Asciidoctor.
 
     /// Creates a temp directory named after `tag` containing an empty
-    /// `main.adoc`, returning the directory and the file both in the canonical
+    /// `main.adoc`, returning the directory and the file both in the absolute
     /// form `apply` records them in.
     fn docpath_scratch(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
         let dir =
@@ -2040,7 +2052,7 @@ mod tests {
         std::fs::create_dir_all(&dir).expect("create scratch dir");
         let file = dir.join("main.adoc");
         std::fs::write(&file, "").expect("write scratch file");
-        (super::canonicalize_or(&dir), super::canonicalize_or(&file))
+        (super::absolute(&dir), super::absolute(&file))
     }
 
     #[test]
@@ -2092,6 +2104,156 @@ mod tests {
         assert!(html.contains("<p>file=main.adoc dir=</p>"), "{html}");
         assert!(!html.contains(&dir.display().to_string()), "{html}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // The text that replaces an unresolved include names the document by its
+    // base name in every mode that reads includes, so it does not reveal the
+    // directory that `Server` conceals (#402).
+    #[test]
+    fn an_unresolved_include_names_the_document_by_its_base_name() {
+        let (dir, file) = docpath_scratch("unresolved");
+
+        for mode in [SafeMode::Unsafe, SafeMode::Safe, SafeMode::Server] {
+            let options = Options::new().safe_mode(mode).input_file(file.clone());
+            let source = "include::nope.adoc[]";
+
+            assert_eq!(
+                crate::convert_with(source, &options).trim_end(),
+                "<div class=\"paragraph\">\n<p>Unresolved directive in main.adoc - \
+                 include::nope.adoc[]</p>\n</div>",
+                "{mode:?}"
+            );
+
+            let document = crate::load_with(source, &options);
+            let warning = document.warnings().next().expect("a warning");
+            assert_eq!(
+                document.origin_of(warning.location).file,
+                Some("main.adoc"),
+                "{mode:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // A document without a file is called `<stdin>` in messages, but that is
+    // not a `docname`, so no private docinfo is looked up for it.
+    #[test]
+    fn a_document_without_a_file_has_no_private_docinfo() {
+        #[derive(Debug)]
+        struct EchoHandler;
+
+        impl asciidoc_parser::parser::DocinfoFileHandler for EchoHandler {
+            fn resolve_docinfo(
+                &self,
+                context: &asciidoc_parser::parser::DocinfoContext<'_>,
+            ) -> Option<String> {
+                Some(format!("<!-- asked for {} -->", context.file_name()))
+            }
+        }
+
+        let options = Options::new()
+            .safe_mode(SafeMode::Safe)
+            .docinfo_file_handler(EchoHandler);
+        let source = "= Doc\n:docinfo: shared,private\n\n{docname}";
+
+        let html = convert_with(source, &options);
+        assert!(html.contains("asked for docinfo.html"), "{html}");
+        assert!(!html.contains("stdin"), "{html}");
+        assert!(html.contains("<p>{docname}</p>"), "{html}");
+
+        let html = convert_with(source, &options.input_file("guide.adoc"));
+        assert!(html.contains("asked for guide-docinfo.html"), "{html}");
+    }
+
+    // A symbolic link given as the input file is a document in its own right:
+    // its name and directory are used, not its target's (#410).
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_input_file_is_not_resolved_to_its_target() {
+        let (dir, _) = docpath_scratch("symlinked-file");
+        let (real, work) = (dir.join("real"), dir.join("work"));
+        for (sub, text) in [(&real, "part from real"), (&work, "part from work")] {
+            std::fs::create_dir_all(sub).expect("create dir");
+            std::fs::write(sub.join("part.adoc"), text).expect("write part");
+        }
+        std::fs::write(
+            real.join("doc.adoc"),
+            "= Doc\n:docinfo: private\n\nname={docname} file={docfile} dir={docdir}\n\n\
+             include::part.adoc[]\n",
+        )
+        .expect("write doc");
+        std::fs::write(real.join("doc-docinfo.html"), "<!-- target -->").expect("write docinfo");
+        std::fs::write(work.join("doc-docinfo.html"), "<!-- target -->").expect("write docinfo");
+        std::fs::write(work.join("alias-docinfo.html"), "<!-- link -->").expect("write docinfo");
+        let alias = work.join("alias.adoc");
+        std::os::unix::fs::symlink("../real/doc.adoc", &alias).expect("create symlink");
+
+        for mode in [SafeMode::Unsafe, SafeMode::Safe] {
+            let html = crate::convert_file_with(&alias, &Options::new().safe_mode(mode))
+                .expect("convert file");
+
+            let expected = format!(
+                "<p>name=alias file={} dir={}</p>",
+                alias.display(),
+                work.display()
+            );
+            assert!(html.contains(&expected), "{mode:?}: {html}");
+            assert!(html.contains("<p>part from work</p>"), "{mode:?}: {html}");
+            assert!(html.contains("<!-- link -->"), "{mode:?}: {html}");
+            assert!(!html.contains("<!-- target -->"), "{mode:?}: {html}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // The base directory keeps a symbolic link in its path. The jail compares
+    // real locations, so it neither refuses files inside such a directory nor
+    // lets a read out of it.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_base_directory_still_confines_reads() {
+        let (dir, _) = docpath_scratch("symlinked-dir");
+        let _ = std::fs::remove_dir_all(&dir);
+        let real = dir.join("elsewhere/real");
+        std::fs::create_dir_all(&real).expect("create dir");
+        std::fs::write(real.join("part.adoc"), "inside").expect("write part");
+        std::fs::write(dir.join("elsewhere/secret.adoc"), "outside").expect("write secret");
+        std::fs::write(dir.join("sibling.adoc"), "beside the link").expect("write sibling");
+        std::os::unix::fs::symlink("../secret.adoc", real.join("leak.adoc"))
+            .expect("create symlink");
+        let source = "{docdir}\n\ninclude::part.adoc[]\n\ninclude::{docdir}/part.adoc[]\n\n\
+                      include::leak.adoc[]\n\ninclude::../sibling.adoc[]\n";
+        std::fs::write(real.join("doc.adoc"), source).expect("write doc");
+        let link = dir.join("link");
+        std::os::unix::fs::symlink("elsewhere/real", &link).expect("create symlink");
+
+        let convert = |mode| {
+            crate::convert_file_with(link.join("doc.adoc"), &Options::new().safe_mode(mode))
+                .expect("convert file")
+        };
+
+        let html = convert(SafeMode::Safe);
+        assert!(
+            html.contains(&format!("<p>{}</p>", link.display())),
+            "{html}"
+        );
+        assert_eq!(html.matches("<p>inside</p>").count(), 2, "{html}");
+        assert!(!html.contains("<p>outside</p>"), "{html}");
+        assert!(!html.contains("<p>beside the link</p>"), "{html}");
+
+        // Without a jail, `..` leads to the directory that holds the link.
+        let html = convert(SafeMode::Unsafe);
+        assert!(html.contains("<p>beside the link</p>"), "{html}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn absolute_folds_dot_segments() {
+        let cwd = std::env::current_dir().expect("cwd");
+        assert_eq!(
+            super::absolute("./no/../doc.adoc".as_ref()),
+            cwd.join("doc.adoc")
+        );
+        assert_eq!(super::absolute("".as_ref()), std::path::PathBuf::new());
     }
 
     #[test]

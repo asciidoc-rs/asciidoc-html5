@@ -1035,9 +1035,6 @@ mod load_tests {
         let file = dir.join("guide.adoc");
         std::fs::write(&file, "= Doc\n\nBody.").expect("write file");
 
-        let canonical_file = file.canonicalize().expect("canonicalize file");
-        let canonical_dir = dir.canonicalize().expect("canonicalize dir");
-
         // Below `Server`, `docfile`/`docdir` are the absolute path and
         // directory, matching Asciidoctor's `load_file` under `safe:
         // :safe`.
@@ -1045,11 +1042,11 @@ mod load_tests {
             .expect("load_file_with");
         assert_eq!(
             doc.attribute_value("docfile"),
-            InterpretedValue::Value(canonical_file.to_string_lossy().into_owned())
+            InterpretedValue::Value(file.to_string_lossy().into_owned())
         );
         assert_eq!(
             doc.attribute_value("docdir"),
-            InterpretedValue::Value(canonical_dir.to_string_lossy().into_owned())
+            InterpretedValue::Value(dir.to_string_lossy().into_owned())
         );
         assert_eq!(
             doc.attribute_value("docname"),

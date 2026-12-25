@@ -794,11 +794,16 @@ fn same_file_error(path: &Path) -> io::Error {
 }
 
 /// The document name to attach to a warning's location line: the input file's
-/// path, or the conventional `<stdin>` when the document was read from standard
-/// input — matching how Asciidoctor labels the source of a diagnostic.
+/// base name, or the conventional `<stdin>` when the document was read from
+/// standard input — matching how Asciidoctor labels the source of a diagnostic.
 fn warning_document_name(input: Option<&Path>) -> String {
     match input {
-        Some(path) => path.display().to_string(),
+        Some(path) => path
+            .file_name()
+            .map(Path::new)
+            .unwrap_or(path)
+            .display()
+            .to_string(),
         None => "<stdin>".to_string(),
     }
 }
@@ -1972,8 +1977,8 @@ impl WarningReporter {
 /// inside include-expanded content that never appears in the document source —
 /// names its file and line directly. Otherwise the warning's source span is
 /// resolved through the document's source map: an `include::`d file reports
-/// that file's name, and the root document (which the map leaves unnamed)
-/// reports `doc_name` — the input path, or `<stdin>`.
+/// that file's name, and the root document reports its base name, or
+/// `<stdin>`. `doc_name` stands in for a location the map leaves unnamed.
 fn warning_location(document: &Document, warning: &Warning<'_>, doc_name: &str) -> (String, usize) {
     if let Some(SourceLine { file, line, .. }) = &warning.origin {
         let file = file.clone().unwrap_or_else(|| doc_name.to_string());
