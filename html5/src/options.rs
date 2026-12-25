@@ -34,7 +34,9 @@ use asciidoc_parser::{
 use crate::{
     attributes::resolve_alias,
     docinfo_handler::FsDocinfoFileHandler,
-    image_file_handler::{FsImageFileHandler, InlineSvgRenderer, PausableImageFileHandler},
+    image_file_handler::{
+        resume_image_file_handler, FsImageFileHandler, InlineSvgRenderer, PausableImageFileHandler,
+    },
     include_handler::{normalize, FsIncludeFileHandler},
     svg_file_handler::FsSvgFileHandler,
 };
@@ -359,6 +361,7 @@ struct DynSvgFileHandler(Arc<dyn SvgFileHandler + Send + Sync>);
 
 impl SvgFileHandler for DynSvgFileHandler {
     fn resolve_svg(&self, context: &SvgContext<'_>) -> Option<String> {
+        resume_image_file_handler();
         self.0.resolve_svg(context)
     }
 }
@@ -3174,6 +3177,36 @@ mod tests {
                 html.contains("<img src=\"other.png\" alt=\"other\">"),
                 "{html}"
             );
+        }
+
+        /// Converts another document to make the SVG.
+        #[derive(Debug)]
+        struct ConvertingSvgHandler;
+
+        impl SvgFileHandler for ConvertingSvgHandler {
+            fn resolve_svg(&self, _context: &SvgContext<'_>) -> Option<String> {
+                let html = crate::convert_with(
+                    "image:known.png[]",
+                    &Options::new()
+                        .safe_mode(SafeMode::Unsafe)
+                        .set("data-uri")
+                        .image_file_handler(CatalogImageHandler),
+                );
+                Some(format!("<svg><foreignObject>{html}</foreignObject></svg>"))
+            }
+        }
+
+        #[test]
+        fn a_custom_svg_handler_can_convert_a_document_with_images() {
+            let html = crate::convert_with(
+                "image:diagram.svg[opts=inline] image:known.png[]",
+                &Options::new()
+                    .safe_mode(SafeMode::Unsafe)
+                    .set("data-uri")
+                    .image_file_handler(CatalogImageHandler)
+                    .svg_file_handler(ConvertingSvgHandler),
+            );
+            assert_eq!(html.matches("base64,Zm9v").count(), 2, "{html}");
         }
 
         #[test]

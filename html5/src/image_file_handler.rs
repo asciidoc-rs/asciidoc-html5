@@ -135,7 +135,17 @@ impl InlineRenderer for InlineSvgRenderer {
     }
 }
 
-/// Holds back the image handler on this thread until dropped.
+/// Lets the image handler resolve images again on this thread.
+///
+/// The parser resolves the image's `src` before it asks the SVG handler for the
+/// file, so by then the image handler need not be held back. A caller's SVG
+/// handler may itself convert a document, whose images must embed as usual.
+pub(crate) fn resume_image_file_handler() {
+    RENDERING_INLINE_SVG.set(false);
+}
+
+/// Holds back the image handler on this thread until dropped, or until
+/// [`resume_image_file_handler`].
 struct PauseGuard;
 
 impl PauseGuard {
@@ -147,6 +157,6 @@ impl PauseGuard {
 
 impl Drop for PauseGuard {
     fn drop(&mut self) {
-        RENDERING_INLINE_SVG.set(false);
+        resume_image_file_handler();
     }
 }
