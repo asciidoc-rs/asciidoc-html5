@@ -7450,6 +7450,14 @@ mod tests {
             let options = options.standalone(true);
             let shown = crate::convert_with("= Doc\n\nBody.", &options);
             assert!(shown.contains("<h1>Doc</h1>"));
+
+            // An entry in the body comes too late to hide it.
+            for entry in [":showtitle!:", ":notitle:"] {
+                let source = format!("= Doc\n\nBody.\n\n{entry}\n\nMore.");
+                let shown = crate::convert_with(&source, &options);
+                assert!(shown.contains("<h1>Doc</h1>"), "{entry}");
+            }
+
             let hidden = crate::convert_with("= Doc\n:notitle:\n\nBody.", &options);
             assert!(!hidden.contains("<h1>"));
 

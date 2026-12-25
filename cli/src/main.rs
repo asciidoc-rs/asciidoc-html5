@@ -612,8 +612,12 @@ fn log(message: impl std::fmt::Display) {
 /// `-h syntax`) or be joined to it (`--help=syntax`, `-h=syntax`, `-hsyntax`).
 /// Only the `syntax` topic is recognized; any other trailing word falls through
 /// to clap, which renders the usage statement (matching Asciidoctor, which
-/// shows usage for an unrecognized topic).
+/// shows usage for an unrecognized topic). An argument after `--` is a file
+/// name, not a flag.
 fn syntax_help_topic(args: &[OsString]) -> bool {
+    let options_end = args.iter().position(|arg| arg == "--");
+    let args = &args[..options_end.unwrap_or(args.len())];
+
     args.iter().enumerate().any(|(i, arg)| {
         // `--help=syntax`, `-h=syntax`, `-hsyntax`: the topic is joined to the
         // flag.
