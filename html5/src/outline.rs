@@ -20,7 +20,7 @@ use asciidoc_parser::{
     Document,
 };
 
-use crate::{attributes::HeaderState, html::escape_attribute, Options};
+use crate::{attributes::HeaderState, html::escape_quote, Options};
 
 /// Options controlling how
 /// [`convert_outline_with`](crate::convert_outline_with) generates the TOC,
@@ -132,7 +132,7 @@ fn outline_level<'src>(
         let level = section.level();
 
         // Escaped like the `id` of the heading, so that the link matches it.
-        let id = escape_attribute(block.id().unwrap_or_default());
+        let id = escape_quote(block.id().unwrap_or_default());
         let title = outline_title(block, section, sectnumlevels);
 
         // A section below the configured depth contributes its own child list;
