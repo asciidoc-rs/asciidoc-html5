@@ -267,6 +267,38 @@ impl<'a> HeaderState<'a> {
         options: &'a Options,
         locked_names: impl FnOnce(&[&Attribute<'_>]) -> HashSet<String>,
     ) -> Self {
+        let mut state = Self::at_header_end(document, options, locked_names);
+        state.restore_empty_asset_uri_scheme();
+        state
+    }
+
+    /// Records that the header sets `asset-uri-scheme` without a value, which
+    /// Asciidoctor reads as an empty scheme.
+    ///
+    /// The parser reports the default, `https`, for such an entry, just as it
+    /// does when nothing sets the attribute.
+    fn restore_empty_asset_uri_scheme(&mut self) {
+        const NAME: &str = "asset-uri-scheme";
+
+        let last_entry = self
+            .document
+            .header()
+            .attributes()
+            .rfind(|entry| entry_name(entry) == NAME);
+
+        if last_entry.is_some_and(|entry| *entry.value() == InterpretedValue::Set)
+            && !self.attributes.is_locked(NAME)
+            && self.attributes.text(NAME).as_deref() == Some("https")
+        {
+            self.attributes.assign(NAME, InterpretedValue::Set);
+        }
+    }
+
+    fn at_header_end(
+        document: &'a Document,
+        options: &'a Options,
+        locked_names: impl FnOnce(&[&Attribute<'_>]) -> HashSet<String>,
+    ) -> Self {
         let mut state = Self {
             document,
             options,
