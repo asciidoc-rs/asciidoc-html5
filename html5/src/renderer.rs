@@ -10398,36 +10398,23 @@ mod tests {
     #[test]
     fn quotes_in_embeds_and_other_lists_are_escaped() {
         let html = convert("video::a\"b/c\"d[vimeo,height=\"1\\\"2\",start=\"3\\\"4\"]");
-        assert!(
-            html.contains(
-                "<iframe height=\"1&quot;2\" src=\"https://player.vimeo.com/video/\
+        assert!(html.contains(
+            "<iframe height=\"1&quot;2\" src=\"https://player.vimeo.com/video/\
                  a&quot;b?h=c&quot;d#at=3&quot;4\""
-            ),
-            "{html}"
-        );
+        ));
 
         let html = convert("video::a\"b[youtube,theme=\"c\\\"d\"]");
-        assert!(
-            html.contains(
-                "src=\"https://www.youtube.com/embed/a&quot;b?rel=0&amp;theme=c&quot;d\""
-            ),
-            "{html}"
-        );
+        assert!(html
+            .contains("src=\"https://www.youtube.com/embed/a&quot;b?rel=0&amp;theme=c&quot;d\""));
 
         let html = convert("video::v.mp4[preload=\"a\\\"b\",end=\"1\\\"2\"]");
-        assert!(
-            html.contains("<video src=\"v.mp4#t=,1&quot;2\" controls preload=\"a&quot;b\">"),
-            "{html}"
-        );
+        assert!(html.contains("<video src=\"v.mp4#t=,1&quot;2\" controls preload=\"a&quot;b\">"));
 
         let html = convert("[x\"y]\n. a");
-        assert!(
-            html.contains("<div class=\"olist x&quot;y\">\n<ol class=\"x&quot;y\">"),
-            "{html}"
-        );
+        assert!(html.contains("<div class=\"olist x&quot;y\">\n<ol class=\"x&quot;y\">"));
 
         let html = convert("[x\"y]\na:: b");
-        assert!(html.contains("<div class=\"dlist x&quot;y\">"), "{html}");
+        assert!(html.contains("<div class=\"dlist x&quot;y\">"));
     }
 
     #[test]
@@ -10436,11 +10423,8 @@ mod tests {
         // entry, but not one in the macro itself. Asciidoctor writes both as
         // they are.
         let html = convert(":u: http://x/v?a=1&b=2\n\nvideo::{u}[]\n\naudio::http://x/v?a=1&b=2[]");
-        assert!(
-            html.contains("<video src=\"http://x/v?a=1&amp;b=2\""),
-            "{html}"
-        );
-        assert!(html.contains("<audio src=\"http://x/v?a=1&b=2\""), "{html}");
+        assert!(html.contains("<video src=\"http://x/v?a=1&amp;b=2\""));
+        assert!(html.contains("<audio src=\"http://x/v?a=1&b=2\""));
     }
 
     #[test]
@@ -10453,10 +10437,7 @@ mod tests {
 
         for (scheme, expected) in [("http", "http:"), ("HTTPS", "HTTPS:"), ("ftp", "https:")] {
             let html = page(scheme, "none");
-            assert!(
-                html.contains(&format!("<script src=\"{expected}//cdnjs.cloudflare.com/")),
-                "{html}"
-            );
+            assert!(html.contains(&format!("<script src=\"{expected}//cdnjs.cloudflare.com/")));
         }
 
         for (eqnums, expected) in [
@@ -10466,10 +10447,7 @@ mod tests {
             ("x", "AMS"),
         ] {
             let html = page("https", eqnums);
-            assert!(
-                html.contains(&format!("autoNumber: \"{expected}\"")),
-                "{html}"
-            );
+            assert!(html.contains(&format!("autoNumber: \"{expected}\"")));
         }
     }
 }
