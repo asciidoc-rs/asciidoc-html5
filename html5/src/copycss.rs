@@ -296,6 +296,23 @@ mod tests {
         assert_eq!(content, DEFAULT_STYLESHEET.trim_end());
     }
 
+    // The parser escapes the `&` of an attribute entry. Asciidoctor names the
+    // directory after that escaped value, and so does this crate. A `stylesdir`
+    // set through the API has no escaped characters.
+    #[test]
+    fn stylesdir_with_an_ampersand_is_used_as_it_is() {
+        let options = Options::new()
+            .safe_mode(SafeMode::Safe)
+            .set("linkcss")
+            .set("copycss");
+        let (dest, _) = plan("= Doc\n:stylesdir: a&b\n\nBody.", &options).expect("a copy");
+        assert_eq!(dest, "a&amp;b/asciidoctor.css");
+
+        let options = options.attribute("stylesdir", "a&b");
+        let (dest, _) = plan("= Doc\n\nBody.", &options).expect("a copy");
+        assert_eq!(dest, "a&b/asciidoctor.css");
+    }
+
     // Under `secure` the stylesheet is linked but never copied, even though the
     // parser sets `copycss` by default and `linkcss` is on — the safe-mode
     // gate, not the attribute, is what suppresses the copy.

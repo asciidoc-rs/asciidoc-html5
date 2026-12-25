@@ -10442,7 +10442,7 @@ mod tests {
         // Each value comes from an attribute entry, where the parser has
         // already escaped the `&`.
         let page = |extra: &str| {
-            convert(&format!(
+            let source = format!(
                 concat!(
                     "= T\n:v: a&b\n:lang: a&b\n:toc: left\n:toc-class: a&b\n:css-signature: a&b\n",
                     ":max-width: a&b\n:linkcss:\n:stylesheet: a&b.css\n:iconsdir: http://x/a&b\n",
@@ -10457,17 +10457,27 @@ mod tests {
                     "image::a.png[float=\"{{v}}\",align=\"{{v}}\",role=\"{{v}}\"]\n",
                 ),
                 extra
-            ))
+            );
+
+            // `Secure`, the default, ignores `icons` and `source-highlighter`.
+            convert_with(&source, &Options::new().safe_mode(SafeMode::Safe))
         };
 
-        for extra in [
-            ":icons:\n:source-highlighter: highlightjs",
-            ":icons: font\n:source-highlighter: prettify",
-        ] {
-            let html = page(extra);
-            assert!(html.contains("a&amp;b"));
-            assert_eq!(html.matches("&amp;amp;").count(), 0);
-        }
+        let html = page(":icons:\n:source-highlighter: highlightjs");
+        assert_eq!(html.matches("&amp;amp;").count(), 0);
+        assert!(html.contains("<img src=\"http://x/a&amp;b/note.png\" alt=\"Note\">"));
+        assert!(html.contains("<td><img src=\"http://x/a&amp;b/callouts/1.png\" alt=\"1\"></td>"));
+        assert!(html.contains("href=\"http://x/a&amp;b/styles/a&amp;b.min.css\""));
+        assert!(html.contains("<script src=\"http://x/a&amp;b/languages/a&amp;b.min.js\">"));
+
+        let html = page(":icons: font\n:source-highlighter: prettify");
+        assert_eq!(html.matches("&amp;amp;").count(), 0);
+        assert!(html.contains("<link rel=\"stylesheet\" href=\"http://x/a&amp;b\">"));
+        assert!(
+            html.contains("<link rel=\"stylesheet\" href=\"http://x/a&amp;b/a&amp;b.min.css\">")
+        );
+        assert!(html.contains("<script src=\"http://x/a&amp;b/run_prettify.min.js\">"));
+        assert!(html.contains("<pre class=\"prettyprint highlight linenums:a&amp;b\">"));
     }
 
     #[test]
