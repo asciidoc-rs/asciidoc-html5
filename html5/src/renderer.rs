@@ -655,18 +655,7 @@ pub(crate) fn resolve_web_path(target: &str, start: &str) -> String {
     // The scheme of a URI, with the slashes after it, is not part of the path.
     // A `target` that is absolute by itself has none, as it starts with a
     // slash.
-    let uri_prefix_len = if looks_like_uri(&joined) {
-        let scheme_end = joined.find(':').map_or(0, |colon| colon + 1);
-        let slashes = joined[scheme_end..]
-            .bytes()
-            .take(2)
-            .take_while(|byte| *byte == b'/')
-            .count();
-        scheme_end + slashes
-    } else {
-        0
-    };
-    let (uri_prefix, path) = joined.split_at(uri_prefix_len);
+    let (uri_prefix, path) = joined.split_at(uri_prefix_len(&joined));
 
     let (root, rest) = if let Some(rest) = path.strip_prefix('/') {
         ("/", rest)
@@ -716,8 +705,7 @@ pub(crate) fn looks_like_uri(value: &str) -> bool {
 /// a web path relative to `imagesdir` — a direct port of
 /// `PathResolver#web_path`: the target is joined onto a non-empty `imagesdir`
 /// (unless it is web-absolute, `/…`), its `.`/`..` segments are collapsed, and
-/// any spaces are percent-encoded. Unlike [`normalize_web_path`], a bare
-/// relative result is *not* prefixed with `./`, matching `web_path`.
+/// any spaces are percent-encoded.
 ///
 /// As with this crate's other web-path helpers, backslashes are posixified
 /// unconditionally (Asciidoctor's `posixify` only does so on Windows), keeping
@@ -730,59 +718,7 @@ fn media_uri(target: &str, imagesdir: &str) -> String {
         return target.replace(' ', "%20");
     }
 
-    // Posixify both (Asciidoctor works in forward-slash web paths), then join
-    // the target onto `imagesdir` unless the target is itself web-absolute
-    // (`/…`), which ignores the asset directory.
-    let target = target.replace('\\', "/");
-    let dir = imagesdir.replace('\\', "/");
-
-    let joined = if dir.is_empty() || target.starts_with('/') {
-        target
-    } else if dir.ends_with('/') {
-        format!("{dir}{target}")
-    } else {
-        format!("{dir}/{target}")
-    };
-
-    // A URI asset directory (e.g. an `imagesdir` set to `https://cdn/images`)
-    // makes the joined path a URI. Its prefix is lifted off before the segments
-    // are resolved and restored after, the way `web_path` does it.
-    let (uri_prefix, path) = joined.split_at(uri_prefix_len(&joined));
-
-    // Partition off the root the way `web_path` does: `/…` (web root) and `./…`
-    // keep their prefix, and every other relative path has *no* root prefix.
-    let (root, rest) = if let Some(rest) = path.strip_prefix('/') {
-        ("/", rest)
-    } else if let Some(rest) = path.strip_prefix("./") {
-        ("./", rest)
-    } else {
-        ("", path)
-    };
-
-    // Empty segments are kept, so `//host/path` and `sub//a.png` survive. Only
-    // trailing ones are dropped, as Ruby's `String#split` does.
-    let mut segments: Vec<&str> = Vec::new();
-    for segment in rest.trim_end_matches('/').split('/') {
-        match segment {
-            "." => {}
-            ".." => match segments.last() {
-                // Pop the previous segment.
-                Some(&last) if last != ".." => {
-                    segments.pop();
-                }
-
-                // A leading `..` at the web root has nowhere to go; drop it.
-                // Below the root, it is kept as a relative step.
-                None if root == "/" => {}
-                _ => segments.push(".."),
-            },
-            other => segments.push(other),
-        }
-    }
-
-    // Spaces in the resolved path are percent-encoded, matching `web_path`.
-    let resolved = format!("{root}{}", segments.join("/")).replace(' ', "%20");
-    format!("{uri_prefix}{resolved}")
+    web_path(target, imagesdir)
 }
 
 /// The length of the URI prefix that `value` starts with (its scheme, colon,

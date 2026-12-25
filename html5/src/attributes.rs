@@ -249,32 +249,7 @@ impl<'a> HeaderState<'a> {
     /// not set, whose value at the end of the header is the one from the
     /// options.
     pub(crate) fn new(document: &'a Document, options: &'a Options) -> Self {
-        let mut state = Self::with_locks(document, options, |_| options.locked_names());
-        state.restore_empty_asset_uri_scheme();
-        state
-    }
-
-    /// Records that the header sets `asset-uri-scheme` without a value, which
-    /// Asciidoctor reads as an empty scheme.
-    ///
-    /// The parser reports the default, `https`, for such an entry, just as it
-    /// does when nothing sets the attribute. It also does so when the API locks
-    /// the attribute to `https`, so this needs the names that are locked.
-    fn restore_empty_asset_uri_scheme(&mut self) {
-        const NAME: &str = "asset-uri-scheme";
-
-        let last_entry = self
-            .document
-            .header()
-            .attributes()
-            .rfind(|entry| entry_name(entry) == NAME);
-
-        if last_entry.is_some_and(|entry| *entry.value() == InterpretedValue::Set)
-            && !self.attributes.is_locked(NAME)
-            && self.attributes.text(NAME).as_deref() == Some("https")
-        {
-            self.attributes.assign(NAME, InterpretedValue::Set);
-        }
+        Self::with_locks(document, options, false, |_| options.locked_names())
     }
 
     /// Like [`new`](Self::new), for a `document` that comes without its options.
@@ -284,7 +259,7 @@ impl<'a> HeaderState<'a> {
     /// What shows the lock is that the document does not end with the value
     /// that the last entry for the attribute assigns.
     pub(crate) fn without_options(document: &'a Document, assumed: &'a Options) -> Self {
-        let mut state = Self::with_locks(document, assumed, |entries| {
+        Self::with_locks(document, assumed, true, |entries| {
             let end = Attributes::of(document);
             let last: HashMap<String, &Attribute<'_>> = entries
                 .iter()
@@ -295,16 +270,16 @@ impl<'a> HeaderState<'a> {
                 .filter(|(name, entry)| *end.value(name) != end.entry_value(entry))
                 .map(|(name, _)| name)
                 .collect()
-        });
-        state.assumed = true;
-        state
+        })
     }
 
     /// `locked_names` returns the names that the API locks, given the attribute
-    /// entries in the body.
+    /// entries in the body. `assumed` says whether `options` only stand in for
+    /// those of the document.
     fn with_locks(
         document: &'a Document,
         options: &'a Options,
+        assumed: bool,
         locked_names: impl FnOnce(&[&Attribute<'_>]) -> HashSet<String>,
     ) -> Self {
         let mut state = Self {
@@ -314,7 +289,7 @@ impl<'a> HeaderState<'a> {
             header: None,
             changed: HashSet::new(),
             refused: HashSet::new(),
-            assumed: false,
+            assumed,
         };
 
         let mut entries = vec![];
@@ -370,7 +345,14 @@ impl<'a> HeaderState<'a> {
 
     /// Keeps the attributes empty that are set without a value, where the
     /// parser reports a default value instead.
+    ///
+    /// The parser reports the same when the API locks the attribute to that
+    /// default, so this needs the options that the document was loaded with.
     fn restore_empty_values(&mut self) {
+        if self.assumed {
+            return;
+        }
+
         for name in ["asset-uri-scheme", "lang"] {
             let empty = match self.header_entry(name) {
                 Some(entry) if !self.attributes.is_locked(name) => {
