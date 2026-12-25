@@ -419,7 +419,7 @@ fn link_constraint_attrs(window: Option<&str>, nofollow: bool, noopener: bool) -
                 String::new()
             };
 
-            format!(" target=\"{}\"{rel_noopener}", escape_attribute(window))
+            format!(" target=\"{}\"{rel_noopener}", escape_quote(window))
         }
 
         None => match rel {
@@ -4665,14 +4665,16 @@ impl<'a> Renderer<'a> {
         let alt_span = media.alt().unwrap_or_default();
         let alt_attr = alt_span.replace('"', "&quot;");
 
+        // Only a `"` is escaped in the addresses and dimensions below, for the
+        // reason given in [`video`](Self::video).
         let mut dimensions = String::new();
 
         if let Some(width) = attrs.positional("width", 2) {
-            dimensions.push_str(&format!(" width=\"{}\"", escape_attribute(width)));
+            dimensions.push_str(&format!(" width=\"{}\"", escape_quote(width)));
         }
 
         if let Some(height) = attrs.positional("height", 3) {
-            dimensions.push_str(&format!(" height=\"{}\"", escape_attribute(height)));
+            dimensions.push_str(&format!(" height=\"{}\"", escape_quote(height)));
         }
 
         // An SVG target (`format=svg`, or a target *containing* `.svg`) can be
@@ -4724,7 +4726,7 @@ impl<'a> Renderer<'a> {
             let fallback = match attrs.named("fallback") {
                 Some(fallback) => format!(
                     "<img src=\"{}\" alt=\"{alt_attr}\"{dimensions}>",
-                    escape_attribute(&self.image_uri(fallback, &self.imagesdir())),
+                    escape_quote(&self.image_uri(fallback, &self.imagesdir())),
                 ),
 
                 None => format!("<span class=\"alt\">{alt_span}</span>"),
@@ -4732,12 +4734,12 @@ impl<'a> Renderer<'a> {
 
             format!(
                 "<object type=\"image/svg+xml\" data=\"{}\"{dimensions}>{fallback}</object>",
-                escape_attribute(&src),
+                escape_quote(&src),
             )
         } else {
             format!(
                 "<img src=\"{}\" alt=\"{alt_attr}\"{dimensions}>",
-                escape_attribute(&src),
+                escape_quote(&src),
             )
         };
 
@@ -4753,7 +4755,7 @@ impl<'a> Renderer<'a> {
 
             img = format!(
                 "<a class=\"image\" href=\"{}\"{}>{img}</a>",
-                escape_attribute(link),
+                escape_quote(link),
                 link_constraint_attrs(window, nofollow, noopener),
             );
         }
@@ -10415,6 +10417,48 @@ mod tests {
 
         let html = convert("[x\"y]\na:: b");
         assert!(html.contains("<div class=\"dlist x&quot;y\">"));
+    }
+
+    #[test]
+    fn block_image_values_are_not_escaped_twice() {
+        // The parser escapes the `&` of a value that comes from an attribute
+        // entry, but not one in the macro itself. Asciidoctor writes both as
+        // they are.
+        let u = ":u: http://x/a.svg?b=1&c=2\n:w: d&e\n\n";
+        let html = convert(&format!(
+            "{u}image::{{u}}[A,\"{{w}}\",\"{{w}}\",link=\"{{u}}\",window=\"{{w}}\"]"
+        ));
+        assert!(html.contains(
+            "<a class=\"image\" href=\"http://x/a.svg?b=1&amp;c=2\" target=\"d&amp;e\">\
+             <img src=\"http://x/a.svg?b=1&amp;c=2\" alt=\"A\" \
+             width=\"d&amp;e\" height=\"d&amp;e\"></a>"
+        ));
+
+        let html = convert("image::http://x/a.png?b=1&c=2[A]");
+        assert!(html.contains("<img src=\"http://x/a.png?b=1&c=2\" alt=\"A\">"));
+
+        let html = convert(":imagesdir: http://x/d&e\n\nimage::a.png[A]");
+        assert!(html.contains("<img src=\"http://x/d&amp;e/a.png\" alt=\"A\">"));
+
+        let html = convert_with(
+            &format!("{u}image::{{u}}[A,opts=interactive,fallback=\"{{u}}\"]"),
+            &Options::new().safe_mode(SafeMode::Safe),
+        );
+        assert!(html.contains(
+            "<object type=\"image/svg+xml\" data=\"http://x/a.svg?b=1&amp;c=2\">\
+             <img src=\"http://x/a.svg?b=1&amp;c=2\" alt=\"A\"></object>"
+        ));
+    }
+
+    #[test]
+    fn quotes_in_block_image_values_are_escaped() {
+        let html =
+            convert("image::a\"b.png[A,\"1\\\"2\",\"3\\\"4\",link=\"c\\\"d\",window=\"e\\\"f\"]");
+        assert!(html.contains(
+            "<a class=\"image\" href=\"c&quot;d\" target=\"e&quot;f\">\
+             <img src=\"a&quot;b.png\" alt=\"A\" \
+             width=\"1&quot;2\" height=\"3&quot;4\"></a>"
+        ));
     }
 
     #[test]

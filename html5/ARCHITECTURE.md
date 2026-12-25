@@ -282,12 +282,12 @@ API only for embedded output.
 
 - Block **content** (`rendered_content()`) and **titles** (`title()`) are
   already HTML with substitutions applied — emitted verbatim.
-- Values **this crate** injects into attributes — ids, roles, and a block image's
-  `src`/`alt`/dimensions and link `href` — are escaped with
-  `html::escape_attribute`.
+- Values **this crate** injects into attributes, such as ids and roles, are
+  escaped with `html::escape_attribute`.
 - Values that can hold special characters the parser has already escaped, such as
-  the target and dimensions of a video or audio block, the style of a list and
-  the role of a table, get only their `"` escaped, with `html::escape_quote`.
+  the address, link and dimensions of a block image, video or audio, the style of
+  a list and the role of a table, get only their `"` escaped, with
+  `html::escape_quote`.
 - `asset-uri-scheme` and `eqnums` are limited to the values that work. `eqnums`
   goes into a script, where HTML escapes have no effect.
 - Verbatim block bodies are emitted inside `<pre>` with their literal line breaks
