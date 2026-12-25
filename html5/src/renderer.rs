@@ -8827,6 +8827,18 @@ mod tests {
             &Options::new().attribute("asset-uri-scheme", "https"),
         );
         assert!(!locked.contains(relative), "{locked}");
+
+        // The same holds for a document that is loaded first and then rendered,
+        // with or without its options.
+        let source = format!(":asset-uri-scheme:\n\n{video}");
+        let options = Options::new().attribute("asset-uri-scheme", "https");
+        let document = crate::load_with(&source, &options);
+        assert!(!crate::convert_document_with(&document, &options).contains(relative));
+        assert!(!crate::convert_document(&document).contains(relative));
+
+        let options = Options::new();
+        let document = crate::load_with(&source, &options);
+        assert!(crate::convert_document_with(&document, &options).contains(relative));
     }
 
     #[test]
