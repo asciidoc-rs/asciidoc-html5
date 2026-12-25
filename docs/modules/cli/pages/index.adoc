@@ -41,7 +41,7 @@ With the built-in defaults and no output option, `adoc` writes a new file in the
 same directory as the input, with the same base name but the `.html` extension,
 so this command produces [.path]_document.html_.
 
-To choose the output file yourself, pass `-o` (longhand `--output`); pass `-o -`
+To choose the output file yourself, pass `-o` (longhand `--out-file`); pass `-o -`
 to write the HTML5 to standard output instead:
 
  $ adoc document.adoc -o out.html
@@ -56,7 +56,8 @@ to set it to a value, or `name!` to unset it. Repeat `-a` to set more than one:
 
 By default the value you pass overrides any assignment of the same name inside
 the document. Append `@` (for example `-a webfonts=Ubuntu+Mono:400@`) to make it
-a soft default that a document assignment of the same name overrides instead.
+a soft default that a document assignment of the same name overrides instead. You
+can also put the `@` after the name (`-a webfonts@=Ubuntu+Mono:400`).
 
 == Get help
 
@@ -84,6 +85,7 @@ The `adoc` command covers a small part of the `asciidoctor` CLI. Beyond the
 options that `asciidoctor` provides, and its `--help` output is a single usage
 statement rather than the topic-grouped help of `asciidoctor`; the `manpage` help
 topic is not available.
-The short form of `--version` is `-V`, following the Rust convention, rather than
-the `-v` used by `asciidoctor`.
+The short form of `--version` is `-V`. As with `asciidoctor`, `-v` on its own also
+prints the version, but only if standard input is a terminal; otherwise `adoc`
+converts standard input.
 ====
