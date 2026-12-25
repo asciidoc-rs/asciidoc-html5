@@ -277,8 +277,7 @@ fn source_date_epoch_pins_the_time() {
 
 Dates and times, such as the `localdatetime` and `docdatetime` attributes and the
 "Last updated" line in the footer, are in the local time zone. To
-select another one on Linux or macOS, set the `TZ` environment variable. On Windows,
-`adoc` always uses the time zone of the system, whereas Asciidoctor also reads `TZ`.
+select another one, set the `TZ` environment variable.
 
 Set the `SOURCE_DATE_EPOCH` environment variable to a number of seconds since the
 Unix epoch (UTC) to use that time in place of the current time and of the

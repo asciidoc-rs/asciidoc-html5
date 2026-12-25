@@ -729,8 +729,7 @@ fn exit_status_matches_asciidoctor() {
 }
 
 /// Dates and times are in the local time zone, with the offset in effect at
-/// that time, unless `SOURCE_DATE_EPOCH` is set. `TZ` selects the zone, except
-/// on Windows.
+/// that time, unless `SOURCE_DATE_EPOCH` is set.
 #[test]
 fn dates_are_in_the_local_time_zone() {
     use std::time::{Duration, UNIX_EPOCH};
@@ -766,36 +765,16 @@ fn dates_are_in_the_local_time_zone() {
     let pinned = run(1_782_873_000, "1772332200");
     let _ = fs::remove_dir_all(&dir);
 
-    #[cfg(unix)]
-    {
-        assert!(
-            winter.contains("<p>2026-02-28 18:30:00 -0800, "),
-            "{winter}"
-        );
-        assert!(winter.contains("Last updated 2026-02-28 18:30:00 -0800"));
-        assert!(winter.contains(" -0800</p>") || winter.contains(" -0700</p>"));
-        assert!(
-            summer.contains("<p>2026-06-30 19:30:00 -0700, "),
-            "{summer}"
-        );
-    }
-
-    // On Windows, `TZ` has no effect, so compare with the system's own answer.
-    #[cfg(windows)]
-    for (html, seconds) in [(&winter, 1_772_332_200), (&summer, 1_782_873_000)] {
-        let script = format!(
-            "[DateTimeOffset]::FromUnixTimeSeconds({seconds}).LocalDateTime\
-             .ToString('yyyy-MM-dd HH:mm:ss', [cultureinfo]::InvariantCulture)"
-        );
-        let output = Command::new("powershell")
-            .args(["-NoProfile", "-Command", &script])
-            .output()
-            .expect("run PowerShell");
-        let expected = String::from_utf8(output.stdout).expect("stdout is UTF-8");
-        assert!(output.status.success() && !expected.trim().is_empty());
-        assert!(html.contains(&format!("<p>{} ", expected.trim())), "{html}");
-    }
-
+    assert!(
+        winter.contains("<p>2026-02-28 18:30:00 -0800, "),
+        "{winter}"
+    );
+    assert!(winter.contains("Last updated 2026-02-28 18:30:00 -0800"));
+    assert!(winter.contains(" -0800</p>") || winter.contains(" -0700</p>"));
+    assert!(
+        summer.contains("<p>2026-06-30 19:30:00 -0700, "),
+        "{summer}"
+    );
     assert!(pinned.contains("<p>2026-03-01 02:30:00 UTC, 02:30:00 UTC</p>"));
 }
 

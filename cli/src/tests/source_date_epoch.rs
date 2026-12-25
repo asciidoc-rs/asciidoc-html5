@@ -15,11 +15,11 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use asciidoc_html5::ReferenceTime;
 use clap::Parser as _;
-use time::UtcOffset;
+use jiff::tz::{offset, TimeZone};
 
 use crate::{
-    local_reference_time, reference_time_at, resolve_source_date_epoch, run_with_streams_using,
-    unix_seconds, Cli, TEST_STDIN_NOT_A_TERMINAL,
+    reference_time_in, resolve_source_date_epoch, run_with_streams_using, unix_seconds, Cli,
+    TEST_STDIN_NOT_A_TERMINAL,
 };
 
 // `unix_seconds` counts forward from the Unix epoch for a later instant.
@@ -55,29 +55,25 @@ fn unix_seconds_is_negative_before_the_epoch() {
 fn reference_time_is_local_to_the_zone() {
     // 2026-03-01 02:30:00 UTC.
     let seconds = 1_772_332_200;
-    let west = UtcOffset::from_hms(-8, 0, 0).expect("a valid offset");
+    let west = TimeZone::fixed(offset(-8));
     assert_eq!(
-        reference_time_at(west, seconds),
+        reference_time_in(west.clone(), seconds),
         ReferenceTime::from_local(2026, 2, 28, 18, 30, 0, -8 * 3600)
     );
-    let east = UtcOffset::from_hms(5, 30, 0).expect("a valid offset");
+    let east = TimeZone::posix("IST-5:30").expect("a valid zone");
     assert_eq!(
-        reference_time_at(east, seconds),
+        reference_time_in(east, seconds),
         ReferenceTime::from_local(2026, 3, 1, 8, 0, 0, 5 * 3600 + 1800)
     );
     assert_eq!(
-        reference_time_at(UtcOffset::UTC, seconds),
+        reference_time_in(TimeZone::UTC, seconds),
         ReferenceTime::from_unix_timestamp(seconds)
     );
 
-    // A year that `time` cannot represent falls back to UTC.
+    // A year that `jiff` cannot represent falls back to UTC.
     let far = 100_000_000_000_000;
     assert_eq!(
-        reference_time_at(west, far),
-        ReferenceTime::from_unix_timestamp(far)
-    );
-    assert_eq!(
-        local_reference_time(far),
+        reference_time_in(west, far),
         ReferenceTime::from_unix_timestamp(far)
     );
 }
