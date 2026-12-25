@@ -237,7 +237,7 @@ This default was chosen to make Asciidoctor consistent with other lightweight ma
     );
 
     let html = convert(SAMPLE);
-    assert_eq!(html.trim_end(), FRAGMENT);
+    assert_eq!(html, FRAGMENT);
     assert!(!html.contains("id=\"header\""));
     assert!(!html.contains("id=\"footer\""));
 }
@@ -297,7 +297,7 @@ If you don't set the `:standalone` option to `true`, you only get the embedded d
 
     // Without it, a string conversion is the embedded document (body content).
     let embedded = convert(SAMPLE);
-    assert_eq!(embedded.trim_end(), FRAGMENT);
+    assert_eq!(embedded, FRAGMENT);
     assert!(!embedded.starts_with("<!DOCTYPE html>"));
 }
 

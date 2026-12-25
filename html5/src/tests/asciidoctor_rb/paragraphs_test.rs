@@ -1079,12 +1079,9 @@ mod special {
                      ifdef::backend[The backend is {backend}.]\nLast line of sidebar.\n\
                      endif::[]\n";
 
-        // The Ruby `expected` is `.chop`ped (no trailing newline); this crate's
-        // embedded output — matching the `asciidoctor` CLI — carries the usual
-        // single trailing newline.
         let expected = "<div class=\"sidebarblock\">\n<div class=\"content\">\n\
                         First line of sidebar.\nThe backend is html5.\nLast line of sidebar.\n\
-                        </div>\n</div>\n";
+                        </div>\n</div>";
         assert_eq!(convert(input), expected);
     }
 
@@ -1254,12 +1251,10 @@ mod special {
                 &Options::new().doctype("inline"),
             );
 
-            // The Ruby API returns the fragment with no trailing newline; this
-            // crate — matching the `asciidoctor` CLI — appends the usual one.
             assert_eq!(
                 output,
                 "<a href=\"http://asciidoc.org\">AsciiDoc</a> is a <em>lightweight</em> \
-                 markup language&#8230;&#8203;\n"
+                 markup language&#8230;&#8203;"
             );
         }
 

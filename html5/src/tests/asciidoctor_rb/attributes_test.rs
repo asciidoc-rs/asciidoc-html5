@@ -88,13 +88,9 @@ fn convert_standalone(input: &str) -> String {
 }
 
 /// Renders `input` with the inline doctype — the counterpart to Asciidoctor's
-/// `convert_inline_string`. Asciidoctor's inline output carries no trailing
-/// newline while this crate emits exactly one, so a single trailing newline is
-/// stripped (not all of them): the exact-output contract is preserved, so a
-/// zero- or multiple-newline regression still fails the caller's `assert_eq!`.
+/// `convert_inline_string`.
 fn convert_inline(input: &str, options: Options) -> String {
-    let out = convert_with(input, &options.doctype("inline"));
-    out.strip_suffix('\n').map(str::to_owned).unwrap_or(out)
+    convert_with(input, &options.doctype("inline"))
 }
 
 /// Asserts that `html` contains `needle` (the counterpart to the Ruby suite's
@@ -2397,7 +2393,7 @@ mod intrinsic_attributes {
         let input = "[subs=attributes]\n++++\n{counter:mycounter:1}\n{counter:mycounter}\n{counter:mycounter}\n{mycounter}\n++++\n";
         let doc = load(input);
         assert_eq!(doc.attribute_value("mycounter"), val("3"));
-        assert_eq!(convert(input), "1\n2\n3\n3\n");
+        assert_eq!(convert(input), "1\n2\n3\n3");
     }
 
     #[test]
@@ -2427,7 +2423,7 @@ mod intrinsic_attributes {
         let input = "[subs=attributes]\n++++\n{counter:mycounter:-2}\n{counter:mycounter}\n{counter:mycounter}\n{mycounter}\n++++\n";
         let doc = load(input);
         assert_eq!(doc.attribute_value("mycounter"), val("0"));
-        assert_eq!(convert(input), "-2\n-1\n0\n0\n");
+        assert_eq!(convert(input), "-2\n-1\n0\n0");
     }
 
     #[test]
@@ -2453,7 +2449,7 @@ mod intrinsic_attributes {
         );
 
         let input = "[subs=attributes]\n++++\n{counter:mycounter:A}\n{counter:mycounter}\n{counter:mycounter}\n{mycounter}\n++++\n";
-        assert_eq!(convert(input), "A\nB\nC\nC\n");
+        assert_eq!(convert(input), "A\nB\nC\nC");
     }
 
     #[test]
@@ -2479,7 +2475,7 @@ mod intrinsic_attributes {
         );
 
         let input = "[subs=attributes]\n++++\n{counter:mycounter:é}\n{counter:mycounter}\n{counter:mycounter}\n{mycounter}\n++++\n";
-        assert_eq!(convert(input), "é\nê\në\në\n");
+        assert_eq!(convert(input), "é\nê\në\në");
     }
 
     #[test]
@@ -2505,7 +2501,7 @@ mod intrinsic_attributes {
         );
 
         let input = "[subs=attributes]\n++++\n{counter:smiley:😋}\n{counter:smiley}\n{counter:smiley}\n{smiley}\n++++\n";
-        assert_eq!(convert(input), "😋\n😌\n😍\n😍\n");
+        assert_eq!(convert(input), "😋\n😌\n😍\n😍");
     }
 
     #[test]
@@ -2531,7 +2527,7 @@ mod intrinsic_attributes {
         );
 
         let input = "[subs=attributes]\n++++\n{counter:math:1x}\n{counter:math}\n{counter:math}\n{math}\n++++\n";
-        assert_eq!(convert(input), "1x\n1y\n1z\n1z\n");
+        assert_eq!(convert(input), "1x\n1y\n1z\n1z");
     }
 
     #[test]

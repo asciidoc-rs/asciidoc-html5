@@ -462,7 +462,7 @@ impl Options {
     /// let html = convert_with("http://example.org[Docs] is _here_.", &opts);
     /// assert_eq!(
     ///     html,
-    ///     "<a href=\"http://example.org\">Docs</a> is <em>here</em>.\n"
+    ///     "<a href=\"http://example.org\">Docs</a> is <em>here</em>."
     /// );
     /// ```
     pub fn doctype<S: Into<String>>(mut self, doctype: S) -> Self {
@@ -2363,7 +2363,7 @@ mod tests {
             let source = "include::nope.adoc[]";
 
             assert_eq!(
-                crate::convert_with(source, &options).trim_end(),
+                crate::convert_with(source, &options),
                 "<div class=\"paragraph\">\n<p>Unresolved directive in main.adoc - \
                  include::nope.adoc[]</p>\n</div>",
                 "{mode:?}"

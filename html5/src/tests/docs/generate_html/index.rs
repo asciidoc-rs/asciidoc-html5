@@ -52,7 +52,7 @@ Asciidoctor's `html5` backend.
     assert!(standalone.starts_with("<!DOCTYPE html>"));
     assert!(standalone.contains("<title>Hello</title>"));
     assert!(standalone.contains("<p>World.</p>"));
-    assert!(standalone.trim_end().ends_with("</body>\n</html>"));
+    assert!(standalone.ends_with("</body>\n</html>"));
 
     // ... while the string `convert` returns embeddable body output.
     let embedded = convert("= Hello\n\nWorld.");
@@ -189,7 +189,7 @@ let html = asciidoc_html5::convert_file("my-document.adoc")?;
     assert_eq!(neutralize_datetime(&html), neutralize_datetime(&standalone));
     assert!(html.starts_with("<!DOCTYPE html>"));
     assert!(html.contains("<title>The Dangers of Wolpertingers</title>"));
-    assert!(html.trim_end().ends_with("</body>\n</html>"));
+    assert!(html.ends_with("</body>\n</html>"));
 }
 
 non_normative!(

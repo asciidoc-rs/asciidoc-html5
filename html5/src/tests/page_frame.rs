@@ -81,9 +81,12 @@ fn the_output_mode_decides_the_initial_attributes() {
 
 #[test]
 fn a_document_loaded_as_embedded_renders_as_a_whole_page() {
-    let standalone = Options::new().standalone(true);
+    // Fix the time in the footer, which could otherwise differ between the two
+    // conversions.
+    let fixed_time = Options::new().reference_time(ReferenceTime::from_unix_timestamp(0));
+    let standalone = fixed_time.clone().standalone(true);
 
-    let document = load("= T\n\ntext");
+    let document = load_with("= T\n\ntext", &fixed_time);
     let html = convert_document_with(&document, &standalone);
     assert_eq!(html, convert_with("= T\n\ntext", &standalone));
     assert_has(&html, "href=\"./asciidoctor.css\"");
