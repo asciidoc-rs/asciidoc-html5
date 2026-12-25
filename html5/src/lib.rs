@@ -41,6 +41,7 @@
 use std::{fs, io, path::Path};
 
 mod asset_writer;
+mod attributes;
 mod base64;
 mod copycss;
 mod docinfo_handler;
@@ -53,6 +54,7 @@ mod svg_file_handler;
 
 pub use asciidoc_parser::{Document, Parser, ReferenceTime, SafeMode};
 pub use asset_writer::{AssetWriter, DirAssetWriter};
+use attributes::HeaderState;
 pub use options::Options;
 pub use outline::OutlineOptions;
 
@@ -124,10 +126,13 @@ pub fn convert_with(source: &str, options: &Options) -> String {
 ///
 /// Today the only companion file is the stylesheet copied under the `copycss`
 /// attribute: when the stylesheet is *linked* and `copycss` is enabled (its
-/// default below the `secure` safe mode), the linked stylesheet is written
-/// through `writer` at its path relative to the output directory — the default
-/// stylesheet as `asciidoctor.css` (under `stylesdir` when set), a custom
-/// stylesheet at its `stylesdir` web path, the same location the head links.
+/// default under the `unsafe` and `safe` modes; under `server` only the caller
+/// can enable it, and under `secure` nothing is copied), the linked stylesheet
+/// is written through `writer` at its path relative to the output directory —
+/// the default stylesheet as `asciidoctor.css` (under `stylesdir` when set), a
+/// custom stylesheet at its `stylesdir` web path, the same location the head
+/// links. A path outside the output directory is written only under `unsafe`,
+/// and only when `writer` [accepts such paths](AssetWriter::accepts_outside_paths).
 /// This is the piece [`convert_with`] cannot do on its own: the library
 /// renders text to text and does not own the output directory, so a caller that
 /// wants `copycss` to take effect supplies an [`AssetWriter`] (for the
@@ -156,7 +161,7 @@ pub fn convert_with_writer(
 /// Renders `document` to HTML, resolving the embedded custom stylesheet the way
 /// [`convert_with`] does. Shared by the string entry points with and without an
 /// [`AssetWriter`].
-fn render(document: &Document, options: &Options) -> String {
+fn render(header: &HeaderState<'_>, options: &Options) -> String {
     // A custom, embedded stylesheet takes its CSS from the caller when
     // supplied, otherwise from disk. Keeping this a separate binding keeps
     // the borrow of `document` from the read helper separate from the
@@ -165,7 +170,7 @@ fn render(document: &Document, options: &Options) -> String {
     let stylesheet = options
         .custom_stylesheet()
         .map(str::to_owned)
-        .or_else(|| read_embedded_stylesheet(document, options));
+        .or_else(|| read_embedded_stylesheet(header, options));
 
     // Anchor a block image's inline-embedded SVG (`image::…[opts=inline]`)
     // read, and the `data-uri` embedding of images and icons, at the same
@@ -178,10 +183,10 @@ fn render(document: &Document, options: &Options) -> String {
         .map(|base| renderer::SvgSource::new(base, options.safe_mode_or_default()));
 
     renderer::render_document(
-        document,
+        header,
         stylesheet.as_deref(),
         options.is_standalone(),
-        svg_source,
+        svg_source.as_ref(),
         options.source_locations_enabled(),
     )
 }
@@ -193,12 +198,20 @@ fn render(document: &Document, options: &Options) -> String {
 /// CodeRay's), but the server-side highlighters are not supported here (see the
 /// project README), so there is no highlighter stylesheet to copy.
 fn emit_stylesheet_copy(
-    document: &Document,
+    header: &HeaderState<'_>,
     options: &Options,
     writer: &mut impl AssetWriter,
 ) -> io::Result<()> {
-    if let Some(copy) = copycss::stylesheet_copy(document, options) {
-        writer.write_asset(&copy.dest, copy.content.as_bytes())?;
+    if let Some(copy) = copycss::stylesheet_copy(&header.attributes, options) {
+        match &copy.dest {
+            // Leave the path to the writer only if it has opted in to paths
+            // that leave the output directory.
+            copycss::StylesheetDest::Outside(_) if !writer.accepts_outside_paths() => {}
+
+            copycss::StylesheetDest::Inside(path) | copycss::StylesheetDest::Outside(path) => {
+                writer.write_asset(path, copy.content.as_bytes())?;
+            }
+        }
     }
 
     Ok(())
@@ -210,8 +223,8 @@ fn emit_stylesheet_copy(
 /// `None` when there is nothing to read — the stylesheet is linked, a URI, the
 /// default, or unset — or when no base directory anchors the lookup (the plain
 /// [`convert`] case) or the file cannot be read.
-fn read_embedded_stylesheet(document: &Document, options: &Options) -> Option<String> {
-    let target = renderer::embeddable_stylesheet_target(document)?;
+fn read_embedded_stylesheet(header: &HeaderState<'_>, options: &Options) -> Option<String> {
+    let target = renderer::embeddable_stylesheet_target(&header.attributes)?;
     let base_dir = options.effective_base_dir()?;
     let safe = options.safe_mode_or_default();
 
@@ -529,11 +542,19 @@ pub fn load_file_with<P: AsRef<Path>>(path: P, options: &Options) -> io::Result<
 /// SVG is unaffected either way: `asciidoc-parser` reads and embeds it at parse
 /// time, so it is already present in the [`Document`] this renders.
 ///
+/// For the same reason, this cannot tell what default the API gave to an
+/// attribute that the document changes only in its body (see
+/// [`Options::attribute_default`]). Such an attribute has no value until the
+/// body sets it. [`convert_document_with`] takes the default from its
+/// [`Options`].
+///
 /// [`InlineRenderer`]: asciidoc_parser::parser::InlineRenderer
 /// [`rendered_content`]: asciidoc_parser::blocks::IsBlock::rendered_content
 /// [`title`]: asciidoc_parser::blocks::IsBlock::title
 pub fn convert_document(document: &Document) -> String {
-    renderer::render_document(document, None, false, None, false)
+    let assumed = Options::for_document(document);
+    let header = HeaderState::without_options(document, &assumed);
+    renderer::render_document(&header, None, false, None, false)
 }
 
 /// Renders an already-parsed [`Document`] to HTML5 under `options` — the
@@ -552,7 +573,7 @@ pub fn convert_document(document: &Document) -> String {
 /// how the stylesheet's CSS is resolved. It does not emit the `copycss`
 /// companion file; for that, render with [`convert_document_with_writer`].
 pub fn convert_document_with(document: &Document, options: &Options) -> String {
-    render(document, options)
+    render(&HeaderState::new(document, options), options)
 }
 
 /// Renders an already-parsed [`Document`] like [`convert_document_with`], and
@@ -576,14 +597,15 @@ pub fn convert_document_with_writer(
     options: &Options,
     writer: &mut impl AssetWriter,
 ) -> io::Result<String> {
-    let html = render(document, options);
+    let header = HeaderState::new(document, options);
+    let html = render(&header, options);
 
     // Embedded output emits no stylesheet, so there is nothing to copy
     // alongside it — matching Asciidoctor, which skips the `copycss` copy
     // for embeddable output. Only a standalone document can reference a
     // copied stylesheet.
     if options.is_standalone() {
-        emit_stylesheet_copy(document, options, writer)?;
+        emit_stylesheet_copy(&header, options, writer)?;
     }
 
     Ok(html)
@@ -749,9 +771,9 @@ mod writer_tests {
     #[test]
     fn file_writer_copies_a_custom_stylesheet_from_the_input_directory() {
         let dir = std::env::temp_dir().join(format!("adoc-lib-copycss-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("css")).expect("create dirs");
+        std::fs::create_dir_all(&dir).expect("create dir");
         std::fs::write(dir.join("main.adoc"), "= Doc\n\nBody.").expect("write adoc");
-        std::fs::write(dir.join("css/theme.css"), "body { color: teal; }").expect("write css");
+        std::fs::write(dir.join("theme.css"), "body { color: teal; }").expect("write css");
 
         let options = Options::new()
             .safe_mode(SafeMode::Safe)
@@ -767,6 +789,65 @@ mod writer_tests {
         assert_eq!(path.to_string_lossy().replace('\\', "/"), "css/theme.css");
         assert_eq!(content, b"body { color: teal; }");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // A destination outside the output directory reaches only a writer that
+    // accepts one, so an existing `AssetWriter` never sees such a path.
+    #[test]
+    fn writer_receives_outside_paths_only_when_it_accepts_them() {
+        struct AcceptingWriter(RecordingAssetWriter);
+
+        impl AssetWriter for AcceptingWriter {
+            fn write_asset(&mut self, path: &Path, content: &[u8]) -> std::io::Result<()> {
+                self.0.write_asset(path, content)
+            }
+
+            fn accepts_outside_paths(&self) -> bool {
+                true
+            }
+        }
+
+        let options = Options::new()
+            .safe_mode(SafeMode::Unsafe)
+            .standalone(true)
+            .set("linkcss")
+            .attribute("stylesdir", "../up");
+
+        let mut writer = RecordingAssetWriter::default();
+        convert_with_writer("= Doc", &options, &mut writer).expect("convert");
+        assert!(writer.written.is_empty());
+
+        let mut writer = AcceptingWriter(writer);
+        convert_with_writer("= Doc", &options, &mut writer).expect("convert");
+        assert_eq!(writer.0.written.len(), 1);
+        assert_eq!(writer.0.written[0].0, Path::new("../up/asciidoctor.css"));
+
+        // The writer's consent does not override the safe mode.
+        writer.0.written.clear();
+        let options = options.safe_mode(SafeMode::Safe);
+        convert_with_writer("= Doc", &options, &mut writer).expect("convert");
+        assert!(writer.0.written.is_empty());
+    }
+
+    // An absolute `stylesheet` is embedded from where it is, rather than being
+    // joined to `stylesdir`.
+    #[test]
+    fn embeds_a_stylesheet_given_as_an_absolute_path() {
+        let dir = std::env::temp_dir().join(format!("adoc-lib-abscss-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        std::fs::write(dir.join("main.adoc"), "= Doc\n\nBody.").expect("write adoc");
+        let sheet = dir.canonicalize().expect("canonicalize").join("theme.css");
+        std::fs::write(&sheet, "body { color: teal; }").expect("write css");
+
+        for mode in [SafeMode::Unsafe, SafeMode::Safe, SafeMode::Server] {
+            let options = Options::new()
+                .safe_mode(mode)
+                .attribute("stylesdir", "css")
+                .attribute("stylesheet", sheet.to_string_lossy());
+            let html = crate::convert_file_with(dir.join("main.adoc"), &options).expect("convert");
+            assert!(html.contains("body { color: teal; }"));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -861,6 +861,7 @@ fn should_report_error_if_input_file_does_not_exist() {
         .run(&[missing.to_str().unwrap()])
         .expect_err("a missing input file fails");
     assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+    assert!(err.to_string().ends_with("missing_file.adoc is missing"));
 }
 
 #[test]
@@ -879,8 +880,8 @@ fn should_treat_extra_arguments_as_files() {
     );
 
     // `extra` and `arguments` name no file, so — like Asciidoctor treating
-    // extra arguments as inputs — `adoc` tries to read `extra` first and
-    // fails.
+    // extra arguments as inputs — `adoc` checks `extra` first and fails
+    // before converting anything.
     let project = Project::new("extra-args");
     let sample = project.write("sample.adoc", "= Doc\n\nBody.\n");
     let out = project.path("out.html");

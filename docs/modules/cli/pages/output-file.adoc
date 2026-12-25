@@ -40,6 +40,22 @@ output file therefore also sets the directory that companion files (such as a
 linked stylesheet) are written to.
 ====
 
+The output does not have to be a regular file. For example, write to
+[.path]_/dev/null_ to check a document for warnings without keeping the HTML:
+
+ $ adoc -o /dev/null mydoc.adoc
+
+== Change the output file extension
+
+To derive a name with an extension other than `.html`, set the `outfilesuffix`
+attribute, including its leading dot:
+
+ $ adoc -a outfilesuffix=.htm mydoc.adoc
+
+A document can also set `outfilesuffix` in its header. Links to other AsciiDoc
+documents use the same extension, so documents that share a setting link to the
+files `adoc` writes. The value cannot contain a path separator.
+
 == Set the output directory
 
 If you only want to choose the output directory and let the file name default,

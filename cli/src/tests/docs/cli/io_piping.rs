@@ -173,6 +173,45 @@ waiting on standard input, so a bare `adoc` does not appear to hang. An explicit
         .contains("Usage:"));
 }
 
+// A pipe named as the only input has no useful name either, so its output goes
+// to standard output. (Windows has no FIFOs in the file system.)
+#[test]
+fn a_named_pipe_writes_stdout_by_default() {
+    verifies!(
+        r#"
+A named pipe works the same way when it is the only input. That includes the
+process substitution that some shells offer, so this command also writes to
+standard output:
+
+ $ adoc <(echo 'content')
+
+"#
+    );
+
+    #[cfg(unix)]
+    {
+        let dir = std::env::temp_dir().join(format!("adoc-docs-fifo-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let fifo = dir.join("in.fifo");
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("run mkfifo")
+            .success());
+
+        let writer = std::thread::spawn({
+            let fifo = fifo.clone();
+            move || std::fs::write(fifo, "content")
+        });
+        let html = run_piped(&["adoc", fifo.to_str().unwrap()], "");
+        writer.join().unwrap().expect("write to the pipe");
+        assert!(html.contains("<p>content</p>"));
+        assert!(!dir.join("in.html").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
 // `-o` names an output file, capturing the full standalone document there
 // instead of on standard output.
 #[test]

@@ -558,7 +558,7 @@ fn directory_of(path: &str) -> &str {
 
 /// Whether `path` is absolute: it begins with a `/` (or `\`) or with a Windows
 /// drive prefix such as `C:`.
-fn is_absolute(path: &str) -> bool {
+pub(crate) fn is_absolute(path: &str) -> bool {
     path.starts_with('/') || path.starts_with('\\') || {
         let mut chars = path.chars();
         matches!(
@@ -646,7 +646,7 @@ fn join_segments(base: &Path, path: &str) -> PathBuf {
 /// root (or against a leading `..` in a relative path) it is preserved, so a
 /// path may still climb above its start — this is only used for the unjailed
 /// (`unsafe`) case, where escaping the base directory is allowed.
-fn normalize(path: &Path) -> PathBuf {
+pub(crate) fn normalize(path: &Path) -> PathBuf {
     use std::path::Component;
 
     let mut normalized = PathBuf::new();

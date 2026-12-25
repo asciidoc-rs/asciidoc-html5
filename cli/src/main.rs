@@ -9,6 +9,8 @@
 //! expanded by `adoc` itself the way `asciidoctor` does, so it works the same
 //! on every platform.
 
+mod input_pattern;
+
 use std::{
     ffi::OsString,
     fs,
@@ -64,8 +66,13 @@ Pass several files to convert each in turn, writing each to its own output \
 treated as a glob pattern and expanded by adoc itself — the same portable, \
 Ruby-style matching asciidoctor performs — so `'*.adoc'` converts every .adoc \
 file in the directory and `'**/*.adoc'` recurses into subdirectories at any \
-depth. Quote the pattern so the shell passes it through rather than expanding \
-it first.\n\n\
+depth. Wildcards skip names that start with a dot unless the pattern spells out \
+the dot, `{a,b}` matches either alternative, and `[^a]` negates a class. A \
+pattern skips any directory it matches. Quote the pattern so the shell passes it \
+through rather than expanding it first.\n\n\
+Every input is checked before the first one is converted, so a missing file \
+converts nothing. If an output cannot be written, adoc stops there and keeps the \
+outputs it has already written.\n\n\
 When omitted, or given as a single dash (`-`), adoc reads the document from \
 standard input instead, so it can sit at the end of a pipeline."
     )]
@@ -80,7 +87,10 @@ standard input instead, so it can sit at the end of a pipeline."
 When omitted, adoc derives the output file name from the input file by replacing \
 its extension with .html and writing alongside it. Pass a single dash (`-`) to \
 write to standard output instead. When the input is read from standard input, \
-there is no name to derive from, so adoc writes to standard output.\n\n\
+there is no name to derive from, so adoc writes to standard output. It does the \
+same when the only input is a named pipe or a process substitution. An \
+outfilesuffix attribute, set with -a or in the document's header, replaces \
+.html.\n\n\
 A relative path is resolved against the current directory (or the -D destination \
 directory, when one is given), not against the input file's directory."
     )]
@@ -650,37 +660,6 @@ fn convert_source(
         }
     }
 
-    let target = output_target_for(cli, input);
-
-    // Refuse to write the output onto any input file in this invocation,
-    // matching Asciidoctor's refusal to convert a file onto itself — and
-    // extending it across a multi-file run, where one source's resolved
-    // output (named with `-o` or derived, e.g. via an `outfilesuffix`
-    // landing on an input's extension) could otherwise truncate a sibling
-    // input before it is read. The comparison (see [`same_file`]) tests
-    // file identity, so an output that aliases an input through a symlink
-    // or a hard link is caught too. Fail before reading or converting.
-    //
-    // This up-front check is best-effort against *accidental* clobbering: it
-    // runs before the input is read, so a typo (`-o doc.adoc` on `doc.adoc`),
-    // an `outfilesuffix` landing on an input's extension, or a pre-existing
-    // alias fails fast, before any conversion work. It is not itself
-    // race-free — the actual write happens after the input is read and
-    // converted, so a concurrent process could swap the output path for an
-    // alias to an input in between (the identity checked here is not bound
-    // to the file finally opened). That narrow TOCTOU window is closed at
-    // write time by [`write_output`], which re-verifies the *opened* output
-    // handle's identity against the inputs' identities frozen before
-    // conversion (`input_ids`) before truncating.
-    if let OutputTarget::File(path) = &target {
-        if input_paths.iter().any(|input| same_file(path, input)) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "input file and output file cannot be the same",
-            ));
-        }
-    }
-
     // Measure the read and the parse together, matching Asciidoctor's timings
     // report, which combines them into one "read and parse" figure. The clocks
     // are always read (the cost is negligible); the report is only printed
@@ -697,6 +676,35 @@ fn convert_source(
 
     let failure_reached = reporter.report(&document, warning_document_name(input), stderr)?;
 
+    // The output name can depend on the document, whose header may set
+    // `outfilesuffix`, so it is chosen only now that the document is loaded.
+    let suffix = output_suffix(cli, &document);
+    let target = output_target_for(cli, source, &suffix)?;
+
+    // Refuse to write the output onto any input file in this invocation,
+    // matching Asciidoctor's refusal to convert a file onto itself — and
+    // extending it across a multi-file run, where one source's resolved
+    // output (named with `-o` or derived, e.g. via an `outfilesuffix`
+    // landing on an input's extension) could otherwise truncate a sibling
+    // input before it is read. The comparison (see [`same_file`]) tests
+    // file identity, so an output that aliases an input through a symlink
+    // or a hard link is caught too.
+    //
+    // This check is best-effort against *accidental* clobbering: a typo
+    // (`-o doc.adoc` on `doc.adoc`), an `outfilesuffix` landing on an input's
+    // extension, or a pre-existing alias fails before anything is rendered or
+    // created. It is not itself race-free — a concurrent process could swap the
+    // output path for an alias to an input before the write (the identity
+    // checked here is not bound to the file finally opened). That narrow TOCTOU
+    // window is closed at write time by [`write_output`], which re-verifies the
+    // *opened* output handle's identity against the inputs' identities frozen
+    // before conversion (`input_ids`) before truncating.
+    if let OutputTarget::File(path) = &target {
+        if input_paths.iter().any(|input| same_file(path, input)) {
+            return Err(same_file_error(path));
+        }
+    }
+
     // The convert time excludes writing the output, matching Asciidoctor, whose
     // report times the conversion apart from the file write.
     let convert = match target {
@@ -707,16 +715,26 @@ fn convert_source(
             // Asciidoctor, which makes the destination directory
             // (named by `-D`, or embedded in an `-o` path like
             // `build/out.html`) before writing to it.
-            fs::create_dir_all(&dir)?;
+            fs::create_dir_all(&dir).map_err(|err| {
+                with_context(err, format!("cannot create directory {}", dir.display()))
+            })?;
 
             // Write any companion stylesheet (`copycss`) into the output file's
             // directory, so a linked stylesheet lands next to the HTML that
             // references it — matching Asciidoctor, which copies only when
             // converting to a file. The guard keeps the copy from clobbering
             // the output file itself when the two paths coincide.
+            // Only `unsafe` lets the copy leave the output directory, again
+            // matching Asciidoctor.
             let mut writer = OutputGuard {
-                inner: DirAssetWriter::new(dir),
+                inner: if resolve_safe_mode(cli)? == SafeMode::Unsafe {
+                    DirAssetWriter::unconfined(dir)
+                } else {
+                    DirAssetWriter::new(dir)
+                },
                 output: path.clone(),
+                inputs: input_paths,
+                error: None,
             };
 
             let convert_start = Instant::now();
@@ -725,6 +743,12 @@ fn convert_source(
             let convert = convert_start.elapsed();
 
             write_output(&path, &html, input_ids)?;
+
+            // A stylesheet that could not be copied fails the run, but only
+            // once the HTML is written, as in Asciidoctor.
+            if let Some(error) = writer.error {
+                return Err(error);
+            }
             convert
         }
 
@@ -736,7 +760,9 @@ fn convert_source(
             let html = asciidoc_html5::convert_document_with(&document, &options);
             let convert = convert_start.elapsed();
 
-            stdout.write_all(html.as_bytes())?;
+            stdout
+                .write_all(html.as_bytes())
+                .map_err(|err| with_context(err, "cannot write to standard output"))?;
             convert
         }
     };
@@ -748,6 +774,23 @@ fn convert_source(
     }
 
     Ok(failure_reached)
+}
+
+/// Adds `context` — the operation that failed and the file involved — in front
+/// of `err`'s message, keeping its [`io::ErrorKind`].
+fn with_context(err: io::Error, context: impl std::fmt::Display) -> io::Error {
+    io::Error::new(err.kind(), format!("{context}: {err}"))
+}
+
+/// The error for an output `path` that names one of the invocation's inputs.
+fn same_file_error(path: &Path) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!(
+            "input file and output file cannot be the same: {}",
+            path.display()
+        ),
+    )
 }
 
 /// The document name to attach to a warning's location line: the input file's
@@ -804,6 +847,11 @@ enum InputSource {
     /// A file named on the command line (or matched by a glob pattern).
     File(PathBuf),
 
+    /// A pipe that is the invocation's only input: a FIFO, or a shell's process
+    /// substitution. It is read like a file, but its output goes to standard
+    /// output by default, since its name says nothing about the document.
+    Pipe(PathBuf),
+
     /// Standard input, selected by a lone `-` or no input argument at all.
     Stdin,
 }
@@ -812,7 +860,7 @@ impl InputSource {
     /// The file this source reads from, or `None` when it reads standard input.
     fn file(&self) -> Option<&Path> {
         match self {
-            InputSource::File(path) => Some(path),
+            InputSource::File(path) | InputSource::Pipe(path) => Some(path),
             InputSource::Stdin => None,
         }
     }
@@ -857,6 +905,9 @@ fn print_usage(stderr: &mut dyn Write) -> io::Result<()> {
 /// with other inputs is an extra argument — Asciidoctor warns about it and
 /// ignores it rather than reading standard input a second time (which would
 /// yield an empty document at end-of-stream), so `adoc` does the same.
+///
+/// Every resolved input is then checked with [`check_input`], so an input that
+/// cannot be converted fails the run before any other is converted.
 fn resolve_inputs(inputs: &[PathBuf]) -> io::Result<Vec<InputSource>> {
     // No input argument, or a single `-`, reads standard input — the same two
     // spellings the single-file path already treats as stdin.
@@ -874,14 +925,14 @@ fn resolve_inputs(inputs: &[PathBuf]) -> io::Result<Vec<InputSource>> {
                 "adoc: ignoring extra '-' argument; standard input is read only \
                  when it is the only input"
             );
-        } else if arg.is_file() {
-            // An argument naming an existing file is taken literally;
+        } else if arg.exists() {
+            // An argument naming an existing path is taken literally;
             // Asciidoctor only globs when the file is not found.
             sources.push(InputSource::File(arg.clone()));
         } else {
             let matches = expand_glob(arg)?;
             if matches.is_empty() {
-                // No matches: keep the literal argument so the read step
+                // No matches: keep the literal argument so the check below
                 // reports it as missing, exactly as a plain
                 // misspelled filename would.
                 sources.push(InputSource::File(arg.clone()));
@@ -891,18 +942,123 @@ fn resolve_inputs(inputs: &[PathBuf]) -> io::Result<Vec<InputSource>> {
         }
     }
 
+    let mut pipe = false;
+    for path in sources.iter().filter_map(InputSource::file) {
+        pipe = check_input(path)? == InputKind::Pipe;
+    }
+
+    // Only a pipe that is the sole input defaults to standard output; among
+    // several inputs it gets a derived output name like the rest, matching
+    // Asciidoctor.
+    if let ([InputSource::File(path)], true) = (sources.as_slice(), pipe) {
+        return Ok(vec![InputSource::Pipe(path.clone())]);
+    }
+
     Ok(sources)
 }
 
-/// Expands `pattern` as a glob, returning the matching files in sorted order.
+/// The kinds of on-disk input `adoc` can convert.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InputKind {
+    /// A regular file.
+    File,
+
+    /// A FIFO or an anonymous pipe.
+    Pipe,
+}
+
+/// Checks that `path` names something `adoc` can read a document from — a
+/// regular file or a pipe — and reports which, with the messages Asciidoctor
+/// gives for the same failures.
 ///
-/// Matching follows the `glob` crate, whose `*`, `?`, `**`, and `[…]` semantics
-/// line up with the Ruby `Dir.glob` rules Asciidoctor uses — including `**`,
-/// which spans directories at any depth (and zero depth, so `**/*.adoc` also
-/// matches files in the current directory). Only files are returned; directory
-/// matches are dropped so a pattern never tries to convert a directory. The
-/// results are sorted so the conversion order is deterministic across
-/// platforms.
+/// A regular file is opened to confirm that it is readable. A pipe is not,
+/// because opening it could block or consume its content.
+///
+/// # Errors
+///
+/// Returns an error naming `path` when it is missing, is not readable, or is a
+/// directory, a device, or a socket.
+fn check_input(path: &Path) -> io::Result<InputKind> {
+    let name = path.display();
+    let file_type = match fs::metadata(path) {
+        Ok(meta) => meta.file_type(),
+        // Windows calls a name with a `*` or `?` invalid rather than not found,
+        // which is how a pattern that matches nothing arrives here.
+        Err(err)
+            if err.kind() == io::ErrorKind::NotFound
+                || (cfg!(windows) && err.kind() == io::ErrorKind::InvalidFilename) =>
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("input file {name} is missing"),
+            ));
+        }
+        Err(err) => return Err(with_context(err, format!("cannot read {name}"))),
+    };
+
+    if file_type.is_file() {
+        return match fs::File::open(path) {
+            Ok(_) => Ok(InputKind::File),
+            Err(err) if err.kind() == io::ErrorKind::PermissionDenied => Err(io::Error::new(
+                err.kind(),
+                format!("input file {name} is not readable"),
+            )),
+            Err(err) => Err(with_context(err, format!("cannot read {name}"))),
+        };
+    }
+
+    #[cfg(unix)]
+    if std::os::unix::fs::FileTypeExt::is_fifo(&file_type) {
+        return Ok(InputKind::Pipe);
+    }
+
+    Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        format!(
+            "input path {name} is a {}, not a file",
+            file_type_name(file_type)
+        ),
+    ))
+}
+
+/// The name Asciidoctor (through Ruby's `File::Stat#ftype`) gives a file type
+/// that is not a regular file or a pipe.
+fn file_type_name(file_type: fs::FileType) -> &'static str {
+    if file_type.is_dir() {
+        return "directory";
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt as _;
+
+        if file_type.is_char_device() {
+            return "characterSpecial";
+        }
+        if file_type.is_block_device() {
+            return "blockSpecial";
+        }
+        if file_type.is_socket() {
+            return "socket";
+        }
+    }
+
+    "unknown"
+}
+
+/// Expands `pattern` as a glob, returning the matching files.
+///
+/// Matching follows the Ruby `Dir.glob` rules Asciidoctor uses. `**` spans
+/// directories at any depth (and zero depth, so `**/*.adoc` also matches files
+/// in the current directory), a wildcard does not match a name that starts with
+/// `.` unless the pattern spells out that dot, `[^…]` negates a class, and
+/// `{a,b}` matches either alternative (see [`input_pattern`]).
+///
+/// Only regular files are returned. Asciidoctor instead fails when a pattern
+/// matches a directory; `adoc` drops the match, so that a broad pattern stays
+/// usable. The matches of each brace alternative are sorted, so the conversion
+/// order is deterministic across platforms, and the alternatives keep the order
+/// they are written in.
 ///
 /// # Errors
 ///
@@ -916,17 +1072,26 @@ fn expand_glob(pattern: &Path) -> io::Result<Vec<PathBuf>> {
         )
     })?;
 
-    let paths = glob::glob(pattern)
-        .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err.to_string()))?;
+    let mut matches = Vec::new();
+    for alternative in input_pattern::expand_braces(pattern) {
+        let alternative = input_pattern::to_glob_syntax(&alternative);
+        let paths = glob::glob(&alternative).map_err(|err| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid input pattern {pattern}: {err}"),
+            )
+        })?;
 
-    // Keep only readable file matches, discarding entries the glob crate could
-    // not stat and any directories it matched.
-    let mut matches: Vec<PathBuf> = paths
-        .filter_map(Result::ok)
-        .filter(|path| path.is_file())
-        .collect();
+        // Keep only file matches, discarding entries the glob crate could not
+        // stat, any directories it matched, and hidden files the pattern does
+        // not ask for.
+        let start = matches.len();
+        matches.extend(paths.filter_map(Result::ok).filter(|path| {
+            path.is_file() && input_pattern::spells_out_leading_dots(&alternative, path)
+        }));
+        matches[start..].sort();
+    }
 
-    matches.sort();
     Ok(matches)
 }
 
@@ -937,15 +1102,28 @@ fn expand_glob(pattern: &Path) -> io::Result<Vec<PathBuf>> {
 /// where the copied stylesheet and the output HTML resolve to the same file:
 /// the `-o` output must win, so the copy is skipped rather than being
 /// overwritten by (or overwriting) the HTML.
-struct OutputGuard {
+///
+/// It likewise refuses to overwrite any input file of the invocation, since a
+/// document chooses the name of the copy. This is stricter than Asciidoctor,
+/// which protects inputs only from the HTML output.
+///
+/// It also holds back a failed write, so that the HTML is still produced before
+/// the failure is reported.
+struct OutputGuard<'a> {
     /// The underlying filesystem writer, rooted at the output directory.
     inner: DirAssetWriter,
 
     /// The primary output file the copy must not collide with.
     output: PathBuf,
+
+    /// The input files the copy must not overwrite.
+    inputs: &'a [PathBuf],
+
+    /// The error from a companion file that could not be written.
+    error: Option<io::Error>,
 }
 
-impl AssetWriter for OutputGuard {
+impl AssetWriter for OutputGuard<'_> {
     fn write_asset(&mut self, path: &Path, content: &[u8]) -> io::Result<()> {
         let dest = self.inner.destination(path);
         if same_file(&dest, &self.output) {
@@ -956,7 +1134,30 @@ impl AssetWriter for OutputGuard {
             );
             return Ok(());
         }
-        self.inner.write_asset(path, content)
+
+        let result = if self.inputs.iter().any(|input| same_file(&dest, input)) {
+            Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "it is an input file",
+            ))
+        } else {
+            self.inner.write_asset(path, content)
+        };
+
+        if let Err(error) = result {
+            self.error = Some(io::Error::new(
+                error.kind(),
+                format!(
+                    "could not copy the stylesheet to {}: {error}",
+                    dest.display()
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    fn accepts_outside_paths(&self) -> bool {
+        self.inner.accepts_outside_paths()
     }
 }
 
@@ -986,7 +1187,12 @@ impl AssetWriter for OutputGuard {
 /// [`opened_output_aliases_input`]). On a platform exposing no file identity at
 /// all, that check is a no-op, so the write proceeds — no worse than the
 /// pre-guard behavior on such a platform.
+///
+/// The output need not be a regular file: a device (`/dev/null`) or a pipe has
+/// no previous contents, and cannot be truncated, so it is only written to.
 fn write_output(path: &Path, html: &str, input_ids: &[FileId]) -> io::Result<()> {
+    let cannot_write = |err| with_context(err, format!("cannot write {}", path.display()));
+
     // Open (creating if absent) *without* truncating, so a substituted symlink
     // or hard link to an input is opened but its contents are left intact —
     // the identity check below can then reject it before any data is
@@ -995,23 +1201,49 @@ fn write_output(path: &Path, html: &str, input_ids: &[FileId]) -> io::Result<()>
         .create(true)
         .write(true)
         .truncate(false)
-        .open(path)?;
+        .open(path)
+        .map_err(cannot_write)?;
 
     // Compare the *opened* file's identity — bound to the descriptor — against
     // each input identity frozen before conversion. A match means the handle we
     // are about to truncate is one of this invocation's sources, reached either
     // directly or through an alias swapped in after the up-front path check.
-    if opened_output_aliases_input(&file, input_ids)? {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "input file and output file cannot be the same",
-        ));
+    if opened_output_aliases_input(&file, input_ids).map_err(cannot_write)? {
+        return Err(same_file_error(path));
     }
 
     // The handle aliases no input; truncate the (possibly pre-existing) file
     // now and write the rendered HTML from the start.
-    file.set_len(0)?;
-    file.write_all(html.as_bytes())
+    if is_regular_file(&file).map_err(cannot_write)? {
+        file.set_len(0).map_err(cannot_write)?;
+    }
+    file.write_all(html.as_bytes()).map_err(cannot_write)
+}
+
+/// Whether the already-open `file` is a regular file, rather than a device or a
+/// pipe.
+#[cfg(not(windows))]
+fn is_regular_file(file: &fs::File) -> io::Result<bool> {
+    Ok(file.metadata()?.is_file())
+}
+
+/// Whether the already-open `file` is a regular file, rather than a device or a
+/// pipe. Asks for the handle's type, because Windows refuses to report any
+/// metadata for a device such as `NUL`.
+#[cfg(windows)]
+fn is_regular_file(file: &fs::File) -> io::Result<bool> {
+    use std::os::windows::io::AsRawHandle as _;
+
+    const FILE_TYPE_DISK: u32 = 1;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetFileType(h_file: *mut core::ffi::c_void) -> u32;
+    }
+
+    // SAFETY: `file` owns a valid handle for the duration of this call, which
+    // only reads it.
+    Ok(unsafe { GetFileType(file.as_raw_handle()) } == FILE_TYPE_DISK)
 }
 
 /// Whether `a` and `b` name the same file on disk.
@@ -1207,6 +1439,11 @@ impl FileId {
 /// did before this guard existed.
 #[cfg(any(unix, windows))]
 fn opened_output_aliases_input(file: &fs::File, input_ids: &[FileId]) -> io::Result<bool> {
+    // A Windows device has no identity to read, and cannot be an input.
+    if cfg!(windows) && !is_regular_file(file)? {
+        return Ok(false);
+    }
+
     Ok(input_ids.contains(&FileId::from_file(file)?))
 }
 
@@ -1846,7 +2083,15 @@ fn apply_attribute_spec(options: Options, spec: &str) -> io::Result<Options> {
     // assigns the value, and a bare key sets the attribute.
     let options = if let Some(name) = key.strip_prefix('!').or_else(|| key.strip_suffix('!')) {
         let name = validate_name(name, spec)?;
-        if soft {
+        if name.eq_ignore_ascii_case("outfilesuffix") {
+            // Asciidoctor's backend supplies the suffix when it is unset from
+            // the command line, so links and the output name keep `.html`.
+            if soft {
+                options.attribute_default(name, DEFAULT_OUTPUT_SUFFIX)
+            } else {
+                options.attribute(name, DEFAULT_OUTPUT_SUFFIX)
+            }
+        } else if soft {
             options.unset_default(name)
         } else {
             options.unset(name)
@@ -1901,43 +2146,55 @@ enum OutputTarget {
 /// single-input routing.
 #[cfg(test)]
 fn output_target(cli: &Cli) -> OutputTarget {
-    output_target_for(cli, input_file(cli))
+    let source = match input_file(cli) {
+        Some(path) => InputSource::File(path.to_path_buf()),
+        None => InputSource::Stdin,
+    };
+    let suffix = output_suffix(cli, &asciidoc_html5::load(""));
+    output_target_for(cli, &source, &suffix).expect("a usable output name")
 }
 
-/// Decides where to write the HTML5 for the source reading from `input`,
-/// mirroring Asciidoctor's default behavior.
+/// Decides where to write the HTML5 converted from `source`, mirroring
+/// Asciidoctor's default behavior.
 ///
 /// With `-o`/`--output`, the value names the destination directly, except that
 /// the conventional `-` selects standard output. Without it, the output file
-/// name is derived from `input` by replacing its extension with `.html`, so
+/// name is derived from the input by replacing its extension with `suffix`
+/// (`.html` unless `outfilesuffix` changes it, see [`output_suffix`]), so
 /// `adoc document.adoc` writes `document.html`, and each file in a multi-file
-/// invocation lands in its own `.html`. When the source is standard input
-/// (`input` is `None`) there is no name to derive from, so the HTML5 goes to
-/// standard output.
+/// invocation lands in its own `.html`. When the source is standard input or a
+/// lone pipe there is no name to derive from, so the HTML5 goes to standard
+/// output.
 ///
 /// The `-D`/`--destination-dir` directory, when given, holds the output: a
 /// relative `-o` path (or a derived name) is placed inside it, while an
 /// absolute `-o` path is used unchanged. Without `-D`, an `-o` path is taken as
 /// given (a relative one relative to the current directory) and a derived name
 /// is written alongside its input. Because the destination applies to whichever
-/// `input` this is called for, `-D build` with several inputs writes each
+/// `source` this is called for, `-D build` with several inputs writes each
 /// derived name into `build`.
 ///
 /// `-R`/`--source-dir` refines the destination per input: when the input file
 /// lives under the source root, its subdirectory beneath that root is recreated
 /// inside `-D` (see [`destination_dir_for`]), so the derived name (or a
 /// relative `-o`) lands in the mirrored subdirectory rather than flat in `-D`.
-fn output_target_for(cli: &Cli, input: Option<&Path>) -> OutputTarget {
+///
+/// # Errors
+///
+/// Returns an error when no output name can be derived with `suffix`; see
+/// [`derive_output_path`].
+fn output_target_for(cli: &Cli, source: &InputSource, suffix: &str) -> io::Result<OutputTarget> {
+    let input = source.file();
     let dir = destination_dir_for(cli, input);
     let dir = dir.as_deref();
-    match cli.output.as_deref() {
+    Ok(match cli.output.as_deref() {
         Some(path) if path.as_os_str() == "-" => OutputTarget::Stdout,
         Some(path) => OutputTarget::File(resolve_in_dir(dir, path)),
-        None => match input {
-            Some(input) => OutputTarget::File(derive_output_path(input, dir, &output_suffix(cli))),
-            None => OutputTarget::Stdout,
+        None => match source {
+            InputSource::File(input) => OutputTarget::File(derive_output_path(input, dir, suffix)?),
+            InputSource::Pipe(_) | InputSource::Stdin => OutputTarget::Stdout,
         },
-    }
+    })
 }
 
 /// The destination directory to place this `input`'s output in, applying
@@ -2027,29 +2284,54 @@ fn normalize_lexically(path: &Path) -> Option<PathBuf> {
     Some(normalized.iter().collect())
 }
 
-/// The file-name suffix `adoc` derives a default output name with, honoring an
-/// `-a outfilesuffix=…` override the way Asciidoctor does (its derived output
-/// name uses the `outfilesuffix` attribute). Defaults to `.html`; when the same
-/// attribute is assigned more than once, the last value wins.
+/// The suffix of a derived output name when nothing sets `outfilesuffix`.
+const DEFAULT_OUTPUT_SUFFIX: &str = ".html";
+
+/// The file-name suffix `adoc` derives a default output name with: the value of
+/// the `outfilesuffix` attribute at the end of `document`'s header, as in
+/// Asciidoctor. Links to other documents use the same attribute, so documents
+/// converted together link to the files that were written.
 ///
-/// Only a value assignment (`outfilesuffix=.htm`) changes the suffix; a bare
-/// set or an unset leaves the default, since neither yields a usable extension.
-/// The parsing mirrors [`has_explicit_docdir`]: a trailing `@` soft-default
-/// marker is stripped, the key is everything before the first `=`, a leading or
-/// trailing `!` marks an unset, and the name is matched case-insensitively.
-fn output_suffix(cli: &Cli) -> String {
-    let mut suffix = String::from(".html");
+/// The usual precedence applies: a `-a` assignment beats the header, which
+/// beats a soft (`@`) assignment, which beats the default of `.html`. When the
+/// same attribute is assigned more than once, the last one wins. An attribute
+/// that is set without a value (or unset by the header) gives an empty suffix,
+/// while unsetting it with `-a` restores the default.
+///
+/// The header entries are read directly because
+/// [`Document::attribute_value`] reports the state at the end of the document,
+/// which an entry in the body can have changed.
+///
+/// The parsing of the `-a` specs mirrors [`apply_attribute_spec`].
+fn output_suffix(cli: &Cli, document: &Document) -> String {
+    let mut suffix = String::from(DEFAULT_OUTPUT_SUFFIX);
+    let mut locked = false;
     for spec in &cli.attribute {
-        let body = spec.strip_suffix('@').unwrap_or(spec);
-        if let Some((key, value)) = body.split_once('=') {
-            if !key.starts_with('!')
-                && !key.ends_with('!')
-                && key.eq_ignore_ascii_case("outfilesuffix")
-            {
-                suffix = value.to_string();
-            }
+        let (body, soft) = match spec.strip_suffix('@') {
+            Some(body) => (body, true),
+            None => (spec.as_str(), false),
+        };
+        let (key, value) = body.split_once('=').unwrap_or((body, ""));
+        let unset = key.strip_prefix('!').or_else(|| key.strip_suffix('!'));
+        if unset.unwrap_or(key).eq_ignore_ascii_case("outfilesuffix") {
+            suffix = match unset {
+                Some(_) => DEFAULT_OUTPUT_SUFFIX.to_string(),
+                None => value.to_string(),
+            };
+            locked = !soft;
         }
     }
+
+    if !locked {
+        let entry = document
+            .header()
+            .attributes()
+            .rfind(|entry| entry.name().data().eq_ignore_ascii_case("outfilesuffix"));
+        if let Some(entry) = entry {
+            suffix = entry.value().as_str().unwrap_or_default().to_string();
+        }
+    }
+
     suffix
 }
 
@@ -2064,20 +2346,35 @@ fn resolve_in_dir(dir: Option<&Path>, file: &Path) -> PathBuf {
     }
 }
 
-/// Derives the default output path for `input` by swapping its extension for
-/// `suffix` (`.html` by default, or an `-a outfilesuffix=…` override — see
-/// [`output_suffix`]), matching how `asciidoctor` names its output file. With a
-/// `-D` destination `dir`, the derived name is placed in that directory;
-/// otherwise it is written alongside the input.
-fn derive_output_path(input: &Path, dir: Option<&Path>, suffix: &str) -> PathBuf {
-    // `outfilesuffix` carries the leading dot (`.htm`), while `with_extension`
-    // wants the extension without it.
-    let extension = suffix.strip_prefix('.').unwrap_or(suffix);
-    let derived = input.with_extension(extension);
-    match (dir, derived.file_name()) {
-        (Some(dir), Some(name)) => dir.join(name),
-        _ => derived,
+/// Derives the default output path for `input` by replacing its extension with
+/// `suffix` (see [`output_suffix`]), matching how `asciidoctor` names its
+/// output file. The suffix is appended as it is given, so one without a leading
+/// dot yields a name without an extension. With a `-D` destination `dir`, the
+/// derived name is placed in that directory; otherwise it is written alongside
+/// the input.
+///
+/// # Errors
+///
+/// Returns an [`io::ErrorKind::InvalidInput`] error when `suffix` contains a
+/// path separator: it would name a file in another directory, and a document
+/// can choose the suffix.
+fn derive_output_path(input: &Path, dir: Option<&Path>, suffix: &str) -> io::Result<PathBuf> {
+    if suffix.contains(std::path::is_separator) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "cannot name the output for {}: outfilesuffix '{suffix}' contains a path separator",
+                input.display()
+            ),
+        ));
     }
+
+    let mut name = input.file_stem().unwrap_or_default().to_os_string();
+    name.push(suffix);
+    Ok(match dir {
+        Some(dir) => dir.join(name),
+        None => input.with_file_name(name),
+    })
 }
 
 /// Reads AsciiDoc source from `path`, or from `stdin` when `path` is `None` or
@@ -2087,10 +2384,13 @@ fn derive_output_path(input: &Path, dir: Option<&Path>, suffix: &str) -> PathBuf
 /// [`io::stdin`] directly, so the stdin read path can be exercised in tests.
 fn read_input(path: Option<&std::path::Path>, stdin: &mut dyn Read) -> io::Result<String> {
     match path {
-        Some(path) if path.as_os_str() != "-" => fs::read_to_string(path),
+        Some(path) if path.as_os_str() != "-" => fs::read_to_string(path)
+            .map_err(|err| with_context(err, format!("cannot read {}", path.display()))),
         _ => {
             let mut buf = String::new();
-            stdin.read_to_string(&mut buf)?;
+            stdin
+                .read_to_string(&mut buf)
+                .map_err(|err| with_context(err, "cannot read standard input"))?;
             Ok(buf)
         }
     }

@@ -177,7 +177,8 @@ docinfo without reading the files); the `backend` and `doctype` locks (pinned to
 `html5` and `article`, closed to the document); the `docdir` and `docfile`
 concealment under `server` and `secure`; the `source-highlighter` and `icons`
 attribute restrictions (a `server` document cannot enable a highlighter, a
-`secure` document cannot enable icons); the interactive and inline SVG
+`secure` document cannot enable icons); the `copycss` lock (a `server` document
+cannot trigger the stylesheet copy); the interactive and inline SVG
 referencing modes, which downgrade to a plain `<img>` under `secure`; and
 `data-uri` image embedding (an image, or an image-mode icon, is embedded as a
 base64 data URI only below `secure`). As the remaining converter behaviors

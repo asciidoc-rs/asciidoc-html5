@@ -24,6 +24,8 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+use crate::include_handler;
+
 /// A sink for the companion files a conversion produces alongside the HTML it
 /// returns.
 ///
@@ -38,8 +40,9 @@ pub trait AssetWriter {
     /// Writes `content` to `path`, interpreted relative to the caller's output
     /// directory.
     ///
-    /// `path` is always relative and never escapes the output directory (a
-    /// [`DirAssetWriter`] additionally clamps it), so an implementation may
+    /// Unless [`accepts_outside_paths`](Self::accepts_outside_paths) returns
+    /// `true`, `path` is always relative and never escapes the output directory
+    /// (a [`DirAssetWriter`] additionally clamps it), so an implementation may
     /// join it under a root of its choosing. It may contain more than one
     /// component — the stylesheet copied under `copycss` mirrors its
     /// `stylesdir` web path, for example `css/theme.css`.
@@ -49,6 +52,19 @@ pub trait AssetWriter {
     /// Returns any [`io::Error`] the write encounters; the `_with_writer` entry
     /// points propagate it.
     fn write_asset(&mut self, path: &Path, content: &[u8]) -> io::Result<()>;
+
+    /// Whether [`write_asset`](Self::write_asset) may be handed a path outside
+    /// the output directory: an absolute path, or a relative one that climbs
+    /// out with `..`.
+    ///
+    /// Such a path arises when `stylesdir` or `stylesheet` points outside the
+    /// output directory. It is offered only under
+    /// [`SafeMode::Unsafe`](crate::SafeMode::Unsafe) and only to a writer that
+    /// returns `true` here; otherwise the file is not written. The default is
+    /// `false`.
+    fn accepts_outside_paths(&self) -> bool {
+        false
+    }
 }
 
 /// An [`AssetWriter`] that writes companion files to a directory tree rooted at
@@ -59,31 +75,69 @@ pub trait AssetWriter {
 /// that holds the output HTML, so a copied stylesheet lands next to it (or in
 /// the `stylesdir` subdirectory the HTML links to).
 ///
-/// The relative path each asset is written under is *clamped* to the root: its
-/// root/prefix components are dropped and its `..` components resolved so the
-/// write can never escape the output directory, matching the confinement the
-/// jailed safe modes apply to reads.
+/// A writer made with [`new`](Self::new) *clamps* each path to the root: its
+/// root/prefix components are dropped and its `..` components resolved, and a
+/// write that a symbolic link would redirect is refused. This matches the
+/// confinement the jailed safe modes apply to reads. The checks run before the
+/// write, so they do not protect against another process changing the output
+/// tree at the same moment.
+///
+/// A writer made with [`unconfined`](Self::unconfined) follows paths and
+/// symbolic links out of the root, as Asciidoctor does in its `unsafe` mode.
 #[derive(Clone, Debug)]
 pub struct DirAssetWriter {
     /// The output directory every asset path is resolved under.
     root: PathBuf,
+
+    /// Whether writes are held within `root`.
+    confined: bool,
 }
 
 impl DirAssetWriter {
-    /// Creates a writer that roots every asset at `root`, the output directory.
+    /// Creates a writer that roots every asset at `root`, the output directory,
+    /// and never writes outside it.
     pub fn new<P: Into<PathBuf>>(root: P) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            confined: true,
+        }
     }
 
-    /// The path an asset given as `path` is written to: its normal segments
-    /// folded onto the root, with any root/drive prefix dropped and `..`
-    /// components resolved, so the result stays within the output directory.
+    /// Creates a writer that resolves every asset against `root`, the output
+    /// directory, but lets an absolute path, a `..`, or a symbolic link lead
+    /// outside it.
+    ///
+    /// Use this only for documents you trust: a document chooses the path the
+    /// stylesheet is copied to.
+    pub fn unconfined<P: Into<PathBuf>>(root: P) -> Self {
+        Self {
+            root: root.into(),
+            confined: false,
+        }
+    }
+
+    /// The path an asset given as `path` is written to.
+    ///
+    /// Its normal segments are folded onto the root, with any root/drive prefix
+    /// dropped and `..` components resolved, so the result stays within the
+    /// output directory. An [`unconfined`](Self::unconfined) writer instead
+    /// follows an absolute path or a `..` out of it.
     ///
     /// This is the *lexical* destination; [`write_asset`](Self::write_asset)
-    /// additionally refuses to follow a symlink out of the root. It lets a
+    /// additionally refuses to follow a symlink when confined. It lets a
     /// caller learn where an asset would land — for example, to detect a
     /// collision with the primary output file.
     pub fn destination(&self, path: &Path) -> PathBuf {
+        // Anchor a path that may leave the root at the root's absolute path, so
+        // that its `..` components can climb past the start of a relative root.
+        let plain = path
+            .components()
+            .all(|part| matches!(part, Component::Normal(_) | Component::CurDir));
+        if !self.confined && !plain {
+            let root = std::path::absolute(&self.root).unwrap_or_else(|_| self.root.clone());
+            return include_handler::normalize(&root.join(path));
+        }
+
         // Fold the relative path onto the root a component at a time, keeping
         // only the normal segments: a root or drive prefix is dropped and a
         // `..` pops the previous segment (clamping at the root), so the result
@@ -109,31 +163,80 @@ impl DirAssetWriter {
     }
 }
 
+impl DirAssetWriter {
+    /// Returns an error when writing to `dest` would leave the root, which a
+    /// symlink already present in the output tree could cause even though
+    /// `dest` is *lexically* within it. This is the same
+    /// stricter-than-Asciidoctor symlink containment the include handler
+    /// applies to reads.
+    ///
+    /// This looks only at what exists, so it runs before any directory below
+    /// the root is created.
+    fn check_containment(&self, dest: &Path) -> io::Result<()> {
+        // The write would go through a link at the destination itself.
+        if fs::symlink_metadata(dest).is_ok_and(|metadata| metadata.is_symlink()) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "refusing to write a companion file through a symbolic link",
+            ));
+        }
+
+        // Resolve the deepest directory that already exists: anything below it
+        // will be created as a real directory. A dangling link counts as
+        // existing, and fails to resolve.
+        let Some(ancestor) = dest
+            .ancestors()
+            .skip(1)
+            .find(|dir| fs::symlink_metadata(dir).is_ok())
+        else {
+            return Ok(());
+        };
+
+        if !ancestor
+            .canonicalize()?
+            .starts_with(self.root.canonicalize()?)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "refusing to write a companion file outside the output directory",
+            ));
+        }
+
+        Ok(())
+    }
+}
+
 impl AssetWriter for DirAssetWriter {
     fn write_asset(&mut self, path: &Path, content: &[u8]) -> io::Result<()> {
         let dest = self.destination(path);
+
+        // Leave a file that already holds this content alone. A stylesheet
+        // linked from beside its document is copied onto itself, which must
+        // work even when the file is read-only or a symlink.
+        if dest.is_file() && fs::read(&dest).is_ok_and(|existing| existing == content) {
+            return Ok(());
+        }
+
+        if self.confined {
+            // The root is the caller's own choice, so it may be created (and
+            // may itself be a symlink).
+            if !self.root.as_os_str().is_empty() {
+                fs::create_dir_all(&self.root)?;
+            }
+            self.check_containment(&dest)?;
+        }
 
         // Create the destination's parent, unless there is none or it is empty
         // (a bare file name, or a name rooted at an empty root, writes into the
         // current directory, which needs no `create_dir_all`).
         if let Some(parent) = dest.parent().filter(|p| !p.as_os_str().is_empty()) {
             fs::create_dir_all(parent)?;
-
-            // The fold above keeps `dest` within the root *lexically*, but a
-            // symlink already present in the output tree could still redirect
-            // the real write outside it. Resolve the real parent and refuse
-            // when it escapes the real root — the same
-            // stricter-than-Asciidoctor symlink containment the
-            // include handler applies to reads.
-            let root = self.root.canonicalize()?;
-            if !parent.canonicalize()?.starts_with(&root) {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "refusing to write a companion file outside the output directory",
-                ));
-            }
         }
         fs::write(dest, content)
+    }
+
+    fn accepts_outside_paths(&self) -> bool {
+        !self.confined
     }
 }
 
@@ -232,6 +335,93 @@ mod tests {
 
         assert!(result.is_err());
         assert!(!outside.join("theme.css").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // The refusal comes before any directory is created, so a nested path below
+    // an escaping symlink leaves nothing behind outside the root.
+    #[cfg(unix)]
+    #[test]
+    fn creates_no_directories_through_an_escaping_symlink() {
+        let base = std::env::temp_dir().join(format!("adoc-asset-mkdir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("out");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&root).expect("create root");
+        std::fs::create_dir_all(&outside).expect("create outside");
+        std::os::unix::fs::symlink(&outside, root.join("css")).expect("symlink");
+
+        let mut writer = DirAssetWriter::new(&root);
+        assert!(writer
+            .write_asset(Path::new("css/made/by/theme.css"), b"body {}")
+            .is_err());
+
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // A symlink at the destination itself is refused when confined (whether or
+    // not its target exists) and followed when not.
+    #[cfg(unix)]
+    #[test]
+    fn follows_a_symlink_at_the_destination_only_when_unconfined() {
+        let base = std::env::temp_dir().join(format!("adoc-asset-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("out");
+        let victim = base.join("victim.rc");
+        std::fs::create_dir_all(&root).expect("create root");
+        std::fs::write(&victim, b"original").expect("write victim");
+        std::os::unix::fs::symlink(&victim, root.join("theme.css")).expect("symlink");
+        std::os::unix::fs::symlink(base.join("absent"), root.join("dangling.css"))
+            .expect("symlink");
+
+        let mut confined = DirAssetWriter::new(&root);
+        for name in ["theme.css", "dangling.css"] {
+            let error = confined
+                .write_asset(Path::new(name), b"replaced")
+                .expect_err("refused");
+            assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        }
+        assert_eq!(std::fs::read(&victim).unwrap(), b"original");
+        assert!(!base.join("absent").exists());
+
+        // Copying a stylesheet onto itself through a link changes nothing, so
+        // it is not refused.
+        confined
+            .write_asset(Path::new("theme.css"), b"original")
+            .expect("unchanged");
+
+        DirAssetWriter::unconfined(&root)
+            .write_asset(Path::new("theme.css"), b"replaced")
+            .expect("write");
+        assert_eq!(std::fs::read(&victim).unwrap(), b"replaced");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // An unconfined writer follows a climbing or absolute path, and still roots
+    // an ordinary one at the output directory.
+    #[test]
+    fn unconfined_writer_follows_outside_paths() {
+        let base = std::env::temp_dir().join(format!("adoc-asset-free-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("out");
+        let mut writer = DirAssetWriter::unconfined(&root);
+        assert!(writer.accepts_outside_paths());
+        assert!(!DirAssetWriter::new(&root).accepts_outside_paths());
+
+        writer
+            .write_asset(Path::new("../up/a.css"), b"a")
+            .expect("write");
+        writer
+            .write_asset(&base.join("abs").join("b.css"), b"b")
+            .expect("write");
+        writer
+            .write_asset(Path::new("css/c.css"), b"c")
+            .expect("write");
+
+        assert_eq!(std::fs::read(base.join("up/a.css")).unwrap(), b"a");
+        assert_eq!(std::fs::read(base.join("abs/b.css")).unwrap(), b"b");
+        assert_eq!(std::fs::read(root.join("css/c.css")).unwrap(), b"c");
         let _ = std::fs::remove_dir_all(&base);
     }
 

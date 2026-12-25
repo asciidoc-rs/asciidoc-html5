@@ -16,21 +16,23 @@
 //! [`convert_file_with`]: crate::convert_file_with
 
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 use asciidoc_parser::{
+    document::InterpretedValue,
     parser::{
         DocinfoContext, DocinfoFileHandler, IncludeContext, IncludeFileHandler, IncludeResolution,
         IntrinsicAttributeOptions, ModificationContext, SvgContext, SvgFileHandler,
     },
-    Parser, ReferenceTime, SafeMode,
+    Document, Parser, ReferenceTime, SafeMode,
 };
 
 use crate::{
-    docinfo_handler::FsDocinfoFileHandler, include_handler::FsIncludeFileHandler,
-    svg_file_handler::FsSvgFileHandler,
+    attributes::resolve_alias, docinfo_handler::FsDocinfoFileHandler,
+    include_handler::FsIncludeFileHandler, svg_file_handler::FsSvgFileHandler,
 };
 
 /// Options for an intrinsic attribute that is locked against the document and
@@ -799,12 +801,27 @@ impl Options {
             parser = parser.with_intrinsic_attribute_bool("linkcss", true, SILENT_API_ONLY);
         }
 
-        // `copycss` needs no seeding here: the parser sets it on by default in
-        // every safe mode (document-overridable), and the copy is gated on the
-        // safe mode being below `Secure` where it is resolved (see the
-        // [`copycss`](crate::copycss) module). `copycss` only governs whether a
-        // *linked* stylesheet is also copied next to the output; it never
-        // affects the HTML.
+        // The parser sets `copycss` on by default in every safe mode, and a
+        // document may override it below `Server`. Matching Asciidoctor,
+        // `Server` and above forbid the *document* from controlling the copy
+        // (`attr_overrides['copycss'] ||= nil`), because the copy writes a file
+        // whose name and content the document chooses. Re-seed `copycss`
+        // silently locked at whatever the API resolved to, or unset when the
+        // API did not touch it, so a caller who wants the copy under `Server`
+        // asks for it explicitly. (Under `Secure` nothing is ever copied; see
+        // the [`copycss`](crate::copycss) module.)
+        if mode >= SafeMode::Server {
+            let ctx = SILENT_API_ONLY;
+            parser = match self.last_action("copycss") {
+                Some(Action::Value(value)) => {
+                    parser.with_intrinsic_attribute("copycss", value, ctx)
+                }
+                Some(Action::Set) => parser.with_intrinsic_attribute_bool("copycss", true, ctx),
+                Some(Action::Unset) | None => {
+                    parser.with_intrinsic_attribute_bool("copycss", false, ctx)
+                }
+            };
+        }
 
         // Matching Asciidoctor: `Server` and above forbid the *document* from
         // controlling docinfo — only the API may (Asciidoctor's SERVER
@@ -1163,9 +1180,45 @@ impl Options {
         self.attributes.iter().any(|d| d.name == name)
     }
 
+    /// The names of the attributes that the directives lock against the
+    /// document. The last directive for a name decides.
+    pub(crate) fn locked_names(&self) -> HashSet<String> {
+        let mut names = HashSet::new();
+        for directive in &self.attributes {
+            // The parser takes a trailing `@` as the soft-set modifier.
+            let soft = match &directive.action {
+                Action::Value(value) => value.ends_with('@'),
+                Action::Set | Action::Unset => false,
+            };
+
+            let name = resolve_alias(&directive.name);
+            if matches!(directive.precedence, Precedence::Override) && !soft {
+                names.insert(name.to_string());
+            } else {
+                names.remove(name);
+            }
+        }
+        names
+    }
+
     /// The CSS to embed for a custom stylesheet, if the caller supplied any.
     pub(crate) fn custom_stylesheet(&self) -> Option<&str> {
         self.stylesheet_content.as_deref()
+    }
+
+    /// The options to assume for a `document` that comes without any: those
+    /// that give the safe mode it was loaded in.
+    pub(crate) fn for_document(document: &Document) -> Self {
+        let level = match document.attribute_value("safe-mode-level").into_owned() {
+            InterpretedValue::Value(level) => level.parse::<u32>().ok(),
+            _ => None,
+        };
+
+        let mode = [SafeMode::Unsafe, SafeMode::Safe, SafeMode::Server]
+            .into_iter()
+            .find(|mode| level == Some(*mode as u32));
+
+        Self::default().safe_mode(mode.unwrap_or(SafeMode::Secure))
     }
 
     /// The safe mode conversion runs under, defaulting to [`SafeMode::Secure`]
@@ -1562,6 +1615,27 @@ mod tests {
             &Options::new(),
         );
         assert!(html.contains("Guarded content."), "{html}");
+    }
+
+    #[test]
+    fn locked_names_follow_the_last_directive() {
+        let names = |options: Options| {
+            let mut names: Vec<_> = options.locked_names().into_iter().collect();
+            names.sort();
+            names
+        };
+
+        assert_eq!(
+            names(
+                Options::new()
+                    .attribute("a", "1")
+                    .set("B")
+                    .unset("numbered")
+            ),
+            ["a", "b", "sectnums"]
+        );
+        assert!(names(Options::new().set("a").set_default("a")).is_empty());
+        assert!(names(Options::new().attribute("a", "1@")).is_empty());
     }
 
     // A document's assignment to an attribute the caller overrides is dropped
