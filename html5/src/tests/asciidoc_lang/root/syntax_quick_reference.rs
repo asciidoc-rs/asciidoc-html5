@@ -7,9 +7,11 @@
 //! coverage) and drives the *expansion* of the included example — reconstructed
 //! from the tracked example file — through `convert`, asserting the construct
 //! renders as documented. The framing prose, the section headings, and the few
-//! constructs this renderer does not deliver (URL includes and the `data-uri`
-//! embed, both out of scope; the server-side `rouge` highlighter) are tracked
-//! as non-normative.
+//! constructs this renderer does not deliver (URL includes, which are out of
+//! scope, and the server-side `rouge` highlighter) are tracked as
+//! non-normative.
+
+use std::fs;
 
 use crate::{
     convert, convert_with,
@@ -17,7 +19,7 @@ use crate::{
         assert_html::{assert_css, assert_xpath},
         sdd::*,
     },
-    Options,
+    Options, SafeMode,
 };
 
 track_file!("ref/asciidoc-lang/docs/modules/ROOT/pages/syntax-quick-reference.adoc");
@@ -1419,10 +1421,13 @@ include::macros:example$image.adoc[tag=qr-role]
     assert_css(&output, "img", 1);
 }
 
-// The data-uri attribute embeds images as data URIs; this renderer does not yet
-// embed resources (issue #51), so this behavior is non-normative here.
-non_normative!(
-    r#"
+// The `data` tag of the example sets only the title and `data-uri`, so the
+// images here are this test's own: one of each kind that the page's "all
+// images" covers.
+#[test]
+fn data_uri_embeds_all_images() {
+    verifies!(
+        r#"
 .Embedded
 ----
 include::macros:example$image.adoc[tag=data]
@@ -1432,7 +1437,25 @@ When the `data-uri` attribute is set, all images in the document--including admo
 You can also pass it as a command line argument using `-a data-uri`.
 
 "#
-);
+    );
+
+    let dir = std::env::temp_dir().join(format!("ahtml5-quickref-{}", std::process::id()));
+    fs::create_dir_all(dir.join("images/icons")).expect("create scratch dir");
+    fs::write(dir.join("pic.png"), "foo").expect("write image");
+    fs::write(dir.join("images/icons/tip.png"), "foo").expect("write icon");
+
+    let html = convert_with(
+        "= Document Title\n:data-uri:\n:icons:\n\n\
+         image::pic.png[]\n\nInline image:pic.png[].\n\nTIP: With an icon.",
+        &Options::new()
+            .safe_mode(SafeMode::Safe)
+            .base_dir(dir.clone()),
+    );
+    let _ = fs::remove_dir_all(&dir);
+
+    assert_css(&html, "img", 3);
+    assert_css(&html, r#"img[src="data:image/png;base64,Zm9v"]"#, 3);
+}
 
 non_normative!(
     r#"

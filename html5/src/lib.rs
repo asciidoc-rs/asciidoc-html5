@@ -46,6 +46,7 @@ mod base64;
 mod copycss;
 mod docinfo_handler;
 mod html;
+mod image_file_handler;
 mod include_handler;
 mod options;
 mod outline;
@@ -382,7 +383,7 @@ pub fn load_with(source: &str, options: &Options) -> Document {
 /// `html5/ARCHITECTURE.md`'s multi-document story) that needs to parse every
 /// page first, build a combined cross-reference index, and only then resolve
 /// each page against it. `load_deferred` applies the same [`Options`] bundle
-/// `load_with` does — attributes, safe mode, and the include/docinfo/SVG
+/// `load_with` does — attributes, safe mode, and the include/docinfo/SVG/image
 /// handlers it installs — but calls `asciidoc-parser`'s
 /// [`Parser::parse_deferred`] instead of [`Parser::parse`], so the returned
 /// [`Document`] carries its cross-references unresolved.
@@ -398,8 +399,13 @@ pub fn load_with(source: &str, options: &Options) -> Document {
 /// [`catalog`](Document::catalog)s into a combined index, then for each page
 /// call `document.resolve_references(&resolver, &renderer)` with a resolver
 /// backed by that index (and an [`HtmlInlineRenderer`], the [`InlineRenderer`]
-/// this crate always parses with) before rendering with
+/// whose output this crate produces) before rendering with
 /// [`convert_document_with`].
+///
+/// One case differs from [`load_with`]: with the `data-uri` attribute set, an
+/// inline SVG image (`image:…[opts=inline]`) in the same text as a
+/// cross-reference shows its alt text once [`HtmlInlineRenderer`] renders that
+/// text again.
 ///
 /// `load_deferred` plus resolving with a default,
 /// [`CatalogResolver`] backed by the document's own catalog reproduces
@@ -539,7 +545,9 @@ pub fn load_file_with<P: AsRef<Path>>(path: P, options: &Options) -> io::Result<
 /// directory ([`Options::input_file`] / [`Options::base_dir`]) — the same
 /// anchor [`convert_file_with`] sets for you. An *inline* image's `opts=inline`
 /// SVG is unaffected either way: `asciidoc-parser` reads and embeds it at parse
-/// time, so it is already present in the [`Document`] this renders.
+/// time, so it is already present in the [`Document`] this renders. The same
+/// holds for the other images in inline content under `data-uri`: inline
+/// images, `icon:` macros, and the callout numbers inside a verbatim block.
 ///
 /// For the same reason, this cannot tell what default the API gave to an
 /// attribute that the document changes only in its body (see
