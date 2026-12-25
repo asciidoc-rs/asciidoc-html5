@@ -336,6 +336,9 @@ impl<'a> HeaderState<'a> {
             state.attributes.values.insert(name.to_string(), value);
         }
 
+        // Those values come from the parser again.
+        state.restore_empty_values();
+
         state.header = Some(header);
         state
     }

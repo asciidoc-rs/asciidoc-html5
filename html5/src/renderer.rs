@@ -671,6 +671,11 @@ pub(crate) fn normalize_web_path(stylesheet: &str, stylesdir: &str) -> String {
 /// Backslashes count as slashes on every platform (in Asciidoctor, only on
 /// Windows), so that the result does not depend on it.
 fn web_path(target: &str, start: &str) -> String {
+    resolve_web_path(target, start).replace(' ', "%20")
+}
+
+/// The path that [`web_path`] gives, before it encodes spaces.
+pub(crate) fn resolve_web_path(target: &str, start: &str) -> String {
     let target = target.replace('\\', "/");
     let start = start.replace('\\', "/");
 
@@ -719,7 +724,7 @@ fn web_path(target: &str, start: &str) -> String {
         }
     }
 
-    format!("{uri_prefix}{root}{}", segments.join("/")).replace(' ', "%20")
+    format!("{uri_prefix}{root}{}", segments.join("/"))
 }
 
 /// Whether `value` looks like a URI, mirroring Asciidoctor's `UriSniffRx`: a

@@ -235,6 +235,10 @@ fn attributes_without_a_value_are_set() {
     let html = page("= T\n:revnumber: 2\n:revdate:\n\ntext");
     assert_has(&html, "<span id=\"revnumber\">version 2,</span>");
 
+    // A value in the body does not change the head.
+    let html = page("= T\n:lang:\n\na\n\n:lang: de\n\nb");
+    assert_has(&html, "<html lang=\"\">");
+
     // The caller's value wins over an empty one in the header.
     let html = page_with("= T\n:lang:\n\ntext", options().attribute("lang", "de"));
     assert_has(&html, "<html lang=\"de\">");

@@ -30,7 +30,7 @@ use crate::{
     include_handler,
     options::Options,
     renderer::{
-        attribute_str, custom_stylesheet_value, links_stylesheet, looks_like_uri,
+        attribute_str, custom_stylesheet_value, links_stylesheet, looks_like_uri, resolve_web_path,
         stylesheet_disabled, DEFAULT_STYLESHEET, DEFAULT_STYLESHEET_NAME,
     },
 };
@@ -200,38 +200,22 @@ fn stylesheet_dest(options: &Options, stylesheet: &str, stylesdir: &str) -> Opti
 /// Classifies `stylesheet` in the directory `stylesdir` by whether it stays
 /// within the output directory, or returns `None` when the path is empty.
 ///
-/// This resolves the path like the one the head links to, but keeps the spaces
-/// in it, which the link encodes, and drops repeated slashes. A Windows drive
-/// path (`C:/…`) looks relative, so that is checked for separately.
+/// This is the path the head links to, except that the link encodes spaces and
+/// keeps repeated slashes. A Windows drive path (`C:/…`) looks relative, so
+/// that is checked for separately.
 fn classify_path(stylesheet: &str, stylesdir: &str) -> Option<StylesheetDest> {
-    let stylesheet = stylesheet.replace('\\', "/");
-    let stylesdir = stylesdir.replace('\\', "/");
-
-    let joined = if stylesdir.is_empty() || stylesheet.starts_with('/') {
-        stylesheet
-    } else {
-        format!("{stylesdir}/{stylesheet}")
-    };
+    let resolved = resolve_web_path(stylesheet, stylesdir);
 
     // A leading `//` names a host (in a UNC path).
-    let root = match &joined {
-        path if path.starts_with("//") => "//",
-        path if path.starts_with('/') => "/",
-        _ => "",
+    let (root, rest) = if let Some(rest) = resolved.strip_prefix("//") {
+        ("//", rest)
+    } else if let Some(rest) = resolved.strip_prefix('/') {
+        ("/", rest)
+    } else {
+        ("", resolved.strip_prefix("./").unwrap_or(&resolved))
     };
 
-    let mut segments: Vec<&str> = vec![];
-    for segment in joined.split('/') {
-        match (segment, segments.last()) {
-            ("" | ".", _) => {}
-            ("..", None) if root == "/" => {}
-            ("..", None | Some(&"..")) => segments.push(segment),
-            ("..", Some(_)) => {
-                segments.pop();
-            }
-            _ => segments.push(segment),
-        }
-    }
+    let segments: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
 
     let path = PathBuf::from(format!("{root}{}", segments.join("/")));
     if !root.is_empty() || segments.first() == Some(&"..") {
@@ -509,6 +493,15 @@ mod tests {
         assert_eq!(
             classify_path("../my theme.css", "a//b"),
             inside("a/my theme.css")
+        );
+        assert_eq!(
+            classify_path("theme.css", "css//.."),
+            inside("css/theme.css")
+        );
+        assert_eq!(classify_path("theme.css", ".//"), inside("theme.css"));
+        assert_eq!(
+            classify_path("theme.css", "css/..//x"),
+            outside("/x/theme.css")
         );
         assert_eq!(classify_path("..", "css"), None);
         assert_eq!(classify_path("../up.css", "."), outside("../up.css"));
