@@ -1582,6 +1582,13 @@ pub(crate) fn render_document<'a>(
         source_locations,
     };
     renderer.document(header);
+
+    // Asciidoctor joins the lines of its output, so nothing follows the last
+    // one. Drop only the line feed that the line-oriented renderer left there:
+    // any other belongs to the content.
+    if renderer.out.ends_with('\n') {
+        renderer.out.pop();
+    }
     renderer.out
 }
 
@@ -6520,6 +6527,122 @@ mod tests {
             );
         }
 
+        // The images `asciidoc-parser` renders embed as well: inline images
+        // (here in a paragraph, a section title, a table cell and a nested
+        // document), `icon:` macros, and callout numbers inside a listing.
+        #[test]
+        fn embeds_images_in_inline_content() {
+            let img = format!("<img src=\"data:image/png;base64,{GIF_B64}\"");
+            let files: &[(&str, &[u8])] = &[
+                ("p.png", GIF),
+                ("images/icons/heart.png", GIF),
+                ("images/icons/callouts/1.png", GIF),
+            ];
+
+            for source in [
+                "Inline image:p.png[] here.",
+                "== Title image:p.png[]",
+                "|===\n|image:p.png[]\n|===",
+                "|===\na|image:p.png[]\n|===",
+                ":icons:\n\nAn icon:heart[].",
+            ] {
+                let html = convert_data_uri(source, SafeMode::Safe, files);
+                assert_eq!(html.matches(&img).count(), 1, "{source}: {html}");
+                assert_eq!(html.matches("<img").count(), 1, "{source}: {html}");
+            }
+
+            // One number in the listing and one in the callout list.
+            let html = convert_data_uri(
+                ":icons:\n\n----\ncode <1>\n----\n<1> A callout.",
+                SafeMode::Safe,
+                files,
+            );
+            assert_eq!(html.matches(&img).count(), 2, "{html}");
+            assert!(html.contains(&format!("code {img} alt=\"1\">")), "{html}");
+        }
+
+        // The file is found through `imagesdir` as it stands at the image, and
+        // through a name with spaces, which the web path writes as `%20`.
+        #[test]
+        fn finds_the_file_of_an_inline_image() {
+            let html = convert_data_uri(
+                "image:a b.png[]\n\nimage:c%20d.png[]\n\n:imagesdir: sub\n\nimage:e.png[]",
+                SafeMode::Safe,
+                &[("a b.png", GIF), ("c%20d.png", GIF), ("sub/e.png", GIF)],
+            );
+            assert_eq!(html.matches(GIF_B64).count(), 3, "{html}");
+        }
+
+        // An inline image embeds or not by the same rules as a block image: a
+        // missing file is an empty data URI, and an image on another host, or
+        // any image under `Secure`, is linked.
+        #[test]
+        fn treats_an_inline_image_that_it_cannot_embed_like_a_block_image() {
+            let html = convert_data_uri("image:nope.png[X]", SafeMode::Safe, &[]);
+            assert!(
+                html.contains("<img src=\"data:image/png;base64,\" alt=\"X\">"),
+                "{html}"
+            );
+
+            let html = convert_data_uri(
+                "image:https://example.com/x.png[X]\n\n\
+                 :imagesdir: https://cdn.example.com\n\nimage:p.png[X]",
+                SafeMode::Safe,
+                &[("p.png", GIF)],
+            );
+            assert!(html.contains("src=\"https://example.com/x.png\""), "{html}");
+            assert!(
+                html.contains("src=\"https://cdn.example.com/p.png\""),
+                "{html}"
+            );
+
+            let html = convert_data_uri("image:p.png[X]", SafeMode::Secure, &[("p.png", GIF)]);
+            assert!(html.contains("<img src=\"p.png\" alt=\"X\">"), "{html}");
+        }
+
+        // The safe mode's jail confines an inline image: a target that climbs
+        // out of the base directory is not read, except under `Unsafe`.
+        #[test]
+        fn confines_inline_images_to_the_base_directory() {
+            let dir = scratch(&[("secret.png", GIF), ("base/doc.adoc", b"")]);
+            let convert = |safe| {
+                convert_with(
+                    "image:../secret.png[X]",
+                    &Options::new()
+                        .safe_mode(safe)
+                        .base_dir(dir.join("base"))
+                        .set("data-uri"),
+                )
+            };
+
+            for safe in [SafeMode::Safe, SafeMode::Server] {
+                let html = convert(safe);
+                assert!(html.contains("src=\"data:image/png;base64,\""), "{html}");
+            }
+            assert!(convert(SafeMode::Unsafe).contains(GIF_B64));
+            let _ = fs::remove_dir_all(&dir);
+        }
+
+        // The same for the inline form of an inline SVG, which the parser
+        // renders. The option means nothing on an image that is not an SVG, and
+        // an SVG without it is embedded as a `data:` URI, even next to one that
+        // has it.
+        #[test]
+        fn does_not_disturb_an_inline_svg_in_inline_content() {
+            let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\"><circle r=\"4\"/></svg>";
+            let html = convert_data_uri(
+                "image:c.svg[C,opts=inline] image:c[C,format=svg,opts=inline] \
+                 image:c.svg[C] image:p.png[P,opts=inline]",
+                SafeMode::Safe,
+                &[("c.svg", svg), ("c", svg), ("p.png", GIF)],
+            );
+
+            assert_eq!(html.matches("<circle r=\"4\"/></svg>").count(), 2, "{html}");
+            assert!(!html.contains("<span class=\"alt\">"), "{html}");
+            assert_eq!(html.matches("data:image/svg+xml;base64,PHN2").count(), 1);
+            assert!(html.contains(GIF_B64), "{html}");
+        }
+
         // `data-uri` and `opts=inline` coexist: an inline SVG still embeds the
         // file's `<svg>` contents directly (Asciidoctor reads the file for
         // `opts=inline` regardless of `data-uri`). The read must use the plain
@@ -7050,6 +7173,10 @@ mod tests {
 
     #[test]
     fn description_list_accepts_a_named_style() {
+        // Compare only the content: the footer holds the current time, which
+        // can differ between two conversions.
+        let convert = |source: &str| content(&convert(source));
+
         for style in ["horizontal", "qanda", "glossary"] {
             let named = convert(&format!("[style={style}]\nCPU:: brain"));
             assert_eq!(named, convert(&format!("[{style}]\nCPU:: brain")));
@@ -9194,21 +9321,41 @@ mod tests {
     // The `inline` doctype (selected via `Options::doctype`) converts a
     // fragment: it emits only the first block's inline content, with no block
     // wrapper and no document shell — ignoring the standalone/embedded mode
-    // (these use the module's `convert_with`, which forces standalone). The
-    // output carries the crate's usual single trailing newline.
+    // (these use the module's `convert_with`, which forces standalone).
     #[test]
     fn inline_doctype_emits_only_the_first_blocks_inline_content() {
         let html = convert_with(
             "http://x[Y] is _z_\n\nignored",
             &Options::new().doctype("inline"),
         );
-        assert_eq!(html, "<a href=\"http://x\">Y</a> is <em>z</em>\n");
+        assert_eq!(html, "<a href=\"http://x\">Y</a> is <em>z</em>");
+    }
+
+    // Asciidoctor joins the lines of its output, so none of its forms ends with
+    // a line feed (#392).
+    #[test]
+    fn output_does_not_end_with_a_line_feed() {
+        assert!(convert("= T\n\nhi").ends_with("</body>\n</html>"));
+
+        let embedded = Options::new();
+        assert_eq!(
+            crate::convert_with("hi", &embedded),
+            "<div class=\"paragraph\">\n<p>hi</p>\n</div>"
+        );
+        assert_eq!(crate::convert_with("", &embedded), "");
+
+        // Only the final line feed goes: the one before an empty last block
+        // stays, as in Asciidoctor.
+        assert_eq!(
+            crate::convert_with("hi\n\n++++\n++++", &embedded),
+            "<div class=\"paragraph\">\n<p>hi</p>\n</div>\n"
+        );
     }
 
     #[test]
     fn inline_doctype_takes_a_verbatim_first_block() {
         let html = convert_with("----\ncode &<\n----", &Options::new().doctype("inline"));
-        assert_eq!(html, "code &amp;&lt;\n");
+        assert_eq!(html, "code &amp;&lt;");
     }
 
     #[test]

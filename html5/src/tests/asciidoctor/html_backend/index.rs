@@ -60,7 +60,7 @@ This page explains how to use Asciidoctor to convert AsciiDoc to HTML.
     assert!(html.starts_with("<!DOCTYPE html>"));
     assert!(html.contains("<title>Hello</title>"));
     assert!(html.contains("<p>World.</p>"));
-    assert!(html.trim_end().ends_with("</body>\n</html>"));
+    assert!(html.ends_with("</body>\n</html>"));
 }
 
 non_normative!(
@@ -152,7 +152,7 @@ fn converts_a_file_to_html5() {
     assert_eq!(neutralize_datetime(&html), neutralize_datetime(&standalone));
     assert!(html.starts_with("<!DOCTYPE html>"));
     assert!(html.contains("<title>The Dangers of Wolpertingers</title>"));
-    assert!(html.trim_end().ends_with("</body>\n</html>"));
+    assert!(html.ends_with("</body>\n</html>"));
 }
 
 non_normative!(

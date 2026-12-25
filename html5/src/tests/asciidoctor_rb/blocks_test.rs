@@ -3137,7 +3137,7 @@ mod preformatted_blocks {
         assert_css(&output, ".listingblock pre em", 0);
 
         let output2 = convert("[subs=\"specialcharacters,macros\"]\n----\n$ pass:quotes[*python functional_tests.py*]\nTraceback (most recent call last):\n  File \"functional_tests.py\", line 4, in <module>\n    assert pass:quotes['Django'] in browser.title\nAssertionError\n----\n");
-        assert_eq!(output.trim_end(), output2.trim_end());
+        assert_eq!(output, output2);
     }
 
     #[test]
@@ -3605,8 +3605,7 @@ mod passthrough_blocks {
             ":type: passthrough\n\n++++\nThis is a '{type}' block.\nhttp://asciidoc.org\nimage:tiger.png[]\n++++\n";
         let expected = "This is a '{type}' block.\nhttp://asciidoc.org\nimage:tiger.png[]";
 
-        // The crate's embedded output carries a single trailing newline, which
-        // Ruby's `output.strip` removes; `trim` mirrors that here.
+        // `trim` mirrors Ruby's `output.strip`.
         assert_eq!(convert(input).trim(), expected);
     }
 
@@ -3716,10 +3715,7 @@ mod passthrough_blocks {
         // non-blank content.
         let input = "++++\nline above\n++++\n\n++++\n\n\n  first line\n\nlast line\n\n\n++++\n\n++++\nline below\n++++\n";
 
-        // Ruby's `result` has no trailing newline; the crate's embedded output
-        // — matching the `asciidoctor` CLI — carries the usual single
-        // trailing one.
-        let expected = "line above\n  first line\n\nlast line\nline below\n";
+        let expected = "line above\n  first line\n\nlast line\nline below";
 
         assert_eq!(convert(input), expected);
     }

@@ -130,7 +130,7 @@ gives you back a complete HTML5 document you can publish.
     assert_eq!(neutralize_datetime(&html), neutralize_datetime(&standalone));
     assert!(html.starts_with("<!DOCTYPE html>"));
     assert!(html.contains("<title>Hello</title>"));
-    assert!(html.trim_end().ends_with("</body>\n</html>"));
+    assert!(html.ends_with("</body>\n</html>"));
 }
 
 non_normative!(

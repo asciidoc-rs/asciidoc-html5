@@ -1017,8 +1017,16 @@ fn convert_source(
             let html = asciidoc_html5::convert_document_with(&document, &options);
             let convert = convert_start.elapsed();
 
-            stdout
-                .write_all(html.as_bytes())
+            // As in Asciidoctor, output to a stream ends with a line feed,
+            // which is nicer to a terminal, but the same output to a file does
+            // not. Empty output stays empty.
+            let written = if html.is_empty() {
+                Ok(())
+            } else {
+                writeln!(stdout, "{}", html.strip_suffix('\n').unwrap_or(&html))
+            };
+
+            written
                 .and_then(|()| stdout.flush())
                 .map_err(|err| with_context(err, "cannot write to standard output"))?;
             convert

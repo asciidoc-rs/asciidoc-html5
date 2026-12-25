@@ -306,9 +306,7 @@ fn multiple_double_quoted_text_on_a_single_line() {
 "#
     );
 
-    // Only the modern (second) form is driven here. The inline doctype emits
-    // the fragment with the single trailing newline this crate — matching
-    // the `asciidoctor` CLI — always appends.
+    // Only the modern (second) form is driven here.
     let output = convert_with(
         r#""`Our business is constantly changing`" or "`We need faster time to market.`""#,
         &Options::new().doctype("inline"),
@@ -316,7 +314,7 @@ fn multiple_double_quoted_text_on_a_single_line() {
     assert_eq!(
         output,
         "&#8220;Our business is constantly changing&#8221; or \
-         &#8220;We need faster time to market.&#8221;\n"
+         &#8220;We need faster time to market.&#8221;"
     );
 }
 
@@ -759,13 +757,11 @@ fn backticks_and_straight_quotes_in_text() {
     );
 
     // The four modern assertions are driven here.
-    // The inline doctype appends the single trailing newline this crate always
-    // emits.
     let inline = |src: &str| convert_with(src, &Options::new().doctype("inline"));
-    assert_eq!(inline("run `foo` 'dog'"), "run <code>foo</code> 'dog'\n");
-    assert_eq!(inline("run \\`foo` 'dog'"), "run `foo` 'dog'\n");
-    assert_eq!(inline("run '`foo` 'dog`'"), "run &#8216;foo` 'dog&#8217;\n");
-    assert_eq!(inline("run \\'`foo` 'dog\\`'"), "run '`foo` 'dog`'\n");
+    assert_eq!(inline("run `foo` 'dog'"), "run <code>foo</code> 'dog'");
+    assert_eq!(inline("run \\`foo` 'dog'"), "run `foo` 'dog'");
+    assert_eq!(inline("run '`foo` 'dog`'"), "run &#8216;foo` 'dog&#8217;");
+    assert_eq!(inline("run \\'`foo` 'dog\\`'"), "run '`foo` 'dog`'");
 }
 
 #[test]

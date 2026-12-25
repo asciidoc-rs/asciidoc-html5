@@ -2307,14 +2307,12 @@ mod preprocessor_reader {
             // The `++++` passthrough block emits the tag-selected include
             // content raw, so selecting the outer `snippet` tag
             // yields the inner content without the nested tag
-            // directive lines. (This crate appends a
-            // trailing newline to embedded output that Asciidoctor omits, so it
-            // is trimmed for the comparison.)
+            // directive lines.
             let output = convert_safe_with_fixtures(
                 "++++\ninclude::fixtures/include-file.adoc[tags=snippet]\n++++",
             );
             assert_eq!(
-                output.trim_end_matches('\n'),
+                output,
                 "snippetA content\n\nnon-tagged content\n\nsnippetB content",
             );
         }
@@ -3277,11 +3275,9 @@ mod preprocessor_reader {
             );
 
             // The `++++` passthrough block renders the included line raw, and
-            // the include still preprocesses and warns. (Embedded
-            // output carries a trailing newline this crate adds and
-            // Asciidoctor omits.)
+            // the include still preprocesses and warns.
             let src = "++++\ninclude::fixtures/unclosed-tag.adoc[tag=a]\n++++";
-            assert_eq!(convert_safe_with_fixtures(src).trim_end_matches('\n'), "a");
+            assert_eq!(convert_safe_with_fixtures(src), "a");
             let warnings = fixture_warnings(src);
             assert!(
                 warnings
@@ -3315,13 +3311,8 @@ mod preprocessor_reader {
             );
 
             // The `++++` passthrough block renders both included lines raw.
-            // (Embedded output carries a trailing newline this crate adds and
-            // Asciidoctor omits.)
             let src = "++++\ninclude::fixtures/mismatched-end-tag.adoc[tags=a;b]\n++++";
-            assert_eq!(
-                convert_safe_with_fixtures(src).trim_end_matches('\n'),
-                "a\nb"
-            );
+            assert_eq!(convert_safe_with_fixtures(src), "a\nb");
             let warnings = fixture_warnings(src);
             assert!(
                 warnings
@@ -3355,10 +3346,8 @@ mod preprocessor_reader {
             );
 
             // The `++++` passthrough block renders the included line raw.
-            // (Embedded output carries a trailing newline this crate adds and
-            // Asciidoctor omits.)
             let src = "++++\ninclude::fixtures/unexpected-end-tag.adoc[tags=a]\n++++";
-            assert_eq!(convert_safe_with_fixtures(src).trim_end_matches('\n'), "a");
+            assert_eq!(convert_safe_with_fixtures(src), "a");
             let warnings = fixture_warnings(src);
             assert!(
                 warnings
