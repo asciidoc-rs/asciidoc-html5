@@ -129,8 +129,12 @@ fn the_page() {
 
 * The page is always UTF-8 and says so, whatever the value of `encoding`.
 * The `generator` element names `asciidoc-html5` and its version.
-* A double quote is escaped in the values of the `<meta>` elements and of
-`css-signature`.
+* A double quote is escaped in the values of HTML attributes,
+such as the ones of the `<meta>` elements, `css-signature`, and the target of a
+video. Asciidoctor writes most of them as they are.
+* An `asset-uri-scheme` other than `http`, `https` or empty counts as `https`.
+* An `eqnums` other than `none` or `all` is written as `AMS`, which is how MathJax
+treats it.
 * `stem`, `docinfo` and `icons` have a default value if the document sets them
 without one, so that `\{stem}` gives `asciimath`. In Asciidoctor they are empty.
 * An empty `toc-class` counts as unset.
@@ -148,6 +152,12 @@ without one, so that `\{stem}` gives `asciimath`. In Asciidoctor they are empty.
     )));
     assert!(html.contains("<body id=\"a&quot;b\" class=\"article\">"));
     assert!(html.contains("<meta name=\"description\" content=\"c&quot;d\">"));
+
+    assert!(convert("video::a\"b.mp4[]").contains("<video src=\"a&quot;b.mp4\" controls>"));
+
+    let html = page("= T\n:stem:\n:asset-uri-scheme: ftp\n:eqnums: yes");
+    assert!(html.contains("autoNumber: \"AMS\""));
+    assert!(html.contains("<script src=\"https://cdnjs.cloudflare.com/"));
 
     let html = convert_with(
         "= T\n:stem:\n:docinfo:\n:icons:\n\n{stem} {docinfo} {icons}",

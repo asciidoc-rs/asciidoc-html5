@@ -24,8 +24,9 @@ use std::{
 use asciidoc_parser::{
     document::InterpretedValue,
     parser::{
-        DocinfoContext, DocinfoFileHandler, IncludeContext, IncludeFileHandler, IncludeResolution,
-        IntrinsicAttributeOptions, ModificationContext, SvgContext, SvgFileHandler,
+        DocinfoContext, DocinfoFileHandler, ImageFileHandler, IncludeContext, IncludeFileHandler,
+        IncludeResolution, IntrinsicAttributeOptions, ModificationContext, SvgContext,
+        SvgFileHandler,
     },
     Document, Parser, ReferenceTime, SafeMode,
 };
@@ -33,6 +34,9 @@ use asciidoc_parser::{
 use crate::{
     attributes::resolve_alias,
     docinfo_handler::FsDocinfoFileHandler,
+    image_file_handler::{
+        resume_image_file_handler, FsImageFileHandler, InlineSvgRenderer, PausableImageFileHandler,
+    },
     include_handler::{normalize, FsIncludeFileHandler},
     svg_file_handler::FsSvgFileHandler,
 };
@@ -223,6 +227,15 @@ pub struct Options {
     /// `Arc`/`Send + Sync` note on
     /// [`include_file_handler`](Self::include_file_handler).
     svg_file_handler: Option<Arc<dyn SvgFileHandler + Send + Sync>>,
+
+    /// A caller-supplied [`ImageFileHandler`], taking precedence over the
+    /// filesystem handler [`effective_base_dir`](Self::effective_base_dir)
+    /// would otherwise install. `None` leaves the `data-uri` embedding of
+    /// inline images to the filesystem handler (or leaves them linked, absent a
+    /// base directory). See [`image_file_handler`](Self::image_file_handler)
+    /// and the `Arc`/`Send + Sync` note on
+    /// [`include_file_handler`](Self::include_file_handler).
+    image_file_handler: Option<Arc<dyn ImageFileHandler + Send + Sync>>,
 }
 
 /// One recorded attribute directive: a name, what to do with it, and whether
@@ -348,6 +361,7 @@ struct DynSvgFileHandler(Arc<dyn SvgFileHandler + Send + Sync>);
 
 impl SvgFileHandler for DynSvgFileHandler {
     fn resolve_svg(&self, context: &SvgContext<'_>) -> Option<String> {
+        resume_image_file_handler();
         self.0.resolve_svg(context)
     }
 }
@@ -692,8 +706,9 @@ impl Options {
     /// [`base_dir`](Self::base_dir) free to keep anchoring the base
     /// directory the other handlers
     /// ([`docinfo_file_handler`](Self::docinfo_file_handler),
-    /// [`svg_file_handler`](Self::svg_file_handler)) install unless those are
-    /// likewise overridden.
+    /// [`svg_file_handler`](Self::svg_file_handler),
+    /// [`image_file_handler`](Self::image_file_handler)) install unless those
+    /// are likewise overridden.
     ///
     /// For a directive in the primary document,
     /// [`IncludeContext::source`] is the base name of the
@@ -766,6 +781,36 @@ impl Options {
     ) -> Self {
         let handler: Arc<dyn SvgFileHandler + Send + Sync> = Arc::new(handler);
         self.svg_file_handler = Some(handler);
+        self
+    }
+
+    /// Supplies a custom [`ImageFileHandler`] to read the inline images that
+    /// the `data-uri` attribute embeds, taking precedence over the filesystem
+    /// handler this crate would otherwise install from
+    /// [`base_dir`](Self::base_dir)/[`input_file`](Self::input_file).
+    ///
+    /// See [`include_file_handler`](Self::include_file_handler) for why a
+    /// caller might replace the default filesystem-backed resolution — the
+    /// same reasoning applies here for images.
+    ///
+    /// The handler is asked for inline images (`image:…[]`), and, with
+    /// image-mode icons, for `icon:` macros and the callout numbers inside a
+    /// verbatim block. An image for which it returns `None` is linked. Block
+    /// images, admonition icons and callout-list icons do not go through the
+    /// handler: they are always read from the base directory.
+    ///
+    /// Images are embedded only below [`SafeMode::Secure`], so a handler
+    /// installed here is only ever asked to resolve a target under `unsafe`,
+    /// `safe`, or `server`.
+    ///
+    /// The handler must be `Send + Sync` — see the note on
+    /// [`include_file_handler`](Self::include_file_handler).
+    pub fn image_file_handler<H: ImageFileHandler + Send + Sync + 'static>(
+        mut self,
+        handler: H,
+    ) -> Self {
+        let handler: Arc<dyn ImageFileHandler + Send + Sync> = Arc::new(handler);
+        self.image_file_handler = Some(handler);
         self
     }
 
@@ -1027,8 +1072,7 @@ impl Options {
         // actual image embedding in the converter (`safe < SECURE &&
         // (attr? 'data-uri')` in `abstract_node.rb`), so `{data-uri}`
         // still resolves for a document that reads it. This crate
-        // matches that attribute state; data-uri image embedding itself
-        // is out of scope (https://github.com/asciidoc-rs/asciidoc-html5/issues/51).
+        // matches that attribute state and gates the embedding likewise.
 
         // Surface the input-file attribute family — `docfile`, `docdir`,
         // `docname`, `docfilesuffix` — the way Asciidoctor's loader does,
@@ -1177,22 +1221,21 @@ impl Options {
         }
 
         // Anchor filesystem-relative resources: `include::` targets, docinfo
-        // files, and SVG images embedded inline (`opts=inline`, both the inline
-        // `image:` and block `image::` forms). Supplying a base directory
+        // files, SVG images embedded inline (`opts=inline`), and the inline
+        // images embedded under `data-uri`. Supplying a base directory
         // (given directly or derived from the primary file) installs the
-        // filesystem include, docinfo, and SVG handlers, each confined by the
-        // safe mode. Under `secure` the parser converts includes to links,
-        // drops docinfo, and renders SVG images as plain `<img>`
-        // without consulting any handler, so installing them there is
-        // harmless.
+        // filesystem include, docinfo, SVG, and image handlers, each confined
+        // by the safe mode. Under `secure` the parser converts includes to
+        // links, drops docinfo, and links every image without consulting any
+        // handler, so installing them there is harmless.
         //
         // A caller-supplied handler
         // ([`include_file_handler`](Self::include_file_handler) and its
-        // docinfo/SVG counterparts) takes precedence over the
-        // filesystem handler for that resource, independently of the other
-        // two — a caller resolving includes through, say, a content catalog
-        // can still get filesystem-backed docinfo and SVG resolution from a
-        // base directory, or replace any subset of the three.
+        // docinfo/SVG/image counterparts) takes precedence over the
+        // filesystem handler for that resource, independently of the others — a
+        // caller resolving includes through, say, a content catalog can still
+        // get filesystem-backed docinfo, SVG, and image resolution from a base
+        // directory, or replace any subset of the four.
         let base_dir = self.effective_base_dir();
         match (&self.include_file_handler, &base_dir) {
             (Some(handler), _) => {
@@ -1219,14 +1262,30 @@ impl Options {
                 unnamed: docfile_source.is_none(),
             });
         }
-        match (&self.svg_file_handler, base_dir) {
+        match (&self.svg_file_handler, &base_dir) {
             (Some(handler), _) => {
                 parser = parser.with_svg_file_handler(DynSvgFileHandler(handler.clone()));
             }
             (None, Some(base)) => {
-                parser = parser.with_svg_file_handler(FsSvgFileHandler::new(base, mode));
+                parser = parser.with_svg_file_handler(FsSvgFileHandler::new(base.clone(), mode));
             }
             (None, None) => {}
+        }
+        let image_file_handler = match (&self.image_file_handler, base_dir) {
+            (Some(handler), _) => Some(handler.clone()),
+            (None, Some(base)) => {
+                let handler: Arc<dyn ImageFileHandler + Send + Sync> =
+                    Arc::new(FsImageFileHandler::new(base, mode));
+                Some(handler)
+            }
+            (None, None) => None,
+        };
+        if let Some(handler) = image_file_handler {
+            // The renderer keeps the image handler from hiding the path of an
+            // inline SVG from the SVG handler.
+            parser = parser
+                .with_image_file_handler(PausableImageFileHandler(handler))
+                .with_inline_renderer(InlineSvgRenderer);
         }
 
         // Pin the clock that drives the time-dependent document attributes, if
@@ -2979,18 +3038,18 @@ mod tests {
         );
     }
 
-    // A custom `IncludeFileHandler`/`DocinfoFileHandler`/`SvgFileHandler`
-    // supplied through `Options` resolves the corresponding resource without
-    // ever touching the filesystem — the seam #337 asks for, so a caller such
-    // as an Antora-style generator can resolve through its own content catalog
-    // instead of a base directory.
+    // A custom `IncludeFileHandler`/`DocinfoFileHandler`/`SvgFileHandler`/
+    // `ImageFileHandler` supplied through `Options` resolves the corresponding
+    // resource without ever touching the filesystem — the seam #337 asks for,
+    // so a caller such as an Antora-style generator can resolve through its own
+    // content catalog instead of a base directory.
     mod custom_handlers {
         use std::fmt::Debug;
 
         use asciidoc_parser::{
             parser::{
-                DocinfoContext, DocinfoFileHandler, IncludeContent, IncludeContext,
-                IncludeFileHandler, IncludeResolution, SvgContext, SvgFileHandler,
+                DocinfoContext, DocinfoFileHandler, ImageContext, ImageFileHandler, IncludeContent,
+                IncludeContext, IncludeFileHandler, IncludeResolution, SvgContext, SvgFileHandler,
             },
             SafeMode,
         };
@@ -3081,6 +3140,83 @@ mod tests {
                 "image:diagram.svg[opts=inline]",
                 &Options::new()
                     .safe_mode(SafeMode::Unsafe)
+                    .svg_file_handler(FixedSvgHandler),
+            );
+            assert!(html.contains("<title>from catalog</title>"), "{html}");
+        }
+
+        #[derive(Debug)]
+        struct CatalogImageHandler;
+
+        impl ImageFileHandler for CatalogImageHandler {
+            fn resolve_image(&self, context: &ImageContext<'_>) -> Option<Vec<u8>> {
+                // Finding `diagram.svg` here must not hide its path from the
+                // SVG handler.
+                ["known.png", "diagram.svg"]
+                    .contains(&context.target())
+                    .then(|| b"foo".to_vec())
+            }
+        }
+
+        #[test]
+        fn a_custom_image_handler_resolves_with_no_base_directory() {
+            let html = crate::convert_with(
+                "image:known.png[] image:other.png[]",
+                &Options::new()
+                    .safe_mode(SafeMode::Unsafe)
+                    .set("data-uri")
+                    .image_file_handler(CatalogImageHandler),
+            );
+            assert!(
+                html.contains("<img src=\"data:image/png;base64,Zm9v\" alt=\"known\">"),
+                "{html}"
+            );
+
+            // The handler does not know this one, so it is linked.
+            assert!(
+                html.contains("<img src=\"other.png\" alt=\"other\">"),
+                "{html}"
+            );
+        }
+
+        /// Converts another document to make the SVG.
+        #[derive(Debug)]
+        struct ConvertingSvgHandler;
+
+        impl SvgFileHandler for ConvertingSvgHandler {
+            fn resolve_svg(&self, _context: &SvgContext<'_>) -> Option<String> {
+                let html = crate::convert_with(
+                    "image:known.png[]",
+                    &Options::new()
+                        .safe_mode(SafeMode::Unsafe)
+                        .set("data-uri")
+                        .image_file_handler(CatalogImageHandler),
+                );
+                Some(format!("<svg><foreignObject>{html}</foreignObject></svg>"))
+            }
+        }
+
+        #[test]
+        fn a_custom_svg_handler_can_convert_a_document_with_images() {
+            let html = crate::convert_with(
+                "image:diagram.svg[opts=inline] image:known.png[]",
+                &Options::new()
+                    .safe_mode(SafeMode::Unsafe)
+                    .set("data-uri")
+                    .image_file_handler(CatalogImageHandler)
+                    .svg_file_handler(ConvertingSvgHandler),
+            );
+            assert_eq!(html.matches("base64,Zm9v").count(), 2, "{html}");
+        }
+
+        #[test]
+        fn a_custom_svg_handler_is_given_the_path_under_data_uri() {
+            let html = crate::convert_with(
+                "image:diagram.svg[opts=inline]",
+                &Options::new()
+                    .safe_mode(SafeMode::Unsafe)
+                    .set("data-uri")
+                    .image_file_handler(CatalogImageHandler)
                     .svg_file_handler(FixedSvgHandler),
             );
             assert!(html.contains("<title>from catalog</title>"), "{html}");
