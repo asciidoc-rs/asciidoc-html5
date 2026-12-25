@@ -1901,13 +1901,24 @@ _url_
     )
     .contains(r#"<img src="/myicons/note.svg""#));
 
-    // `imagesdir` prefixes image targets; when it is set and `iconsdir` is not,
-    // the image icons default to the `icons` folder beneath it.
+    // `imagesdir` prefixes image targets. When the caller sets it and
+    // `iconsdir` is not set, the image icons default to the `icons` folder
+    // beneath it.
     assert!(convert("= T\n:imagesdir: assets\n\nimage::foo.png[Foo]")
         .contains(r#"<img src="assets/foo.png""#));
+    assert!(convert_with(
+        "= T\n:icons:\n\n[NOTE]\n====\nhi\n====",
+        &Options::new()
+            .safe_mode(SafeMode::Server)
+            .attribute("imagesdir", "assets")
+    )
+    .contains(r#"<img src="assets/icons/note.png" alt="Note""#));
+
+    // An `imagesdir` that the document sets doesn't move the icons:
+    // Asciidoctor picks the default `iconsdir` before it reads the header.
     assert!(
         convert_icons("= T\n:icons:\n:imagesdir: assets\n\n[NOTE]\n====\nhi\n====")
-            .contains(r#"<img src="assets/icons/note.png" alt="Note""#)
+            .contains(r#"<img src="./images/icons/note.png" alt="Note""#)
     );
 }
 
