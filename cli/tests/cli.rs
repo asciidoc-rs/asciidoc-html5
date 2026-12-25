@@ -270,7 +270,7 @@ fn run_adoc(args: &[&str], source: &str) -> (std::process::ExitStatus, String, S
         .expect("spawn the adoc binary");
 
     // `adoc` validates its arguments before it reads standard input, so an
-    // invalid invocation (see `empty_attribute_name_is_rejected`) can exit
+    // invalid invocation (see `invalid_safe_mode_is_rejected`) can exit
     // before consuming the source, breaking the pipe mid-write. That is
     // expected here; the meaningful assertions are on the exit status and the
     // captured output. Any other write error is a genuine failure. Drop stdin
@@ -688,21 +688,74 @@ fn server_ignores_document_set_docinfo() {
     );
 }
 
-/// A `-a` spec with no attribute name is rejected with a nonzero exit status
-/// and an `adoc:`-prefixed error.
+/// A `-a` spec with no attribute name is ignored, as in Asciidoctor, so a
+/// script can pass `-a "$VAR"` with an empty variable.
 #[test]
-fn empty_attribute_name_is_rejected() {
-    let (status, stdout, stderr) = run_adoc(&["-a", "=value", "-o", "-"], "= Doc\n\nBody.");
+fn empty_attribute_name_is_ignored() {
+    for spec in ["", " ", "=", "=value", "!", "@", "!@"] {
+        let (status, stdout, stderr) = run_adoc(&["-a", spec, "-o", "-"], "= Doc\n\nBody.");
+        assert!(status.success(), "{spec:?}: {stderr}");
+        assert!(stdout.contains("<p>Body.</p>"), "{spec:?}: {stdout}");
+    }
+}
 
-    assert!(
-        !status.success(),
-        "adoc should reject an empty attribute name"
-    );
-    assert!(stdout.is_empty(), "adoc wrote to stdout on failure");
-    assert!(
-        stderr.contains("adoc:") && stderr.contains("attribute name"),
-        "error should explain the missing attribute name, got: {stderr}"
-    );
+/// Usage errors and unsupported options exit with status 1, as in Asciidoctor,
+/// while requests for information succeed.
+#[test]
+fn exit_status_matches_asciidoctor() {
+    for args in [
+        &["--bogus"][..],
+        &["-o"],
+        &["-T", "templates"],
+        &["-E", "haml"],
+        &["--eruby", "erubi"],
+        &["-I", "lib"],
+        &["-rlib"],
+    ] {
+        let (status, stdout, stderr) = run_adoc(args, "Body.");
+        assert_eq!(status.code(), Some(1), "{args:?}");
+        assert!(stdout.is_empty(), "{args:?}: {stdout}");
+        assert!(
+            stderr.contains(args[0].get(..2).unwrap()),
+            "{args:?}: {stderr}"
+        );
+    }
+
+    for args in [&["--help"][..], &["-V"], &["-hsyntax"], &["--trace"]] {
+        let (status, stdout, stderr) = run_adoc(args, "Body.");
+        assert_eq!(status.code(), Some(0), "{args:?}: {stderr}");
+        assert!(!stdout.is_empty(), "{args:?}");
+    }
+}
+
+/// A conversion succeeds even if its warnings cannot be printed, but not if its
+/// output cannot be.
+#[cfg(target_os = "linux")]
+#[test]
+fn only_a_full_stdout_fails_the_run() {
+    let run = |stdout: Stdio, stderr: Stdio| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_adoc"))
+            .args(["-t", "-e", "-o", "-"])
+            .stdin(Stdio::piped())
+            .stdout(stdout)
+            .stderr(stderr)
+            .spawn()
+            .expect("spawn the adoc binary");
+        let mut stdin = child.stdin.take().expect("child stdin is piped");
+        stdin
+            .write_all(b"1. first\n3. third\n")
+            .expect("write to child stdin");
+        drop(stdin);
+        child.wait().expect("wait for the adoc binary").code()
+    };
+    let full = || {
+        let file = fs::OpenOptions::new().write(true).open("/dev/full");
+        Stdio::from(file.expect("open /dev/full"))
+    };
+
+    assert_eq!(run(Stdio::null(), full()), Some(0));
+    assert_eq!(run(full(), Stdio::null()), Some(1));
+    assert_eq!(run(full(), full()), Some(1));
 }
 
 /// Creates a fresh temp directory named after `tag` for a `copycss` test to

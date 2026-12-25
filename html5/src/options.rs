@@ -820,7 +820,7 @@ impl Options {
             parser = parser.with_intrinsic_attribute_bool("notitle", true, soft);
         }
 
-        for directive in &self.attributes {
+        for directive in self.effective_directives() {
             let context = directive.precedence.intrinsic_options();
             parser = match &directive.action {
                 Action::Set if EMPTY_WHEN_SET.contains(&&*directive.name) => {
@@ -1267,11 +1267,26 @@ impl Options {
         self.attributes.iter().any(|d| d.name == name)
     }
 
+    /// The recorded directives that apply to a document.
+    ///
+    /// Asciidoctor lets an API `showtitle` control the title of embedded output
+    /// only. The parser treats it as the inverse of `notitle`, so unsetting it
+    /// would hide the title of a standalone document too; this leaves such a
+    /// directive out.
+    fn effective_directives(&self) -> impl Iterator<Item = &Directive> {
+        let standalone = self.is_standalone();
+        self.attributes.iter().filter(move |directive| {
+            !(standalone
+                && directive.name == "showtitle"
+                && matches!(directive.action, Action::Unset))
+        })
+    }
+
     /// The names of the attributes that the directives lock against the
     /// document. The last directive for a name decides.
     pub(crate) fn locked_names(&self) -> HashSet<String> {
         let mut names = HashSet::new();
-        for directive in &self.attributes {
+        for directive in self.effective_directives() {
             let name = resolve_alias(&directive.name);
             if !directive.is_soft() {
                 names.insert(name.to_string());

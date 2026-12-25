@@ -50,7 +50,7 @@ cat input.adoc | adoc         # read from stdin, write to stdout
 | Argument            | Description                                                  |
 | ------------------- | ----------------------------------------------------------- |
 | `input`             | AsciiDoc input file. Omit (or pass `-`) to read stdin.      |
-| `-o`, `--output`    | Output file (`-` for stdout). Default: derived from input.  |
+| `-o`, `--out-file`  | Output file (`-` for stdout). Default: derived from input.  |
 
 Run `adoc -h` for a short summary or `adoc --help` for the full description,
 including per-argument details and usage examples.

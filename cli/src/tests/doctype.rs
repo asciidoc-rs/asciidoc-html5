@@ -84,25 +84,18 @@ fn stderr_of(args: &[&str], source: &str) -> (bool, String) {
     (failed, String::from_utf8(stderr).expect("UTF-8"))
 }
 
-// A doctype that the document or `-a` asks for has no effect, so say so.
+// A doctype that the document asks for has no effect, so say so.
 #[test]
-fn an_unsupported_doctype_attribute_is_a_warning() {
+fn an_unsupported_doctype_in_the_document_is_a_warning() {
     let book = "= T\n:doctype: book\n\ntext\n";
     let message = "unsupported doctype 'book': adoc only produces the article doctype\n";
     let in_document = format!("adoc: WARNING: <stdin>: line 2: {message}");
-    let by_option = format!("adoc: WARNING: <stdin>: {message}");
 
     for (args, source, expected) in [
         (&[][..], book, &*in_document),
-        (&["-a", "doctype=book"], "text\n", &*by_option),
-        (
-            &["-a", "doctype=book"],
-            "= T\n:doctype: article\n",
-            &*by_option,
-        ),
-        (&["-a", "doctype=inline@"], book, &*in_document),
+        (&["-a", "doctype=article@"], book, &*in_document),
         (&["-a", "doctype=article"], book, ""),
-        (&["-a", "doctype=book", "-d", "article"], book, ""),
+        (&["-d", "article"], book, ""),
         (&["-q"], book, ""),
         (&[], "= T\n:doctype: article\n\ntext\n", ""),
         (&[], "= T\n:doctype:\n\ntext\n", ""),

@@ -7347,6 +7347,34 @@ mod tests {
     }
 
     #[test]
+    fn standalone_title_ignores_an_api_showtitle_unset() {
+        // In Asciidoctor only `notitle` controls the title of a standalone
+        // document from the API. The document can still hide its title.
+        for options in [
+            Options::new().unset("showtitle"),
+            Options::new().unset_default("showtitle"),
+        ] {
+            let options = options.standalone(true);
+            let shown = crate::convert_with("= Doc\n\nBody.", &options);
+            assert!(shown.contains("<h1>Doc</h1>"));
+
+            // An entry in the body comes too late to hide it.
+            for entry in [":showtitle!:", ":notitle:"] {
+                let source = format!("= Doc\n\nBody.\n\n{entry}\n\nMore.");
+                let shown = crate::convert_with(&source, &options);
+                assert!(shown.contains("<h1>Doc</h1>"), "{entry}");
+            }
+
+            let hidden = crate::convert_with("= Doc\n:notitle:\n\nBody.", &options);
+            assert!(!hidden.contains("<h1>"));
+
+            let options = options.standalone(false).set_default("notitle");
+            let embedded = crate::convert_with("= Doc\n\nBody.", &options);
+            assert!(!embedded.contains("<h1>"));
+        }
+    }
+
+    #[test]
     fn embedded_title_responds_to_the_notitle_api_toggle() {
         // The linkage also applies to API-supplied attributes: unsetting
         // `notitle` from the API enables the title, setting it hides it.

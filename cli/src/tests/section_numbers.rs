@@ -67,14 +67,28 @@ fn the_long_form_numbers_the_headings() {
     );
 }
 
-// `-n` is seeded before the `-a` specs, so an explicit `-a sectnums!` on the
-// same command line still wins and leaves the headings unnumbered — matching
-// `asciidoctor -n -a sectnums!`.
+// The last of `-n` and an `-a` spec for `sectnums` wins, as in Asciidoctor.
 #[test]
-fn an_explicit_unset_overrides_dash_n() {
+fn the_last_of_dash_n_and_an_attribute_wins() {
     let html = convert(&["adoc", "-n", "-a", "sectnums!", "-o", "-"]);
-    assert!(
-        html.contains(r#"<h2 id="_one">One</h2>"#),
-        "`-a sectnums!` overrides `-n`, leaving the heading unnumbered: {html}"
-    );
+    assert!(html.contains(r#"<h2 id="_one">One</h2>"#), "{html}");
+
+    let html = convert(&["adoc", "-a", "sectnums!", "-n", "-o", "-"]);
+    assert!(html.contains(r#"<h2 id="_one">1. One</h2>"#), "{html}");
+
+    let args = [
+        "adoc",
+        "-n",
+        "-a",
+        "x",
+        "-a",
+        "sectnums!",
+        "-a",
+        "y",
+        "-n",
+        "-o",
+        "-",
+    ];
+    let html = convert(&args);
+    assert!(html.contains(r#"<h2 id="_one">1. One</h2>"#), "{html}");
 }

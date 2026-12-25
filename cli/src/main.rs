@@ -2,12 +2,12 @@
 //!
 //! Reads AsciiDoc from one or more files (or standard input) and writes the
 //! rendered HTML5 to a file or to standard output. Given a file and no
-//! `-o`/`--output`, the output file name is derived from the input by swapping
-//! its extension for `.html`, matching `asciidoctor document.adoc` producing
-//! `document.html`. Several files can be converted in a single invocation, each
-//! to its own derived output, and a quoted glob pattern (`'*.adoc'`) is
-//! expanded by `adoc` itself the way `asciidoctor` does, so it works the same
-//! on every platform.
+//! `-o`/`--out-file`, the output file name is derived from the input by
+//! swapping its extension for `.html`, matching `asciidoctor document.adoc`
+//! producing `document.html`. Several files can be converted in a single
+//! invocation, each to its own derived output, and a quoted glob pattern
+//! (`'*.adoc'`) is expanded by `adoc` itself the way `asciidoctor` does, so it
+//! works the same on every platform.
 
 mod input_pattern;
 
@@ -27,13 +27,18 @@ use asciidoc_parser::{
     warnings::{Warning, WarningKind, WarningSeverity},
     HasSpan, Span,
 };
-use clap::{CommandFactory, Parser};
+use clap::{
+    builder::{OsStringValueParser, TypedValueParser},
+    ArgMatches, Args, CommandFactory, FromArgMatches, Parser,
+};
 
 /// Convert an AsciiDoc document to HTML5.
 #[derive(Debug, Parser)]
 #[command(
     name = "adoc",
     version,
+    args_override_self = true,
+    infer_long_args = true,
     about = "Convert an AsciiDoc document to HTML5.",
     long_about = "Convert an AsciiDoc document to a standalone HTML5 document.\n\n\
 adoc reads AsciiDoc from a file or from standard input, renders it with the \
@@ -55,10 +60,23 @@ cat document.adoc | adoc        Convert AsciiDoc from stdin; write to stdout\n  
 cat document.adoc | adoc -e     Convert stdin; write just the body (embedded)\n  \
 adoc --help syntax              Print an AsciiDoc syntax crib sheet (itself AsciiDoc)\n  \
 adoc --help syntax | adoc -o -  Render that crib sheet to HTML5 on stdout\n\n\
-Exit status is 0 on success, or 1 if any input cannot be read or its output \
-cannot be written."
+A long option can be shortened to any unambiguous prefix. When an option is \
+repeated, or given with its opposite, the last one wins; only -a accumulates.\n\n\
+Environment:\n  \
+SOURCE_DATE_EPOCH  Seconds since the Unix epoch (UTC), used in place of the\n                     \
+current time and of each input's modification time, for\n                     \
+reproducible output\n\n\
+Exit status is 0 on success. It is 1 if an option is unknown or its value is not \
+supported, if an input cannot be read, if an output cannot be written, if \
+SOURCE_DATE_EPOCH is not an integer, if a diagnostic reaches --failure-level, or \
+if there is nothing to convert (no FILE, and standard input is a terminal)."
 )]
 struct Cli {
+    // This comes first because it reads the matches that the fields below take
+    // their values from.
+    #[command(flatten)]
+    order: OptionOrder,
+
     /// AsciiDoc input files or glob patterns (omit or use `-` to read stdin)
     #[arg(
         value_name = "FILE",
@@ -76,14 +94,17 @@ Every input is checked before the first one is converted, so a missing file \
 converts nothing. If an output cannot be written, adoc stops there and keeps the \
 outputs it has already written.\n\n\
 When omitted, or given as a single dash (`-`), adoc reads the document from \
-standard input instead, so it can sit at the end of a pipeline."
+standard input instead, so it can sit at the end of a pipeline. If nothing is \
+given and standard input is a terminal, adoc prints a usage summary and exits \
+with status 1 (or, with -v, prints its version)."
     )]
     inputs: Vec<PathBuf>,
 
     /// Write HTML to this file (`-` for stdout; default: derived from input)
     #[arg(
-        short,
-        long,
+        short = 'o',
+        long = "out-file",
+        visible_alias = "output",
         value_name = "FILE",
         long_help = "Path of the file to write the rendered HTML5 to.\n\n\
 When omitted, adoc derives the output file name from the input file by replacing \
@@ -103,6 +124,7 @@ directory, when one is given), not against the input file's directory."
         short = 'D',
         long = "destination-dir",
         value_name = "DIR",
+        value_parser = directory_value_parser(),
         long_help = "Set the output directory, the way Asciidoctor's -D option does.\n\n\
 Write the rendered HTML5 (and any companion files, such as a linked stylesheet) \
 into this directory instead of alongside the input file. The output file keeps \
@@ -119,6 +141,7 @@ names."
         short = 'R',
         long = "source-dir",
         value_name = "DIR",
+        value_parser = directory_value_parser(),
         long_help = "Set the source root directory, the way Asciidoctor's -R option does.\n\n\
 Names a directory that the input files live under, so that -D recreates each \
 input's subdirectory structure inside the destination directory. With both set, \
@@ -141,9 +164,12 @@ to take a subdirectory from)."
 Asciidoctor's -a option does.\n\n\
 Give `name` to set an attribute, `name=value` to set it to a value, or `name!` \
 (equivalently `!name`) to unset it. By default the value supplied here overrides any assignment of the \
-same name inside the document. Append `@` (for example `name=value@`) to make it \
-a soft default instead, which a document assignment of the same name overrides.\n\n\
-Repeat -a to set several attributes."
+same name inside the document. End the name or the value with `@` (`name@=value` or \
+`name=value@`) to make it a soft default instead, which a document assignment of \
+the same name overrides.\n\n\
+Repeat -a to set several attributes. Spaces at the end are dropped, and an empty \
+value (`-a ''`) is ignored. The `backend` and `doctype` attributes accept only the \
+values that -b and -d do."
     )]
     attribute: Vec<String>,
 
@@ -152,6 +178,7 @@ Repeat -a to set several attributes."
         short = 'B',
         long = "base-dir",
         value_name = "DIR",
+        value_parser = directory_value_parser(),
         long_help = "Set the base directory, the way Asciidoctor's -B option does.\n\n\
 The base directory is where filesystem-relative resources are resolved from. \
 Today that means `include::` targets: a relative include resolves against the \
@@ -182,10 +209,11 @@ embeds the default stylesheet. The `secure` mode links it instead. See also \
     /// Set the safe mode to safe (compatibility shorthand for --safe-mode=safe)
     #[arg(
         long = "safe",
-        conflicts_with = "safe_mode",
+        overrides_with = "safe_mode",
         long_help = "Set the safe mode level to `safe`.\n\n\
 Provided for compatibility with the Python AsciiDoc `safe` command, and \
-equivalent to --safe-mode=safe. Cannot be combined with --safe-mode."
+equivalent to --safe-mode=safe. If both this and --safe-mode are given, the last \
+one wins."
     )]
     safe: bool,
 
@@ -196,8 +224,8 @@ equivalent to --safe-mode=safe. Cannot be combined with --safe-mode."
         value_name = "BACKEND",
         long_help = "Select the output backend, the way Asciidoctor's -b option does.\n\n\
 adoc produces only the HTML5 backend, so the sole accepted value is `html5` \
-(case-insensitive), which — like omitting the option — is a no-op accepted for \
-command-line compatibility, so an existing `asciidoctor -b html5 …` invocation \
+(case-insensitive) or its alias `html`, which — like omitting the option — is a \
+no-op accepted for command-line compatibility, so an existing `asciidoctor -b html5 …` invocation \
 runs unchanged.\n\n\
 Any other backend Asciidoctor documents (`xhtml5`, `docbook5`, `manpage`, and \
 the like) is not implemented here, so it is rejected with a non-zero exit rather \
@@ -230,8 +258,8 @@ Equivalent to setting the `sectnums` document attribute (`-a sectnums`): each \
 section heading is prefixed with its dotted section number (`1.`, `1.1.`, …), \
 nesting down to the `sectnumlevels` depth (3 by default). Numbering is off \
 unless this flag, or the attribute, turns it on.\n\n\
-This flag seeds `sectnums` before any -a option on the same command line, so an \
-explicit `-a sectnums!` still wins and leaves the headings unnumbered."
+If -a also names `sectnums`, whichever option comes last wins: `-n -a sectnums!` \
+leaves the headings unnumbered."
     )]
     section_numbers: bool,
 
@@ -259,14 +287,14 @@ as a leading <h1>."
     #[arg(
         short = 'q',
         long = "quiet",
-        conflicts_with = "verbose",
+        overrides_with = "verbose",
         long_help = "Silence log messages, the way Asciidoctor's -q option does.\n\n\
 By default adoc prints the parser's warnings to standard error. With -q it \
 prints nothing, whatever the document contains. A --failure-level threshold is \
 still evaluated against the (now unprinted) diagnostics, so `-q \
 --failure-level=WARN` can still exit non-zero on a warning without emitting any \
 text.\n\n\
-Cannot be combined with -v/--verbose."
+If both this and -v/--verbose are given, the last one wins."
     )]
     quiet: bool,
 
@@ -279,7 +307,8 @@ By default adoc reports only warnings and errors. With -v it also reports the \
 lower, info- and debug-level diagnostics — for example a cross reference whose \
 target is not defined, or a block style adoc does not know — which are otherwise \
 suppressed as likely false positives.\n\n\
-Cannot be combined with -q/--quiet."
+If both this and -q/--quiet are given, the last one wins. With no FILE, and \
+standard input at a terminal, -v prints the version, as asciidoctor -v does."
     )]
     verbose: bool,
 
@@ -294,6 +323,16 @@ nothing with it. Parser warnings are printed by default regardless (silence \
 them with -q); this flag does not govern them."
     )]
     warnings: bool,
+
+    /// Accepted for compatibility with Asciidoctor's --trace; has no effect
+    #[arg(
+        long = "trace",
+        long_help = "Accepted for compatibility with Asciidoctor's --trace option.\n\n\
+In Asciidoctor --trace adds a Ruby backtrace to an error, which has no analog in \
+this native binary, so adoc accepts the flag and does nothing with it."
+    )]
+    #[allow(dead_code)]
+    trace: bool,
 
     /// Print a timing report (read, parse, convert) to stderr after converting
     #[arg(
@@ -325,9 +364,153 @@ item is a warning. So `--failure-level=ERROR` fails on the former alone and \
 never affect the exit code.\n\n\
 The default, `FATAL`, is effectively never reached by a parse — matching \
 Asciidoctor, whose conversions succeed despite warnings unless this option \
-lowers the bar."
+lowers the bar. An undefined cross reference, an INFO diagnostic, is only looked \
+for under -v, so it counts only then."
     )]
     failure_level: String,
+
+    /// Asciidoctor's `-T`, which [`check_unsupported_options`] rejects.
+    #[arg(short = 'T', long, hide = true)]
+    template_dir: Option<OsString>,
+
+    /// Asciidoctor's `-E`, which [`check_unsupported_options`] rejects.
+    #[arg(short = 'E', long, hide = true)]
+    template_engine: Option<OsString>,
+
+    /// Asciidoctor's `--eruby`, which [`check_unsupported_options`] rejects.
+    #[arg(long, hide = true)]
+    eruby: Option<OsString>,
+
+    /// Asciidoctor's `-I`, which [`check_unsupported_options`] rejects.
+    #[arg(short = 'I', long, hide = true)]
+    load_path: Option<OsString>,
+
+    /// Asciidoctor's `-r`, which [`check_unsupported_options`] rejects.
+    #[arg(short = 'r', long, hide = true)]
+    require: Option<OsString>,
+}
+
+impl Cli {
+    /// The `-a` specs in command-line order, with `-n` as the `sectnums` spec
+    /// it stands for.
+    fn attribute_specs(&self) -> Vec<String> {
+        let section_numbers = self.section_numbers.then(|| "sectnums".to_string());
+        self.attribute_specs_with(section_numbers, self.order.section_numbers)
+    }
+
+    /// The `-a` specs with `spec`, if there is one, inserted at `position`.
+    fn attribute_specs_with(&self, spec: Option<String>, position: usize) -> Vec<String> {
+        let mut specs = self.attribute.clone();
+        if let Some(spec) = spec {
+            specs.insert(position.min(specs.len()), spec);
+        }
+        specs
+    }
+
+    /// The backend that the last `-b` or `-a backend=…` selects, or `None` for
+    /// the default.
+    fn selected_backend(&self) -> Option<String> {
+        let spec = self.backend.as_ref().map(|name| format!("backend={name}"));
+        last_value(
+            "backend",
+            &self.attribute_specs_with(spec, self.order.backend),
+        )
+    }
+
+    /// The doctype that the last `-d` or `-a doctype=…` selects, or `None` for
+    /// the default. Like Asciidoctor, `-d` accepts a prefix of a doctype.
+    fn selected_doctype(&self) -> Option<String> {
+        let spec = self.doctype.as_ref().map(|name| {
+            let lower = name.to_lowercase();
+            let doctype = ["article", "book", "manpage", "inline"]
+                .into_iter()
+                .find(|doctype| !lower.is_empty() && doctype.starts_with(&lower))
+                .unwrap_or(name);
+            format!("doctype={doctype}")
+        });
+        last_value(
+            "doctype",
+            &self.attribute_specs_with(spec, self.order.doctype),
+        )
+    }
+}
+
+/// The value that the last of the `-a` `specs` to name the attribute `name`
+/// assigns, or `None` when it unsets the attribute or no spec names it.
+fn last_value(name: &str, specs: &[String]) -> Option<String> {
+    let spec = specs
+        .iter()
+        .filter_map(|spec| AttributeSpec::parse(spec))
+        .rfind(|spec| spec.name.eq_ignore_ascii_case(name))?;
+
+    match spec.assignment {
+        Assignment::Unset => None,
+        Assignment::Set => Some(String::new()),
+        Assignment::Value(value) => Some(value.to_string()),
+    }
+}
+
+/// Where the options that are shorthand for an attribute stand among the `-a`
+/// options, each as the number of `-a` options before it.
+///
+/// Asciidoctor lets the last option to assign an attribute win, whichever
+/// spelling it uses. The other fields of [`Cli`] do not record their order, so
+/// this takes it from clap's matches. It defines no arguments of its own.
+#[derive(Debug)]
+struct OptionOrder {
+    section_numbers: usize,
+    backend: usize,
+    doctype: usize,
+}
+
+impl Args for OptionOrder {
+    fn augment_args(command: clap::Command) -> clap::Command {
+        command
+    }
+
+    fn augment_args_for_update(command: clap::Command) -> clap::Command {
+        command
+    }
+}
+
+impl FromArgMatches for OptionOrder {
+    fn from_arg_matches(matches: &ArgMatches) -> Result<Self, clap::Error> {
+        let attributes: Vec<usize> = matches
+            .indices_of("attribute")
+            .into_iter()
+            .flatten()
+            .collect();
+        let position = |id| {
+            let last = matches.indices_of(id).and_then(Iterator::last);
+            attributes
+                .iter()
+                .filter(|index| Some(**index) < last)
+                .count()
+        };
+
+        Ok(Self {
+            section_numbers: position("section_numbers"),
+            backend: position("backend"),
+            doctype: position("doctype"),
+        })
+    }
+
+    fn update_from_arg_matches(&mut self, matches: &ArgMatches) -> Result<(), clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+/// Parses the value of an option that names a directory. As in Asciidoctor, an
+/// empty value is the current directory.
+fn directory_value_parser() -> impl TypedValueParser<Value = PathBuf> {
+    OsStringValueParser::new().map(|dir| {
+        if dir.is_empty() {
+            PathBuf::from(".")
+        } else {
+            PathBuf::from(dir)
+        }
+    })
 }
 
 /// The AsciiDoc syntax crib sheet printed by `adoc --help syntax`, embedded at
@@ -357,7 +540,20 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
 
-    let cli = Cli::parse();
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+
+        // clap would exit with status 2 for a usage error. Asciidoctor's status
+        // is 1. A request for the help or the version also ends up here.
+        Err(err) => {
+            let _ = err.print();
+            return if err.use_stderr() {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            };
+        }
+    };
 
     // Whether standard input is an interactive terminal decides the bare-
     // invocation case inside [`run_with_streams`]: with no input argument and a
@@ -368,7 +564,7 @@ fn main() -> ExitCode {
 
     let mut stdin = io::stdin().lock();
     let mut stdout = io::stdout().lock();
-    let mut stderr = io::stderr().lock();
+    let mut stderr = Diagnostics(io::stderr().lock());
     match run_with_streams(
         &cli,
         stdin_is_terminal,
@@ -382,26 +578,55 @@ fn main() -> ExitCode {
         Ok(false) => ExitCode::SUCCESS,
         Ok(true) => ExitCode::FAILURE,
         Err(err) => {
-            eprintln!("adoc: {err}");
+            log(err);
             ExitCode::FAILURE
         }
     }
+}
+
+/// A stream for diagnostics, which discards what it cannot write. As in
+/// Asciidoctor, a conversion does not fail because standard error is closed or
+/// full.
+struct Diagnostics<W>(W);
+
+impl<W: Write> Write for Diagnostics<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let _ = self.0.write_all(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let _ = self.0.flush();
+        Ok(())
+    }
+}
+
+/// Prints `message` to standard error, if it can be written there. (`eprintln!`
+/// panics if it cannot.)
+fn log(message: impl std::fmt::Display) {
+    let _ = writeln!(io::stderr(), "adoc: {message}");
 }
 
 /// Whether the raw command-line `args` request the `syntax` help topic — the
 /// way Asciidoctor's `--help syntax` prints its AsciiDoc syntax crib sheet.
 ///
 /// The topic may follow the help flag as its own argument (`--help syntax`,
-/// `-h syntax`) or be joined to it with `=` (`--help=syntax`, `-h=syntax`).
+/// `-h syntax`) or be joined to it (`--help=syntax`, `-h=syntax`, `-hsyntax`).
 /// Only the `syntax` topic is recognized; any other trailing word falls through
 /// to clap, which renders the usage statement (matching Asciidoctor, which
-/// shows usage for an unrecognized topic).
+/// shows usage for an unrecognized topic). An argument after `--` is a file
+/// name, not a flag.
 fn syntax_help_topic(args: &[OsString]) -> bool {
+    let options_end = args.iter().position(|arg| arg == "--");
+    let args = &args[..options_end.unwrap_or(args.len())];
+
     args.iter().enumerate().any(|(i, arg)| {
-        // `--help=syntax` / `-h=syntax`: the topic is joined to the flag.
+        // `--help=syntax`, `-h=syntax`, `-hsyntax`: the topic is joined to the
+        // flag.
         if let Some(topic) = arg.to_str().and_then(|arg| {
             arg.strip_prefix("--help=")
                 .or_else(|| arg.strip_prefix("-h="))
+                .or_else(|| arg.strip_prefix("-h").filter(|topic| !topic.is_empty()))
         }) {
             return topic == "syntax";
         }
@@ -418,7 +643,7 @@ fn syntax_help_topic(args: &[OsString]) -> bool {
 /// Reads the AsciiDoc input, converts it, and writes the HTML5 out.
 ///
 /// The destination follows [`output_target_for`]: a file named by
-/// `-o`/`--output`, a file whose name is derived from the input, or `stdout`.
+/// `-o`/`--out-file`, a file whose name is derived from the input, or `stdout`.
 /// Threading the
 /// standard-output writer in as a parameter keeps the conversion pipeline
 /// testable without spawning the binary. Reads from the process's standard
@@ -523,6 +748,8 @@ fn run_with_streams_using(
     stdout: &mut dyn Write,
     stderr: &mut dyn Write,
 ) -> io::Result<bool> {
+    check_unsupported_options(cli)?;
+
     // Reject an unsupported backend or doctype before reading or converting
     // anything, so an `-b docbook5` or `-d book` invocation fails cleanly
     // without touching the input.
@@ -535,7 +762,7 @@ fn run_with_streams_using(
     // `-e`/`--embedded` opts into body-only output. Setting the mode
     // explicitly here also makes `-e` produce embedded output when writing
     // to a file, not just to standard output.
-    let mut base_options = build_options(cli.section_numbers, &cli.attribute)?
+    let mut base_options = build_options(&cli.attribute_specs())
         .safe_mode(resolve_safe_mode(cli)?)
         .standalone(!cli.embedded);
 
@@ -565,6 +792,12 @@ fn run_with_streams_using(
     // checks read or block on standard input, so surfacing them first is
     // safe.
     if should_report_usage(&cli.inputs, stdin_is_terminal) {
+        // `asciidoctor -v` with nothing to convert prints the version.
+        if cli.verbose {
+            write!(stdout, "{}", Cli::command().render_version())?;
+            return Ok(false);
+        }
+
         print_usage(stderr)?;
         return Ok(true);
     }
@@ -778,6 +1011,7 @@ fn convert_source(
 
             stdout
                 .write_all(html.as_bytes())
+                .and_then(|()| stdout.flush())
                 .map_err(|err| with_context(err, "cannot write to standard output"))?;
             convert
         }
@@ -955,10 +1189,8 @@ fn resolve_inputs(inputs: &[PathBuf]) -> io::Result<Vec<InputSource>> {
             // A `-` here is not the sole argument, so it is an extra one: warn
             // and skip it, matching Asciidoctor, rather than reading standard
             // input again.
-            eprintln!(
-                "adoc: ignoring extra '-' argument; standard input is read only \
-                 when it is the only input"
-            );
+            log("ignoring extra '-' argument; standard input is read only \
+                 when it is the only input");
         } else if arg.exists() {
             // An argument naming an existing path is taken literally;
             // Asciidoctor only globs when the file is not found.
@@ -1161,11 +1393,11 @@ impl AssetWriter for OutputGuard<'_> {
     fn write_asset(&mut self, path: &Path, content: &[u8]) -> io::Result<()> {
         let dest = self.inner.destination(path);
         if same_file(&dest, &self.output) {
-            eprintln!(
-                "adoc: not copying the stylesheet to {}: it is the output file \
+            log(format_args!(
+                "not copying the stylesheet to {}: it is the output file \
                  (choose a different -o, or unset copycss)",
                 dest.display()
-            );
+            ));
             return Ok(());
         }
 
@@ -1557,21 +1789,13 @@ fn apply_base_dir(cli: &Cli, mut options: Options, input: Option<&Path>) -> io::
 ///
 /// Such a value seeds include resolution inside the library, so the standard-
 /// input base-directory fallback in [`apply_base_dir`] must defer to it rather
-/// than pinning the base directory to the current directory. The parsing
-/// mirrors [`apply_attribute_spec`]: a trailing `@` is a soft-default marker,
-/// the key is everything before the first `=`, a leading or trailing `!` on the
-/// key makes it an unset (not a value), and attribute names are matched
-/// case-insensitively (the library lowercases them).
+/// than pinning the base directory to the current directory.
 fn has_explicit_docdir(cli: &Cli) -> bool {
-    cli.attribute.iter().any(|spec| {
-        let body = spec.strip_suffix('@').unwrap_or(spec);
-        match body.split_once('=') {
-            Some((key, _)) => {
-                !key.starts_with('!') && !key.ends_with('!') && key.eq_ignore_ascii_case("docdir")
-            }
-            None => false,
-        }
-    })
+    cli.attribute
+        .iter()
+        .filter_map(|spec| AttributeSpec::parse(spec))
+        .rfind(|spec| spec.name.eq_ignore_ascii_case("docdir"))
+        .is_some_and(|spec| matches!(spec.assignment, Assignment::Value(_)))
 }
 
 /// The name of the reproducible-builds environment variable that pins the
@@ -1709,7 +1933,37 @@ fn input_file(cli: &Cli) -> Option<&Path> {
     }
 }
 
+/// Rejects the options of Asciidoctor that configure its Ruby runtime, with an
+/// explanation of why `adoc` has no counterpart.
+///
+/// # Errors
+///
+/// Returns an [`io::ErrorKind::InvalidInput`] error naming the first such
+/// option that was given.
+fn check_unsupported_options(cli: &Cli) -> io::Result<()> {
+    const TEMPLATES: &str = "adoc has no custom converter templates";
+    const RUBY: &str = "adoc does not run Ruby code";
+
+    let options = [
+        ("-T/--template-dir", &cli.template_dir, TEMPLATES),
+        ("-E/--template-engine", &cli.template_engine, TEMPLATES),
+        ("--eruby", &cli.eruby, TEMPLATES),
+        ("-I/--load-path", &cli.load_path, RUBY),
+        ("-r/--require", &cli.require, RUBY),
+    ];
+
+    match options.into_iter().find(|(_, value, _)| value.is_some()) {
+        Some((option, _, reason)) => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("unsupported option {option}: {reason}"),
+        )),
+        None => Ok(()),
+    }
+}
+
 /// Validates the `-b`/`--backend` selection, accepting only the HTML5 backend.
+/// The `backend` attribute (`-a backend=…`) is the same setting, so it is held
+/// to the same rule.
 ///
 /// `adoc` produces solely the HTML5 backend, so `-b html5` (case-insensitive)
 /// and the default (no `-b`) are accepted as a no-op, purely for command-line
@@ -1723,12 +1977,12 @@ fn input_file(cli: &Cli) -> Option<&Path> {
 /// Returns an [`io::ErrorKind::InvalidInput`] error naming the unsupported
 /// backend.
 fn check_backend(cli: &Cli) -> io::Result<()> {
-    let Some(name) = &cli.backend else {
+    let Some(name) = cli.selected_backend() else {
         return Ok(());
     };
 
     match name.to_lowercase().as_str() {
-        "html5" => Ok(()),
+        "html5" | "html" => Ok(()),
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             format!("unsupported backend '{name}': adoc only produces the html5 backend"),
@@ -1737,7 +1991,8 @@ fn check_backend(cli: &Cli) -> io::Result<()> {
 }
 
 /// Validates the `-d`/`--doctype` selection, accepting only the article
-/// doctype.
+/// doctype. The `doctype` attribute (`-a doctype=…`) is the same setting, so it
+/// is held to the same rule.
 ///
 /// `adoc` models solely the `article` doctype, so `-d article`
 /// (case-insensitive) and the default (no `-d`) are accepted as a no-op, purely
@@ -1751,7 +2006,7 @@ fn check_backend(cli: &Cli) -> io::Result<()> {
 /// Returns an [`io::ErrorKind::InvalidInput`] error naming the unsupported
 /// doctype.
 fn check_doctype(cli: &Cli) -> io::Result<()> {
-    let Some(name) = &cli.doctype else {
+    let Some(name) = cli.selected_doctype() else {
         return Ok(());
     };
 
@@ -1759,7 +2014,7 @@ fn check_doctype(cli: &Cli) -> io::Result<()> {
         "article" => Ok(()),
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            unsupported_doctype(name),
+            unsupported_doctype(&name),
         )),
     }
 }
@@ -1772,7 +2027,8 @@ fn unsupported_doctype(name: &str) -> String {
 /// Resolves the [`SafeMode`] to convert under from the CLI's safe-mode options.
 ///
 /// `--safe-mode=MODE` names the mode explicitly; the compatibility flag
-/// `--safe` selects [`SafeMode::Safe`]. With neither, `adoc` defaults to
+/// `--safe` selects [`SafeMode::Safe`]. (When both are given, clap keeps only
+/// the last one.) With neither, `adoc` defaults to
 /// [`SafeMode::Unsafe`], matching the Asciidoctor CLI (which embeds the default
 /// stylesheet rather than linking it).
 ///
@@ -1959,9 +2215,9 @@ impl WarningReporter {
         })
     }
 
-    /// Warns if `document` or an `-a` option asks for a doctype other than
-    /// `article`, which has no effect (see [`check_doctype`] for `-d`). Returns
-    /// whether that reached the failure level.
+    /// Warns if the header of `document` asks for a doctype other than
+    /// `article`, which has no effect. Returns whether that reached the failure
+    /// level. ([`check_doctype`] rejects one from the command line.)
     ///
     /// # Errors
     ///
@@ -1973,34 +2229,24 @@ impl WarningReporter {
         doc_name: &str,
         stderr: &mut dyn Write,
     ) -> io::Result<bool> {
-        let given = attribute_from_cli(cli, "doctype");
-        let locked = cli.doctype.is_some() || given.as_ref().is_some_and(|(_, locked)| *locked);
-
-        let (name, location) = match last_header_entry(document, "doctype") {
-            Some(entry) if !locked => {
-                let (file, line) = span_location(document, entry.span(), doc_name);
-                (
-                    entry.value().as_str().map(str::to_string),
-                    format!("{file}: line {line}"),
-                )
-            }
-            _ => (given.and_then(|(value, _)| value), doc_name.to_string()),
-        };
-
-        // `-d` has the last word over `-a`, and `check_doctype` has accepted
-        // it.
-        let unsupported =
-            name.filter(|name| cli.doctype.is_none() && !matches!(name.as_str(), "" | "article"));
-        let Some(name) = unsupported else {
+        let locked = cli.doctype.is_some()
+            || attribute_from_cli(cli, "doctype").is_some_and(|(_, locked)| locked);
+        let Some(entry) = last_header_entry(document, "doctype").filter(|_| !locked) else {
             return Ok(false);
         };
 
+        let name = entry.value().as_str().unwrap_or_default();
+        if matches!(name, "" | "article") {
+            return Ok(false);
+        }
+
         if !self.quiet && LogLevel::Warn >= self.display_level {
+            let (file, line) = span_location(document, entry.span(), doc_name);
             writeln!(
                 stderr,
-                "adoc: {label}: {location}: {message}",
+                "adoc: {label}: {file}: line {line}: {message}",
                 label = LogLevel::Warn.label(),
-                message = unsupported_doctype(&name),
+                message = unsupported_doctype(name),
             )?;
         }
         Ok(LogLevel::Warn >= self.failure_level)
@@ -2028,10 +2274,13 @@ impl WarningReporter {
             };
 
             // The failure code follows every diagnostic's severity, even one
-            // `-q` keeps off the screen — matching Asciidoctor,
-            // whose quiet logger still records the highest severity
-            // it saw.
-            if severity >= self.failure_level {
+            // that is kept off the screen — matching Asciidoctor, whose logger
+            // still records the highest severity it saw. The exception is an
+            // unresolved cross reference, which Asciidoctor does not even look
+            // for unless the logger would show it.
+            let detected = severity >= self.display_level
+                || !matches!(warning.kind, WarningKind::PossibleInvalidReference { .. });
+            if detected && severity >= self.failure_level {
                 failure_reached = true;
             }
 
@@ -2119,103 +2368,108 @@ fn parse_failure_level(name: &str) -> io::Result<LogLevel> {
     ))
 }
 
-/// Builds the conversion [`Options`] from the `-n`/`--section-numbers` flag and
-/// the raw `-a`/`--attribute` specs, parsing each spec with
-/// [`apply_attribute_spec`].
-///
-/// `-n` is Asciidoctor's shorthand for `-a sectnums`, so it is seeded as an
-/// override *before* the `-a` specs are applied. Because a later directive for
-/// the same name wins, an explicit `-a sectnums!` on the same command line
-/// still overrides `-n` and leaves headings unnumbered — matching
-/// `asciidoctor -n -a sectnums!`.
-fn build_options(section_numbers: bool, specs: &[String]) -> io::Result<Options> {
-    let mut options = Options::new();
-    if section_numbers {
-        options = options.set("sectnums");
-    }
-
-    for spec in specs {
-        options = apply_attribute_spec(options, spec)?;
-    }
-    Ok(options)
+/// Builds the conversion [`Options`] from attribute `specs` in the form that
+/// `-a`/`--attribute` takes (see [`Cli::attribute_specs`]). A later spec for
+/// the same attribute wins.
+fn build_options(specs: &[String]) -> Options {
+    specs
+        .iter()
+        .filter_map(|spec| AttributeSpec::parse(spec))
+        .fold(Options::new(), |options, spec| spec.apply(options))
 }
 
-/// Parses one `-a` attribute spec and records it in `options`, mirroring
-/// Asciidoctor's `-a` syntax:
-///
-/// - `name` sets the attribute; `name=value` sets it to a value; `name!` (or
-///   `!name`) unsets it.
-/// - A trailing `@` makes the assignment a soft default that a document
-///   assignment of the same name overrides; without it, the value overrides the
-///   document.
-///
-/// # Errors
-///
-/// Returns an [`io::ErrorKind::InvalidInput`] error when the spec has no
-/// attribute name (for example, an empty string or a bare `!`).
-fn apply_attribute_spec(options: Options, spec: &str) -> io::Result<Options> {
-    // A trailing `@` marks a soft default the document may override; strip it
-    // first so it does not become part of a value or name.
-    let (body, soft) = match spec.strip_suffix('@') {
-        Some(rest) => (rest, true),
-        None => (spec, false),
-    };
+/// What an `-a` spec does to its attribute.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Assignment<'a> {
+    /// Unsets it (`name!` or `!name`).
+    Unset,
 
-    // Split off a `=value` first, matching Asciidoctor: the key is everything
-    // before the first `=` (a name cannot contain `=`), the value everything
-    // after. A bare spec has no value.
-    let (key, value) = match body.split_once('=') {
-        Some((key, value)) => (key, Some(value)),
-        None => (body, None),
-    };
+    /// Sets it without a value (`name`).
+    Set,
 
-    // A `!` on either end of the key unsets the attribute and takes precedence
-    // over any `=value` (which Asciidoctor discards). Otherwise a `=value`
-    // assigns the value, and a bare key sets the attribute.
-    let options = if let Some(name) = key.strip_prefix('!').or_else(|| key.strip_suffix('!')) {
-        let name = validate_name(name, spec)?;
-        if name.eq_ignore_ascii_case("outfilesuffix") {
+    /// Sets it to a value (`name=value`).
+    Value(&'a str),
+}
+
+/// A parsed `-a` spec.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct AttributeSpec<'a> {
+    /// The attribute's name, as it was typed.
+    name: &'a str,
+
+    /// What to do to the attribute.
+    assignment: Assignment<'a>,
+
+    /// Whether the document can override the assignment.
+    soft: bool,
+}
+
+impl<'a> AttributeSpec<'a> {
+    /// Parses `spec`, or returns `None` if it names no attribute (`-a ''`,
+    /// `-a =value`, `-a '!'`), which Asciidoctor accepts and which has no
+    /// effect.
+    ///
+    /// Whitespace at the end of the spec is dropped. The name is everything
+    /// before the first `=`. One `@` at the end of the name, or otherwise at
+    /// the end of the value, makes the assignment soft, and any other `@` is
+    /// literal. A `!` at either end of the name unsets the attribute, and the
+    /// value is then ignored (unless it is only an `@`).
+    fn parse(spec: &'a str) -> Option<Self> {
+        let spec = spec.trim_end_matches(|c: char| c.is_ascii_whitespace() || c == '\0');
+        let (key, value) = match spec.split_once('=') {
+            Some((key, value)) => (key, Some(value)),
+            None => (spec, None),
+        };
+
+        let (key, soft_key) = match key.strip_suffix('@') {
+            Some(key) => (key, true),
+            None => (key, false),
+        };
+
+        let unset = key.strip_prefix('!').or_else(|| key.strip_suffix('!'));
+        let (name, assignment, soft) = match (unset, value) {
+            (Some(name), value) => (name, Assignment::Unset, soft_key || value == Some("@")),
+            (None, None) => (key, Assignment::Set, soft_key),
+            (None, Some(value)) => match value.strip_suffix('@') {
+                Some(value) if !soft_key => (key, Assignment::Value(value), true),
+                _ => (key, Assignment::Value(value), soft_key),
+            },
+        };
+
+        (!name.is_empty()).then_some(Self {
+            name,
+            assignment,
+            soft,
+        })
+    }
+
+    /// Records the assignment in `options`.
+    fn apply(self, options: Options) -> Options {
+        let Self { name, soft, .. } = self;
+
+        let assignment = match self.assignment {
             // Asciidoctor's backend supplies the suffix when it is unset from
             // the command line, so links and the output name keep `.html`.
-            if soft {
-                options.attribute_default(name, DEFAULT_OUTPUT_SUFFIX)
-            } else {
-                options.attribute(name, DEFAULT_OUTPUT_SUFFIX)
+            Assignment::Unset if name.eq_ignore_ascii_case("outfilesuffix") => {
+                Assignment::Value(DEFAULT_OUTPUT_SUFFIX)
             }
-        } else if soft {
-            options.unset_default(name)
-        } else {
-            options.unset(name)
-        }
-    } else if let Some(value) = value {
-        let name = validate_name(key, spec)?;
-        if soft {
-            options.attribute_default(name, value)
-        } else {
-            options.attribute(name, value)
-        }
-    } else {
-        let name = validate_name(key, spec)?;
-        if soft {
-            options.set_default(name)
-        } else {
-            options.set(name)
-        }
-    };
+            assignment => assignment,
+        };
 
-    Ok(options)
-}
+        match (assignment, soft) {
+            (Assignment::Unset, false) => options.unset(name),
+            (Assignment::Unset, true) => options.unset_default(name),
+            (Assignment::Set, false) => options.set(name),
+            (Assignment::Set, true) => options.set_default(name),
+            (Assignment::Value(value), false) => options.attribute(name, value),
 
-/// Returns `name` if it is a non-empty attribute name, or an
-/// [`io::ErrorKind::InvalidInput`] error naming the offending `spec` otherwise.
-fn validate_name<'a>(name: &'a str, spec: &str) -> io::Result<&'a str> {
-    if name.is_empty() {
-        Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("invalid attribute '{spec}': missing attribute name"),
-        ))
-    } else {
-        Ok(name)
+            // The parser takes one `@` off the end of any value, so a literal
+            // `@` there needs another one to protect it.
+            (Assignment::Value(value), true) if value.ends_with('@') => {
+                options.attribute_default(name, format!("{value}@"))
+            }
+            (Assignment::Value(value), true) => options.attribute_default(name, value),
+        }
     }
 }
 
@@ -2249,9 +2503,9 @@ fn output_target(cli: &Cli) -> OutputTarget {
 /// Decides where to write the HTML5 converted from `source`, mirroring
 /// Asciidoctor's default behavior.
 ///
-/// With `-o`/`--output`, the value names the destination directly, except that
-/// the conventional `-` selects standard output. Without it, the output file
-/// name is derived from the input by replacing its extension with `suffix`
+/// With `-o`/`--out-file`, the value names the destination directly, except
+/// that the conventional `-` selects standard output. Without it, the output
+/// file name is derived from the input by replacing its extension with `suffix`
 /// (`.html` unless `outfilesuffix` changes it, see [`output_suffix`]), so
 /// `adoc document.adoc` writes `document.html`, and each file in a multi-file
 /// invocation lands in its own `.html`. When the source is standard input or a
@@ -2393,8 +2647,6 @@ const DEFAULT_OUTPUT_SUFFIX: &str = ".html";
 /// The header entries are read directly because
 /// [`Document::attribute_value`] reports the state at the end of the document,
 /// which an entry in the body can have changed.
-///
-/// The parsing of the `-a` specs mirrors [`apply_attribute_spec`].
 fn output_suffix(cli: &Cli, document: &Document) -> String {
     if !attribute_from_cli(cli, "outfilesuffix").is_some_and(|(_, locked)| locked) {
         if let Some(entry) = last_header_entry(document, "outfilesuffix") {
@@ -2417,20 +2669,18 @@ fn assumed_output_suffix(cli: &Cli) -> String {
 /// is `None` if the spec unsets it, and whether the spec locks it against the
 /// document.
 fn attribute_from_cli(cli: &Cli, name: &str) -> Option<(Option<String>, bool)> {
-    let mut last = None;
-    for spec in &cli.attribute {
-        let (body, soft) = match spec.strip_suffix('@') {
-            Some(body) => (body, true),
-            None => (spec.as_str(), false),
-        };
-        let (key, value) = body.split_once('=').unwrap_or((body, ""));
-        let unset = key.strip_prefix('!').or_else(|| key.strip_suffix('!'));
-        if unset.unwrap_or(key).eq_ignore_ascii_case(name) {
-            let value = unset.is_none().then(|| value.to_string());
-            last = Some((value, !soft));
-        }
-    }
-    last
+    let spec = cli
+        .attribute
+        .iter()
+        .filter_map(|spec| AttributeSpec::parse(spec))
+        .rfind(|spec| spec.name.eq_ignore_ascii_case(name))?;
+
+    let value = match spec.assignment {
+        Assignment::Unset => None,
+        Assignment::Set => Some(String::new()),
+        Assignment::Value(value) => Some(value.to_string()),
+    };
+    Some((value, !spec.soft))
 }
 
 /// The last entry for the attribute `name` in the header of `document`.

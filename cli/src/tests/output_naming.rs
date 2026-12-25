@@ -21,7 +21,7 @@ fn suffix_of(source: &str, specs: &[&str]) -> String {
     }
     argv.push("doc.adoc");
     let cli = Cli::parse_from(argv);
-    let options = build_options(false, &cli.attribute).expect("valid attributes");
+    let options = build_options(&cli.attribute);
     output_suffix(&cli, &asciidoc_html5::load_with(source, &options))
 }
 
@@ -69,7 +69,7 @@ fn unsetting_outfilesuffix_restores_the_default() {
     ] {
         assert_eq!(suffix_for(&[spec]), ".html", "{spec}");
 
-        let options = build_options(false, &[spec.to_string()]).expect("valid attribute");
+        let options = build_options(&[spec.to_string()]);
         let html = asciidoc_html5::convert_with("xref:other.adoc[other]", &options);
         assert!(html.contains(r#"href="other.html""#), "{spec}: {html}");
     }
@@ -130,25 +130,6 @@ fn derive_output_path_rejects_a_path_separator() {
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
         assert!(err.to_string().contains("doc.adoc"), "{err}");
     }
-}
-
-// An attribute spec with no name is rejected. `build_options` surfaces the
-// `validate_name` error in process (the end-to-end path spawns the binary, so
-// it otherwise leaves this branch unexercised in the library's own coverage).
-#[test]
-fn build_options_rejects_a_nameless_attribute() {
-    let err = build_options(false, &["=value".to_string()])
-        .expect_err("a nameless attribute is rejected");
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
-    assert!(err.to_string().contains("attribute name"));
-
-    // A bare `!` is likewise nameless once the unset marker is stripped.
-    let err = build_options(false, &["!".to_string()]).expect_err("a bare bang is rejected");
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
-
-    // An empty spec is a nameless bare key (no value, no unset marker).
-    let err = build_options(false, &[String::new()]).expect_err("an empty spec is rejected");
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
 }
 
 // The document can refer to the output file, whatever decides its name. As in
