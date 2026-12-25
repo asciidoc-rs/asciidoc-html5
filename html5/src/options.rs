@@ -195,6 +195,11 @@ pub struct Options {
     /// the primary file's directory (see [`base_dir`](Self::base_dir)).
     base_dir: Option<PathBuf>,
 
+    /// What [`effective_base_dir`](Self::effective_base_dir) gave when a
+    /// document was loaded. `None` until then, or if there was nothing to
+    /// anchor. See [`anchored`](Self::anchored).
+    loaded_base_dir: Option<PathBuf>,
+
     /// The path of the primary document, used to name it for diagnostics, to
     /// anchor top-level `include::` resolution, and to derive the `docname`
     /// that names *private* docinfo files. Set by
@@ -1384,6 +1389,10 @@ impl Options {
     /// directory from the `base_dir` option first and only falls back to the
     /// `docdir` attribute when that option is absent.
     pub(crate) fn effective_base_dir(&self) -> Option<PathBuf> {
+        if let Some(base) = &self.loaded_base_dir {
+            return Some(base.clone());
+        }
+
         if let Some(base) = &self.base_dir {
             return Some(absolute(base));
         }
@@ -1519,6 +1528,10 @@ impl Options {
         let mut options = self.clone();
         options.base_dir = self.base_dir.as_deref().map(absolute);
         options.primary_file = self.primary_file.as_deref().map(absolute);
+
+        // The base directory can also come from a `docdir` attribute, which
+        // keeps the value that the caller gave.
+        options.loaded_base_dir = self.effective_base_dir();
         options
     }
 
@@ -1656,6 +1669,32 @@ fn absolute(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use crate::{Options, ReferenceTime, SafeMode};
+
+    // Loading fixes the directory that later reads resolve against, whichever
+    // setting it comes from, so a change of the current directory has no effect
+    // on it. `{docdir}` still gives the value of the caller.
+    #[test]
+    fn anchored_options_fix_the_base_directory() {
+        let expected = std::env::current_dir().expect("a directory").join("docs");
+
+        for options in [
+            Options::new().base_dir("docs"),
+            Options::new().input_file("docs/a.adoc"),
+            Options::new().attribute("docdir", "docs"),
+        ] {
+            let anchored = options.anchored();
+            assert_eq!(anchored.loaded_base_dir.as_ref(), Some(&expected));
+            assert_eq!(anchored.effective_base_dir().as_ref(), Some(&expected));
+        }
+
+        let options = Options::new()
+            .safe_mode(SafeMode::Safe)
+            .attribute("docdir", "docs");
+        let html = crate::convert_with("{docdir}", &options);
+        assert!(html.contains("<p>docs</p>"), "{html}");
+
+        assert_eq!(Options::new().anchored().effective_base_dir(), None);
+    }
 
     // `Options` must stay `Send + Sync` even with a custom handler installed,
     // so a caller can build one on one thread and move it into others (e.g. to
