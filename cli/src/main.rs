@@ -180,10 +180,12 @@ values that -b and -d do."
         value_name = "DIR",
         value_parser = directory_value_parser(),
         long_help = "Set the base directory, the way Asciidoctor's -B option does.\n\n\
-The base directory is where filesystem-relative resources are resolved from. \
-Today that means `include::` targets: a relative include resolves against the \
-including file's directory, and under the `safe` and `server` safe modes reads \
-may not climb above the base directory (a target that tries is recovered back \
+The base directory is where filesystem-relative resources are resolved from: \
+`include::` targets, a custom stylesheet, docinfo files, inline SVGs, and data-URI \
+images. An `include::` target in the input file resolves against the base directory \
+even if the file is in another directory; a target in an included file resolves \
+against that file's directory. Under the `safe` and `server` safe modes reads may \
+not climb above the base directory (a target that tries is recovered back \
 inside). Under `unsafe` there is no such restriction; under `secure` includes \
 become links and are never read.\n\n\
 When omitted, the base directory is the directory containing the input file, or \
@@ -1062,11 +1064,16 @@ fn same_file_error(path: &Path) -> io::Error {
 }
 
 /// The document name to attach to a warning's location line: the input file's
-/// path, or the conventional `<stdin>` when the document was read from standard
-/// input — matching how Asciidoctor labels the source of a diagnostic.
+/// base name, or the conventional `<stdin>` when the document was read from
+/// standard input — matching how Asciidoctor labels the source of a diagnostic.
 fn warning_document_name(input: Option<&Path>) -> String {
     match input {
-        Some(path) => path.display().to_string(),
+        Some(path) => path
+            .file_name()
+            .map(Path::new)
+            .unwrap_or(path)
+            .display()
+            .to_string(),
         None => "<stdin>".to_string(),
     }
 }
@@ -1763,8 +1770,8 @@ fn output_dir(path: &Path) -> PathBuf {
 /// input fallback yields to an explicit `-a docdir=…`, which Asciidoctor treats
 /// as a second way to anchor a piped document's relative includes and which the
 /// library honors on its own; forcing the current directory here would mask it.
-/// In every case the input file (when there is one) is recorded so its
-/// top-level `include::` directives resolve against its own directory.
+/// In every case the input file (when there is one) is recorded, which names
+/// the document.
 ///
 /// # Errors
 ///
@@ -2307,8 +2314,8 @@ impl WarningReporter {
 /// inside include-expanded content that never appears in the document source —
 /// names its file and line directly. Otherwise the warning's source span is
 /// resolved through the document's source map: an `include::`d file reports
-/// that file's name, and the root document (which the map leaves unnamed)
-/// reports `doc_name` — the input path, or `<stdin>`.
+/// that file's name, and the root document reports its base name, or
+/// `<stdin>`. `doc_name` stands in for a location the map leaves unnamed.
 fn warning_location(document: &Document, warning: &Warning<'_>, doc_name: &str) -> (String, usize) {
     if let Some(SourceLine { file, line, .. }) = &warning.origin {
         let file = file.clone().unwrap_or_else(|| doc_name.to_string());

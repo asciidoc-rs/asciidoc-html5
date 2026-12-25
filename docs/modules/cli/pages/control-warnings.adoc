@@ -24,7 +24,7 @@ error while the HTML goes to standard output:
  $ printf '1. first\n3. third\n' | adoc -o -
 
 The warning names the source (`<stdin>` for piped input, or the input file's
-path), the line, and what was found:
+name), the line, and what was found:
 
  adoc: WARNING: <stdin>: line 2: list item index: expected 2, got 3
 

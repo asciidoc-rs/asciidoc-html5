@@ -387,12 +387,7 @@ fn the_input_file_decides_its_attributes() {
     let file = dir.join("test.adoc");
     let html =
         convert_file_with(&file, &given(Options::new()).embedded(true)).expect("a readable file");
-    let real = dir.canonicalize().expect("an existing directory");
-    let expected = format!(
-        "<p>test.adoc {} {}</p>",
-        real.join("test.adoc").display(),
-        real.display()
-    );
+    let expected = format!("<p>test.adoc {} {}</p>", file.display(), dir.display());
     let _ = std::fs::remove_dir_all(&dir);
     assert_has(&html, &expected);
 
