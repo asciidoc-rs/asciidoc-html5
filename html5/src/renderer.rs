@@ -7184,6 +7184,10 @@ mod tests {
 
     #[test]
     fn description_list_accepts_a_named_style() {
+        // Compare only the content: the footer holds the current time, which
+        // can differ between two conversions.
+        let convert = |source: &str| content(&convert(source));
+
         for style in ["horizontal", "qanda", "glossary"] {
             let named = convert(&format!("[style={style}]\nCPU:: brain"));
             assert_eq!(named, convert(&format!("[{style}]\nCPU:: brain")));
