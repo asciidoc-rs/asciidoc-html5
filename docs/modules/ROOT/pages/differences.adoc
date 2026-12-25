@@ -56,3 +56,6 @@ treats it.
 * `stem`, `docinfo` and `icons` have a default value if the document sets them
 without one, so that `\{stem}` gives `asciimath`. In Asciidoctor they are empty.
 * An empty `toc-class` counts as unset.
+* With `copycss`, a `stylesdir` that a document sets with a `&`, `<` or `>` in it
+names the directory of the copied stylesheet as it is, so that the link works.
+Asciidoctor writes `+&amp;+` into the name of the directory.

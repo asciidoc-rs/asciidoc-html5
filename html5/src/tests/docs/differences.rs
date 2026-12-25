@@ -1,10 +1,12 @@
 //! Coverage of this crate's *Differences from Asciidoctor* documentation page:
 //! each difference it lists is one that the output shows.
 
+use std::path::{Path, PathBuf};
+
 use crate::{
-    convert, convert_file_with, convert_with,
+    convert, convert_file_with, convert_with, convert_with_writer,
     tests::{assert_html::assert_css, sdd::*},
-    Options, SafeMode,
+    AssetWriter, Options, SafeMode,
 };
 
 track_file!("docs/modules/ROOT/pages/differences.adoc");
@@ -138,6 +140,9 @@ treats it.
 * `stem`, `docinfo` and `icons` have a default value if the document sets them
 without one, so that `\{stem}` gives `asciimath`. In Asciidoctor they are empty.
 * An empty `toc-class` counts as unset.
+* With `copycss`, a `stylesdir` that a document sets with a `&`, `<` or `>` in it
+names the directory of the copied stylesheet as it is, so that the link works.
+Asciidoctor writes `+&amp;+` into the name of the directory.
 "#
     );
 
@@ -167,4 +172,25 @@ without one, so that `\{stem}` gives `asciimath`. In Asciidoctor they are empty.
 
     let html = page("= T\n:toc:\n:toc-class:\n\n== S");
     assert!(html.contains("<div id=\"toc\" class=\"toc\">"));
+
+    // The path of each asset that a conversion writes.
+    #[derive(Default)]
+    struct Paths(Vec<PathBuf>);
+
+    impl AssetWriter for Paths {
+        fn write_asset(&mut self, path: &Path, _contents: &[u8]) -> std::io::Result<()> {
+            self.0.push(path.to_path_buf());
+            Ok(())
+        }
+    }
+
+    let mut paths = Paths::default();
+    let html = convert_with_writer(
+        "= T\n:linkcss:\n:copycss:\n:stylesdir: a&b",
+        &Options::new().standalone(true).safe_mode(SafeMode::Safe),
+        &mut paths,
+    )
+    .expect("a conversion");
+    assert!(html.contains("href=\"a&amp;b/asciidoctor.css\""));
+    assert_eq!(paths.0, [Path::new("a&b/asciidoctor.css")]);
 }
