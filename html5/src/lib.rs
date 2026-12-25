@@ -545,7 +545,9 @@ pub fn load_file_with<P: AsRef<Path>>(path: P, options: &Options) -> io::Result<
 /// For the same reason, this cannot tell what default the API gave to an
 /// attribute that the document changes only in its body (see
 /// [`Options::attribute_default`]). Such an attribute has no value until the
-/// body sets it. [`convert_document_with`] takes the default from its
+/// body sets it. Nor can it tell a bare `:asset-uri-scheme:` in the header from
+/// a scheme that the API locks to `https`, so it uses `https` for both.
+/// [`convert_document_with`] takes the default and the lock from its
 /// [`Options`].
 ///
 /// [`InlineRenderer`]: asciidoc_parser::parser::InlineRenderer
