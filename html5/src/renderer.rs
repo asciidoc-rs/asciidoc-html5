@@ -30,7 +30,7 @@
 use std::{borrow::Cow, collections::HashSet, path::PathBuf};
 
 use asciidoc_parser::{
-    attributes::Attrlist,
+    attributes::{Attrlist, ElementAttribute},
     blocks::{
         AdmonitionBlock, Block, Break, BreakType, ColumnStyle, CompoundDelimitedContext,
         ContentModel, FindBlocks, Frame, Grid, HorizontalAlignment, IsBlock, ListBlock, ListItem,
@@ -145,7 +145,19 @@ impl Highlighter {
 /// comment, so it is kept and rendered as an empty `<p></p>`, matching
 /// Asciidoctor.
 fn renders_nothing(block: &Block<'_>) -> bool {
-    if block.resolved_context().as_ref() == "comment" || block.declared_style() == Some("comment") {
+    // The `comment` style has a meaning only on a paragraph or an open block.
+    // On any other block, Asciidoctor ignores it and renders the content.
+    let is_comment = match block {
+        Block::RawDelimited(_) => block.raw_context().as_ref() == "comment",
+        Block::Simple(_) => block.declared_style() == Some("comment"),
+        Block::CompoundDelimited(compound) => {
+            compound.context_kind() == CompoundDelimitedContext::Open
+                && block.declared_style() == Some("comment")
+        }
+        _ => false,
+    };
+
+    if is_comment {
         return true;
     }
 
@@ -365,53 +377,6 @@ fn max_width_style(attributes: &Attributes<'_>) -> String {
 
         InterpretedValue::Set => " style=\"max-width: ;\"".to_string(),
         InterpretedValue::Unset => String::new(),
-    }
-}
-
-/// Asciidoctor's default `alt` for an image whose macro carries none: the
-/// target's basename (its final path segment, without extension) with each `_`
-/// and `-` turned into a space. Mirrors the `basename(target.tr('_-', ' '))`
-/// derivation the parser uses for inline images.
-fn default_alt(target: &str) -> String {
-    let spaced = target.replace(['_', '-'], " ");
-
-    let last_segment = spaced.rsplit(['/', '\\']).next().unwrap_or(&spaced);
-
-    // Drop the extension (the text after the final `.`), matching Rust's
-    // `Path::file_stem`: a leading-dot-only name keeps its text.
-    match last_segment.rfind('.') {
-        Some(dot) if dot > 0 => last_segment[..dot].to_string(),
-        _ => last_segment.to_string(),
-    }
-}
-
-/// The substituted `alt` text for a block image, matching Asciidoctor's
-/// `AbstractBlock#alt`. An *explicit* alt (from the macro, or the block
-/// attribute line's style) has both the special-character and replacement
-/// substitutions applied, so `A tiger's "roar"` becomes
-/// `A tiger&#8217;s "roar"`; an auto-generated alt (derived from the target's
-/// basename) has only the special-character substitution applied. The `"` in
-/// the result is left as-is here — the caller attribute-encodes it when the
-/// value lands in an `alt="…"` attribute (Asciidoctor's
-/// `encode_attribute_value`), but leaves it raw inside a `<span class="alt">`.
-fn subbed_alt(explicit: Option<&str>, target: &str) -> String {
-    let parser = Parser::default();
-
-    match explicit {
-        Some(text) => {
-            let group = SubstitutionGroup::Custom(vec![
-                SubstitutionStep::SpecialCharacters,
-                SubstitutionStep::CharacterReplacements,
-            ]);
-
-            parser.apply_substitutions(text, &group)
-        }
-
-        None => {
-            let group = SubstitutionGroup::Custom(vec![SubstitutionStep::SpecialCharacters]);
-
-            parser.apply_substitutions(&default_alt(target), &group)
-        }
     }
 }
 
@@ -761,46 +726,44 @@ fn media_uri(target: &str, imagesdir: &str) -> String {
     let target = target.replace('\\', "/");
     let dir = imagesdir.replace('\\', "/");
 
-    // A URI asset directory (e.g. an `imagesdir` set to `https://cdn/images`)
-    // joins into a URI reference and is returned as-is rather than run through
-    // the segment normalization below, which would collapse the `//` in the
-    // scheme into `https:/…`. This mirrors Asciidoctor's `web_path`, which
-    // lifts the URI prefix off before normalizing and restores it after. A
-    // relative target joins under the URI; a web-absolute one still ignores
-    // it (below).
-    if !dir.is_empty() && !target.starts_with('/') && looks_like_uri(&dir) {
-        return format!("{}/{target}", dir.trim_end_matches('/')).replace(' ', "%20");
-    }
-
     let joined = if dir.is_empty() || target.starts_with('/') {
         target
+    } else if dir.ends_with('/') {
+        format!("{dir}{target}")
     } else {
-        format!("{}/{}", dir.trim_end_matches('/'), target)
+        format!("{dir}/{target}")
     };
+
+    // A URI asset directory (e.g. an `imagesdir` set to `https://cdn/images`)
+    // makes the joined path a URI. Its prefix is lifted off before the segments
+    // are resolved and restored after, the way `web_path` does it.
+    let (uri_prefix, path) = joined.split_at(uri_prefix_len(&joined));
 
     // Partition off the root the way `web_path` does: `/…` (web root) and `./…`
     // keep their prefix, and every other relative path has *no* root prefix.
-    let (root, rest) = if let Some(rest) = joined.strip_prefix('/') {
+    let (root, rest) = if let Some(rest) = path.strip_prefix('/') {
         ("/", rest)
-    } else if let Some(rest) = joined.strip_prefix("./") {
+    } else if let Some(rest) = path.strip_prefix("./") {
         ("./", rest)
     } else {
-        ("", joined.as_str())
+        ("", path)
     };
 
+    // Empty segments are kept, so `//host/path` and `sub//a.png` survive. Only
+    // trailing ones are dropped, as Ruby's `String#split` does.
     let mut segments: Vec<&str> = Vec::new();
-    for segment in rest.split('/') {
+    for segment in rest.trim_end_matches('/').split('/') {
         match segment {
-            "" | "." => {}
+            "." => {}
             ".." => match segments.last() {
-                // Pop the previous real segment.
+                // Pop the previous segment.
                 Some(&last) if last != ".." => {
                     segments.pop();
                 }
 
                 // A leading `..` at the web root has nowhere to go; drop it.
                 // Below the root, it is kept as a relative step.
-                _ if root == "/" => {}
+                None if root == "/" => {}
                 _ => segments.push(".."),
             },
             other => segments.push(other),
@@ -808,7 +771,25 @@ fn media_uri(target: &str, imagesdir: &str) -> String {
     }
 
     // Spaces in the resolved path are percent-encoded, matching `web_path`.
-    format!("{root}{}", segments.join("/")).replace(' ', "%20")
+    let resolved = format!("{root}{}", segments.join("/")).replace(' ', "%20");
+    format!("{uri_prefix}{resolved}")
+}
+
+/// The length of the URI prefix that `value` starts with (its scheme, colon,
+/// and up to two slashes), or 0 when it is not a URI. This is the text that
+/// Asciidoctor's `UriSniffRx` matches.
+fn uri_prefix_len(value: &str) -> usize {
+    if !looks_like_uri(value) {
+        return 0;
+    }
+
+    let after_colon = value.find(':').map_or(0, |colon| colon + 1);
+    let slashes = value[after_colon..]
+        .bytes()
+        .take(2)
+        .take_while(|&b| b == b'/')
+        .count();
+    after_colon + slashes
 }
 
 /// Whether `path`'s final segment carries a file extension, mirroring
@@ -894,10 +875,58 @@ fn class_list(base: &str, roles: &[&str]) -> String {
     classes
 }
 
+/// The attributes in effect on a block macro: its own list merged with the
+/// attribute line above it, where the macro's own list wins.
+///
+/// Asciidoctor parses both into one set. The position of an entry has a meaning
+/// only in the macro's own list, so from the line above only named attributes
+/// and options count.
+struct MediaAttrs<'a> {
+    block: &'a Block<'a>,
+    macro_attrs: &'a Attrlist<'a>,
+}
+
+impl<'a> MediaAttrs<'a> {
+    fn new(block: &'a Block<'a>, macro_attrs: &'a Attrlist<'a>) -> Self {
+        Self { block, macro_attrs }
+    }
+
+    /// The value of the attribute `name`.
+    fn named(&self, name: &str) -> Option<&'a str> {
+        self.macro_attrs
+            .named_attribute(name)
+            .or_else(|| self.above(name))
+            .map(|attr| attr.value())
+    }
+
+    /// The value of the attribute `name`, which the macro's own list can also
+    /// give as its entry at `position` (1-based).
+    fn positional(&self, name: &str, position: usize) -> Option<&'a str> {
+        self.macro_attrs
+            .named_or_positional_attribute(name, position)
+            .or_else(|| self.above(name))
+            .map(|attr| attr.value())
+    }
+
+    /// Whether either list has the option `name`.
+    fn has_option(&self, name: &str) -> bool {
+        self.macro_attrs.has_option(name)
+            || self
+                .block
+                .attrlist()
+                .is_some_and(|above| above.has_option(name))
+    }
+
+    /// The attribute `name` on the line above the macro.
+    fn above(&self, name: &str) -> Option<&'a ElementAttribute<'a>> {
+        self.block.attrlist()?.named_attribute(name)
+    }
+}
+
 /// The boolean-attribute fragment ` <name>` when the block carries `<option>`,
 /// else empty — Asciidoctor's `append_boolean_attribute` for the default
 /// (non-XML) HTML5 backend, gated on a block option.
-fn boolean_option(attrs: &Attrlist<'_>, option: &str, name: &str) -> String {
+fn boolean_option(attrs: &MediaAttrs<'_>, option: &str, name: &str) -> String {
     if attrs.has_option(option) {
         format!(" {name}")
     } else {
@@ -907,7 +936,7 @@ fn boolean_option(attrs: &Attrlist<'_>, option: &str, name: &str) -> String {
 
 /// The ` controls` boolean attribute a `<video>`/`<audio>` carries unless the
 /// `nocontrols` option suppresses it.
-fn controls_option(attrs: &Attrlist<'_>) -> String {
+fn controls_option(attrs: &MediaAttrs<'_>) -> String {
     if attrs.has_option("nocontrols") {
         String::new()
     } else {
@@ -917,7 +946,7 @@ fn controls_option(attrs: &Attrlist<'_>) -> String {
 
 /// A hosted-embed query fragment (`param`, an already-formed `&amp;key=value`)
 /// when the block carries `<option>`, else empty.
-fn flag_param(attrs: &Attrlist<'_>, option: &str, param: &str) -> String {
+fn flag_param(attrs: &MediaAttrs<'_>, option: &str, param: &str) -> String {
     if attrs.has_option(option) {
         param.to_string()
     } else {
@@ -937,7 +966,7 @@ fn join_query(params: &[String]) -> String {
 
 /// The ` allowfullscreen` boolean attribute a hosted embed carries unless the
 /// `nofullscreen` option suppresses it.
-fn allowfullscreen_attr(attrs: &Attrlist<'_>) -> String {
+fn allowfullscreen_attr(attrs: &MediaAttrs<'_>) -> String {
     if attrs.has_option("nofullscreen") {
         String::new()
     } else {
@@ -1091,8 +1120,8 @@ fn dlist_col(width: Option<&str>) -> String {
 
 /// Parses the leading integer of `value`, matching Ruby's `String#to_i`: an
 /// optional sign followed by ASCII digits, with any trailing text ignored, and
-/// `0` when no digits lead the string. This is how Asciidoctor coerces the
-/// `tabsize` and `indent` attributes.
+/// `0` when no digits lead the string. This is how Asciidoctor coerces
+/// numeric attributes such as `toclevels`.
 pub(crate) fn ruby_to_i(value: &str) -> i64 {
     let value = value.trim_start();
     let (sign, digits) = match value.strip_prefix('-') {
@@ -1120,69 +1149,6 @@ fn leading_whitespace_len(line: &str) -> usize {
         .count()
 }
 
-/// Expands the tabs in one verbatim line to spaces on `tab_size`-column tab
-/// stops, a direct port of the tab-expansion arm of Asciidoctor's
-/// `Parser.adjust_indentation!`. `full_tab_space` is `tab_size` spaces, reused
-/// across lines by the caller.
-fn expand_tabs(line: &str, tab_size: usize, full_tab_space: &str) -> String {
-    if line.is_empty() || !line.contains('\t') {
-        return line.to_string();
-    }
-
-    // A run of leading tabs expands directly to whole tab widths.
-    let mut line = line.to_string();
-    if line.starts_with('\t') {
-        let leading_tabs = line.bytes().take_while(|&b| b == b'\t').count();
-        line = format!(
-            "{}{}",
-            full_tab_space.repeat(leading_tabs),
-            &line[leading_tabs..]
-        );
-    }
-
-    // If that cleared every tab, the line is done; otherwise embedded tabs
-    // remain for the per-stop loop below.
-    if !line.contains('\t') {
-        return line;
-    }
-
-    // Remaining tabs advance to the next tab stop, tracking how many spaces
-    // have been added so each stop is measured against the output column.
-    let mut spaces_added = 0usize;
-    let mut result = String::new();
-    for (idx, c) in line.chars().enumerate() {
-        if c == '\t' {
-            let offset = idx + spaces_added;
-            if offset.is_multiple_of(tab_size) {
-                spaces_added += tab_size - 1;
-                result.push_str(full_tab_space);
-            } else {
-                let spaces = tab_size - (offset % tab_size);
-                if spaces != 1 {
-                    spaces_added += spaces - 1;
-                }
-                result.push_str(&" ".repeat(spaces));
-            }
-        } else {
-            result.push(c);
-        }
-    }
-
-    result
-}
-
-/// The largest `indent` margin or `tabsize` this crate acts on when it
-/// reindents an implicit literal paragraph. These values come from
-/// document-supplied attributes, so an absurd one (e.g.
-/// `[indent=999999999999]`) would otherwise drive an unbounded space
-/// allocation, aborting the process on untrusted input.
-///
-/// This matches the limit asciidoc-parser applies when it adjusts every other
-/// verbatim block, so all verbatim shapes clamp alike. Like the parser's, it is
-/// a deliberate divergence from Asciidoctor (which bounds neither) that leaves
-/// every realistic document byte-identical.
-const MAX_INDENT_WIDTH: i64 = 256;
-
 /// Restores the original leading indentation of an *implicit* literal
 /// paragraph's content `lines` from its raw source span.
 ///
@@ -1191,7 +1157,7 @@ const MAX_INDENT_WIDTH: i64 = 256;
 /// renderer sees it (via `rendered_content`). Asciidoctor instead removes
 /// only the *common* (minimum) indent, so an over-indented first line keeps the
 /// extra. Re-applying each source line's true leading whitespace here lets the
-/// common-indent removal in [`adjust_indentation`] reproduce that (#168).
+/// common-indent removal in [`remove_common_indent`] reproduce that (#168).
 ///
 /// The block's raw span may carry leading metadata lines (a `.title`, an
 /// `[[anchor]]`, or an `[attrlist]`) ahead of the content, so the content lines
@@ -1235,7 +1201,7 @@ fn is_line_comment(line: &str) -> bool {
 
 /// The common (minimum) leading-whitespace length shared by `lines`, or `None`
 /// when any non-empty line is flush left (indent 0) or `lines` is empty — a
-/// port of the block-indent scan in [`adjust_indentation`] /
+/// port of the block-indent scan in Asciidoctor's
 /// `Parser.adjust_indentation!`. A `None` result means no indent is removed.
 fn common_leading_indent(lines: &[&str]) -> Option<usize> {
     let mut block_indent: Option<usize> = None;
@@ -1362,66 +1328,39 @@ fn list_principal_content<'src>(block: &'src Block<'src>, item_line: usize) -> C
     Cow::Owned(lines.join("\n"))
 }
 
-/// Reindents a verbatim block's `lines` in place, a port of Asciidoctor's
-/// `Parser.adjust_indentation!`: it expands tabs (when `tab_size` is positive
-/// and a tab is present), then — unless `indent_size` is negative — removes the
-/// common block indent and re-adds `indent_size` spaces of margin. Empty lines
-/// are left untouched throughout.
-fn adjust_indentation(lines: &mut [String], indent_size: i64, tab_size: i64) {
-    if lines.is_empty() {
+/// Removes the common indent from `lines` in place, as Asciidoctor's
+/// `Parser.adjust_indentation!` does when it is given no `indent` or `tabsize`.
+fn remove_common_indent(lines: &mut [String]) {
+    let borrowed: Vec<&str> = lines.iter().map(String::as_str).collect();
+    let Some(indent) = common_leading_indent(&borrowed) else {
         return;
+    };
+
+    for line in lines.iter_mut().filter(|line| !line.is_empty()) {
+        line.drain(..indent);
     }
+}
 
-    // Clamp the document-supplied sizes so they cannot drive an unbounded
-    // allocation (see [`MAX_INDENT_WIDTH`]). `min` preserves a negative
-    // `indent_size`, which is the "leave indentation as-is" sentinel.
-    let indent_size = indent_size.min(MAX_INDENT_WIDTH);
-    let tab_size = tab_size.min(MAX_INDENT_WIDTH);
+/// Splits the attribution line (`-- Who, What`) that ends a quoted paragraph or
+/// a Markdown-style blockquote into its attribution and citation, with the
+/// spaces around each kept.
+fn attribution_line_parts(source: &str) -> (&str, Option<&str>) {
+    let line = source.trim_end().lines().next_back().unwrap_or_default();
+    let line = line.strip_prefix("> ").unwrap_or(line);
+    let credit = line.strip_prefix("-- ").unwrap_or_default();
 
-    if tab_size > 0 && lines.iter().any(|line| line.contains('\t')) {
-        let full_tab_space = " ".repeat(tab_size as usize);
-        for line in lines.iter_mut() {
-            *line = expand_tabs(line, tab_size as usize, &full_tab_space);
-        }
+    match credit.split_once(", ") {
+        Some((attribution, citetitle)) => (attribution, Some(citetitle)),
+        None => (credit, None),
     }
+}
 
-    // A negative indent preserves the existing indentation.
-    if indent_size < 0 {
-        return;
-    }
-
-    // The block indent is the smallest indent over the non-empty lines; a line
-    // flush against the margin (indent 0) means there is nothing to remove.
-    let mut block_indent: Option<usize> = None;
-    for line in lines.iter() {
-        if line.is_empty() {
-            continue;
-        }
-
-        let line_indent = leading_whitespace_len(line);
-        if line_indent == 0 {
-            block_indent = None;
-            break;
-        }
-
-        block_indent = Some(match block_indent {
-            Some(current) if current < line_indent => current,
-            _ => line_indent,
-        });
-    }
-
-    let margin = " ".repeat(indent_size.max(0) as usize);
-    for line in lines.iter_mut() {
-        if line.is_empty() {
-            continue;
-        }
-
-        let body = match block_indent {
-            Some(indent) => &line[indent..],
-            None => line.as_str(),
-        };
-        *line = format!("{margin}{body}");
-    }
+/// Puts the leading and trailing spaces of `raw` around `text`.
+fn with_surrounding_spaces(text: &str, raw: &str) -> String {
+    let rest = raw.trim_start_matches(' ');
+    let leading = &raw[..raw.len() - rest.len()];
+    let trailing = &rest[rest.trim_end_matches(' ').len()..];
+    format!("{leading}{text}{trailing}")
 }
 
 /// Strips leading and trailing blank lines from a verbatim (or raw) block's
@@ -2107,7 +2046,7 @@ impl<'a> Renderer<'a> {
         }
 
         self.line(&format!("<div id=\"content\"{max_width}>"));
-        self.blocks(document.child_blocks());
+        self.content(document.child_blocks());
         self.line("</div>");
 
         // The footnotes block sits between the content and the footer, matching
@@ -2785,6 +2724,17 @@ impl<'a> Renderer<'a> {
         }
     }
 
+    /// Emits a container's content. Asciidoctor's templates give it a line of
+    /// its own, so a container whose blocks emit nothing gets an empty line.
+    fn content<'src>(&mut self, blocks: impl Iterator<Item = &'src Block<'src>>) {
+        let start = self.out.len();
+        self.blocks(blocks);
+
+        if self.out.len() == start {
+            self.line("");
+        }
+    }
+
     /// The dispatch point: routes one block to the matching renderer.
     fn block<'src>(&mut self, block: &'src Block<'src>) {
         if let Block::DocumentAttribute(entry) = block {
@@ -3068,12 +3018,12 @@ impl<'a> Renderer<'a> {
                 // `data-lang`, no class) and, for a `linenums` block, appends
                 // ` linenums` (or ` linenums:<start>`) after the `highlight`
                 // classes.
-                let linenums = if block.has_option("linenums") {
-                    match block
-                        .attrlist()
-                        .and_then(|attrlist| attrlist.named_attribute("start"))
-                        .map(|attr| attr.value())
-                    {
+                //
+                // The parser records a request for line numbers as a named
+                // `linenums` attribute, however it was written.
+                let named = |name: &str| block.attrlist()?.named_attribute(name);
+                let linenums = if named("linenums").is_some() {
+                    match named("start").map(|attr| attr.value()) {
                         Some(start) => format!(" linenums:{}", escape_attribute(start)),
                         None => " linenums".to_string(),
                     }
@@ -3191,23 +3141,8 @@ impl<'a> Renderer<'a> {
         if is_implicit_literal_paragraph {
             restore_literal_paragraph_indent(&mut lines, block.span().data());
 
-            // A block-level `tabsize` overrides the document one. An `indent`
-            // attribute sets the margin; without one the common indent is
-            // simply removed (indent 0).
-            let tab_size = block
-                .attrlist()
-                .and_then(|attrlist| attrlist.named_attribute("tabsize"))
-                .map(|attr| ruby_to_i(attr.value()))
-                .unwrap_or_else(|| {
-                    ruby_to_i(&self.parse_attributes.text("tabsize").unwrap_or_default())
-                });
-
-            let indent_size = block
-                .attrlist()
-                .and_then(|attrlist| attrlist.named_attribute("indent"))
-                .map_or(0, |attr| ruby_to_i(attr.value()));
-
-            adjust_indentation(&mut lines, indent_size, tab_size);
+            // Asciidoctor ignores `indent` and `tabsize` here.
+            remove_common_indent(&mut lines);
         }
 
         strip_surrounding_blank_lines(&mut lines);
@@ -3235,7 +3170,22 @@ impl<'a> Renderer<'a> {
     /// class="content">…</div></div>`. Used for the `--` delimited form and for
     /// a paragraph carrying the `[open]` style.
     fn open_block<'src>(&mut self, block: &'src Block<'src>) {
-        self.open_block_wrapper(block, "openblock");
+        // A style other than `open` itself joins the class. It is the whole
+        // first positional when that has a space, which rules out shorthand.
+        let style = block
+            .attrlist()
+            .and_then(|attrlist| attrlist.nth_attribute(1))
+            .and_then(|attr| match attr.value() {
+                value if value.contains(' ') => Some(value),
+                _ => attr.block_style(),
+            })
+            .filter(|style| *style != "open");
+        let base_class = match style {
+            Some(style) => format!("openblock {}", escape_attribute(style)),
+            None => "openblock".to_string(),
+        };
+
+        self.open_block_wrapper(block, &base_class);
         self.block_title(block);
         self.line("<div class=\"content\">");
         self.wrapped_content(block);
@@ -3329,7 +3279,7 @@ impl<'a> Renderer<'a> {
             }
         }
 
-        self.attribution(quote);
+        self.attribution(block, quote);
         self.line("</div>");
     }
 
@@ -3354,9 +3304,36 @@ impl<'a> Renderer<'a> {
 
     /// The `<div class="attribution">` footer of a quote or verse block,
     /// emitted only when an attribution or citation title is present.
-    fn attribution(&mut self, quote: &QuoteBlock<'_>) {
-        let attribution = quote.attribution();
-        let citetitle = quote.citetitle();
+    ///
+    /// Asciidoctor counts an empty value (`[quote,""]`) as present, and keeps
+    /// the extra spaces around the parts of a `-- Who,  What` line. The parser
+    /// drops both, so they are read from the source here.
+    fn attribution<'src>(&mut self, block: &'src Block<'src>, quote: &'src QuoteBlock<'src>) {
+        let from_attrlist = |name: &str, position: usize| {
+            let attrlist = block.attrlist()?;
+            attrlist
+                .nth_attribute(position)
+                .or_else(|| attrlist.named_attribute(name))
+                .map(|attr| attr.value())
+        };
+        let from_line = attribution_line_parts(block.span().data());
+
+        let resolve = |parsed: Option<&'src str>, name: &str, position: usize| match parsed {
+            Some(parsed) if from_attrlist(name, position).is_none() => {
+                let raw = match position {
+                    2 => from_line.0,
+                    _ => from_line.1.unwrap_or_default(),
+                };
+                Some(with_surrounding_spaces(parsed, raw))
+            }
+            Some(parsed) => Some(parsed.to_string()),
+            None => from_attrlist(name, position)
+                .filter(|value| value.is_empty())
+                .map(str::to_string),
+        };
+        let attribution = resolve(quote.attribution(), "attribution", 2);
+        let citetitle = resolve(quote.citetitle(), "citetitle", 3);
+
         if attribution.is_none() && citetitle.is_none() {
             return;
         }
@@ -4239,7 +4216,7 @@ impl<'a> Renderer<'a> {
     /// `<p>`), matching Asciidoctor.
     fn wrapped_content<'src>(&mut self, block: &'src Block<'src>) {
         if block.content_model() == ContentModel::Compound {
-            self.blocks(block.child_blocks());
+            self.content(block.child_blocks());
         } else {
             let content = block.rendered_content().unwrap_or_default();
             self.line(content);
@@ -4292,7 +4269,7 @@ impl<'a> Renderer<'a> {
                 class_attribute("sect0", &block.roles()),
                 source_line_attribute(self.source_line(block))
             ));
-            self.blocks(block.child_blocks());
+            self.content(block.child_blocks());
             return;
         }
 
@@ -4308,10 +4285,10 @@ impl<'a> Renderer<'a> {
 
         if level == 1 {
             self.line("<div class=\"sectionbody\">");
-            self.blocks(block.child_blocks());
+            self.content(block.child_blocks());
             self.line("</div>");
         } else {
-            self.blocks(block.child_blocks());
+            self.content(block.child_blocks());
         }
 
         self.line("</div>");
@@ -4390,7 +4367,7 @@ impl<'a> Renderer<'a> {
             source_line_attribute(self.source_line(block))
         ));
         self.line("<div class=\"sectionbody\">");
-        self.blocks(block.child_blocks());
+        self.content(block.child_blocks());
         self.line("</div>");
 
         // A `preamble`-placed TOC follows the preamble's `sectionbody`, still
@@ -4414,12 +4391,13 @@ impl<'a> Renderer<'a> {
     /// `toc-placement` is not `macro`, or there are no sections to list — the
     /// macro emits Asciidoctor's `<!-- toc disabled -->` placeholder instead.
     fn toc_macro<'src>(&mut self, block: &'src Block<'src>, toc: &'src TocBlock<'src>) {
-        // The macro's `levels` attribute overrides `toclevels` for this TOC
-        // only.
+        // The macro's `levels` attribute (or one on the line above it)
+        // overrides `toclevels` for this TOC only.
         let macro_levels = toc
             .macro_attrlist()
             .named_attribute("levels")
-            .and_then(|attr| attr.value().trim().parse::<usize>().ok());
+            .or_else(|| block.attrlist()?.named_attribute("levels"))
+            .map(|attr| usize::try_from(ruby_to_i(attr.value())).unwrap_or_default());
 
         // The macro renders a TOC only when this document defers to it. The
         // outline and the default title/class come from the top-level
@@ -4614,28 +4592,7 @@ impl<'a> Renderer<'a> {
     /// is not yet promoted to the figure caption (the parser surfaces it
     /// only as a macro attribute); use the `.Title` block line.
     fn image<'src>(&mut self, block: &'src Block<'src>, media: &'src MediaBlock<'src>) {
-        let macro_attrs = media.macro_attrlist();
-
-        // Asciidoctor merges the block attribute line and the macro's own
-        // attribute list into one set, with the macro list winning. Named
-        // lookups therefore try the macro list first and fall back to the block
-        // list; the positional `alt`/`width`/`height` live only in the macro
-        // list (the block line has no positional slots), so those fall back to
-        // a same-named attribute there.
-        let named = |name: &str| -> Option<&str> {
-            macro_attrs
-                .named_attribute(name)
-                .or_else(|| block.attrlist().and_then(|a| a.named_attribute(name)))
-                .map(|attr| attr.value())
-        };
-
-        let positional = |name: &str, n: usize| -> Option<&str> {
-            macro_attrs
-                .named_or_positional_attribute(name, n)
-                .or_else(|| block.attrlist().and_then(|a| a.named_attribute(name)))
-                .map(|attr| attr.value())
-        };
-
+        let attrs = MediaAttrs::new(block, media.macro_attrlist());
         let target = media.resolved_target();
         let src = self.image_uri(target, &self.imagesdir());
 
@@ -4644,23 +4601,22 @@ impl<'a> Renderer<'a> {
         // failing that, the block attribute line's *style* (its first
         // positional, e.g. `[Tiger]`) stands in as the alt; failing
         // that, the alt is auto-derived from the target's basename.
-        // [`subbed_alt`] applies the special-character (and,
-        // for an explicit alt, replacement) substitutions; `alt_attr`
+        // The parser resolves all of that and applies the special-character
+        // (and, for an explicit alt, replacement) substitutions; `alt_attr`
         // additionally attribute-encodes the `"` for use inside `alt="…"`,
         // while `alt_span` stays raw for a `<span class="alt">`
         // (matching Asciidoctor's `encode_attribute_value node.alt` vs.
         // bare `node.alt`).
-        let explicit_alt = positional("alt", 1).or_else(|| block.declared_style());
-        let alt_span = subbed_alt(explicit_alt, target);
+        let alt_span = media.alt().unwrap_or_default();
         let alt_attr = alt_span.replace('"', "&quot;");
 
         let mut dimensions = String::new();
 
-        if let Some(width) = positional("width", 2) {
+        if let Some(width) = attrs.positional("width", 2) {
             dimensions.push_str(&format!(" width=\"{}\"", escape_attribute(width)));
         }
 
-        if let Some(height) = positional("height", 3) {
+        if let Some(height) = attrs.positional("height", 3) {
             dimensions.push_str(&format!(" height=\"{}\"", escape_attribute(height)));
         }
 
@@ -4686,14 +4642,10 @@ impl<'a> Renderer<'a> {
         // SVG, and an uppercase `.SVG` is *not* matched. Both are
         // verified to match Asciidoctor 2.0.26, so they are kept rather
         // than "corrected".
-        let is_svg = named("format") == Some("svg") || target.contains(".svg");
+        let is_svg = attrs.named("format") == Some("svg") || target.contains(".svg");
 
-        let has_option = |name: &str| {
-            macro_attrs.has_option(name) || block.attrlist().is_some_and(|a| a.has_option(name))
-        };
-
-        let inline = has_option("inline");
-        let interactive = has_option("interactive");
+        let inline = attrs.has_option("inline");
+        let interactive = attrs.has_option("interactive");
 
         let mut img = if is_svg && self.svg_below_secure && inline {
             // Embed the SVG file's contents as an `<svg>`. The file is read
@@ -4706,15 +4658,15 @@ impl<'a> Renderer<'a> {
             // text — raw, as Asciidoctor emits it.
             self.inline_svg(
                 &media_uri(target, &self.imagesdir()),
-                positional("width", 2),
-                positional("height", 3),
+                attrs.positional("width", 2),
+                attrs.positional("height", 3),
             )
             .unwrap_or_else(|| format!("<span class=\"alt\">{alt_span}</span>"))
         } else if is_svg && self.svg_below_secure && interactive {
             // The content nested inside the `<object>`, shown when a user agent
             // can't render it: a `fallback` image if one is supplied, otherwise
             // the alt text (emitted raw, as Asciidoctor does).
-            let fallback = match named("fallback") {
+            let fallback = match attrs.named("fallback") {
                 Some(fallback) => format!(
                     "<img src=\"{}\" alt=\"{alt_attr}\"{dimensions}>",
                     escape_attribute(&self.image_uri(fallback, &self.imagesdir())),
@@ -4738,11 +4690,11 @@ impl<'a> Renderer<'a> {
         // verbatim (Asciidoctor 2.0.26 does not resolve `link=self` to the
         // image's own `src`). Its `append_link_constraint_attrs` adds
         // `target`/`rel` from `window` and the `nofollow`/`noopener` options.
-        if let Some(link) = named("link") {
-            let window = named("window");
+        if let Some(link) = attrs.named("link") {
+            let window = attrs.named("window");
 
-            let nofollow = has_option("nofollow");
-            let noopener = has_option("noopener");
+            let nofollow = attrs.has_option("nofollow");
+            let noopener = attrs.has_option("noopener");
 
             img = format!(
                 "<a class=\"image\" href=\"{}\"{}>{img}</a>",
@@ -4757,12 +4709,12 @@ impl<'a> Renderer<'a> {
         // roles — see `media_roles`).
         let mut classes = String::from("imageblock");
 
-        if let Some(float) = named("float") {
+        if let Some(float) = attrs.named("float") {
             classes.push(' ');
             classes.push_str(&escape_attribute(float));
         }
 
-        if let Some(align) = named("align") {
+        if let Some(align) = attrs.named("align") {
             classes.push_str(&format!(" text-{}", escape_attribute(align)));
         }
 
@@ -4850,16 +4802,16 @@ impl<'a> Renderer<'a> {
     /// when the `poster` attribute names a hosted service, a `youtube`/`vimeo`
     /// `<iframe>` embed — a port of Asciidoctor's `convert_video`.
     fn video<'src>(&mut self, block: &'src Block<'src>, media: &'src MediaBlock<'src>) {
-        let attrs = media.macro_attrlist();
+        let attrs = &MediaAttrs::new(block, media.macro_attrlist());
 
         // The `float` and `text-<align>` classes sit between the base
         // `videoblock` class and any role(s).
         let mut classes = vec!["videoblock".to_string()];
-        if let Some(float) = attrs.named_attribute("float") {
-            classes.push(escape_attribute(float.value()));
+        if let Some(float) = attrs.named("float") {
+            classes.push(escape_attribute(float));
         }
-        if let Some(align) = attrs.named_attribute("align") {
-            classes.push(format!("text-{}", escape_attribute(align.value())));
+        if let Some(align) = attrs.named("align") {
+            classes.push(format!("text-{}", escape_attribute(align)));
         }
         for role in self.media_roles(block, media) {
             classes.push(escape_attribute(role));
@@ -4886,21 +4838,19 @@ impl<'a> Renderer<'a> {
 
         // `width`/`height` are shared by the self-hosted and embed forms
         // (positional 2 and 3, or named).
-        let width = attrs.named_or_positional_attribute("width", 2);
-        let height = attrs.named_or_positional_attribute("height", 3);
+        let width = attrs.positional("width", 2);
+        let height = attrs.positional("height", 3);
         let width_attr = width
-            .map(|w| format!(" width=\"{}\"", w.value()))
+            .map(|w| format!(" width=\"{}\"", w))
             .unwrap_or_default();
         let height_attr = height
-            .map(|h| format!(" height=\"{}\"", h.value()))
+            .map(|h| format!(" height=\"{}\"", h))
             .unwrap_or_default();
 
         // The `poster` attribute (positional 1, or named) selects the form: a
         // `vimeo`/`youtube` value is a hosted embed, anything else is a
         // self-hosted `<video>` whose poster image it supplies.
-        let poster = attrs
-            .named_or_positional_attribute("poster", 1)
-            .map(|p| p.value());
+        let poster = attrs.positional("poster", 1);
 
         match poster {
             Some("vimeo") => self.video_vimeo(media, attrs, &width_attr, &height_attr),
@@ -4919,7 +4869,7 @@ impl<'a> Renderer<'a> {
     fn video_self_hosted<'src>(
         &mut self,
         media: &'src MediaBlock<'src>,
-        attrs: &'src Attrlist<'src>,
+        attrs: &MediaAttrs<'src>,
         poster: Option<&str>,
         width_attr: &str,
         height_attr: &str,
@@ -4932,13 +4882,13 @@ impl<'a> Renderer<'a> {
             _ => String::new(),
         };
 
-        let preload_attr = match attrs.named_attribute("preload").map(|p| p.value()) {
+        let preload_attr = match attrs.named("preload") {
             Some(p) if !p.is_empty() => format!(" preload=\"{p}\""),
             _ => String::new(),
         };
 
-        let start = attrs.named_attribute("start").map(|a| a.value());
-        let end = attrs.named_attribute("end").map(|a| a.value());
+        let start = attrs.named("start");
+        let end = attrs.named("end");
         let time_anchor = Self::time_anchor(start, end);
 
         self.line(&format!(
@@ -4958,7 +4908,7 @@ impl<'a> Renderer<'a> {
     fn video_vimeo<'src>(
         &mut self,
         media: &'src MediaBlock<'src>,
-        attrs: &'src Attrlist<'src>,
+        attrs: &MediaAttrs<'src>,
         width_attr: &str,
         height_attr: &str,
     ) {
@@ -4968,7 +4918,7 @@ impl<'a> Renderer<'a> {
             Some((t, h)) => (t, Some(h)),
             None => (media.resolved_target(), None),
         };
-        let hash = hash.or_else(|| attrs.named_attribute("hash").map(|a| a.value()));
+        let hash = hash.or_else(|| attrs.named("hash"));
 
         // The query parameters, in Asciidoctor's order; the first present one
         // is introduced by `?` and the rest by `&amp;`.
@@ -4989,8 +4939,8 @@ impl<'a> Renderer<'a> {
 
         // The start time is a `#at=` fragment appended after the query.
         let start_anchor = attrs
-            .named_attribute("start")
-            .map(|s| format!("#at={}", s.value()))
+            .named("start")
+            .map(|s| format!("#at={}", s))
             .unwrap_or_default();
 
         self.line(&format!(
@@ -5005,7 +4955,7 @@ impl<'a> Renderer<'a> {
     fn video_youtube<'src>(
         &mut self,
         media: &'src MediaBlock<'src>,
-        attrs: &'src Attrlist<'src>,
+        attrs: &MediaAttrs<'src>,
         width_attr: &str,
         height_attr: &str,
     ) {
@@ -5014,8 +4964,8 @@ impl<'a> Renderer<'a> {
         // Every parameter after the leading `?rel=` is introduced by `&amp;`.
         let named_param = |name: &str, key: &str| {
             attrs
-                .named_attribute(name)
-                .map(|a| format!("&amp;{key}={}", a.value()))
+                .named(name)
+                .map(|a| format!("&amp;{key}={}", a))
                 .unwrap_or_default()
         };
         let start_param = named_param("start", "start");
@@ -5043,7 +4993,7 @@ impl<'a> Renderer<'a> {
             Some((t, l)) => (t, Some(l)),
             None => (media.resolved_target(), None),
         };
-        let list = list.or_else(|| attrs.named_attribute("list").map(|a| a.value()));
+        let list = list.or_else(|| attrs.named("list"));
 
         let list_param = if let Some(list) = list {
             format!("&amp;list={list}")
@@ -5053,8 +5003,7 @@ impl<'a> Renderer<'a> {
                 None => (target, None),
             };
             target = id;
-            let playlist =
-                playlist.or_else(|| attrs.named_attribute("playlist").map(|a| a.value()));
+            let playlist = playlist.or_else(|| attrs.named("playlist"));
             if let Some(playlist) = playlist {
                 format!("&amp;playlist={target},{playlist}")
             } else if has_loop {
@@ -5075,7 +5024,7 @@ impl<'a> Renderer<'a> {
     /// a port of Asciidoctor's `convert_audio`. Audio has no poster, width,
     /// height, or hosted-service embeds.
     fn audio<'src>(&mut self, block: &'src Block<'src>, media: &'src MediaBlock<'src>) {
-        let attrs = media.macro_attrlist();
+        let attrs = &MediaAttrs::new(block, media.macro_attrlist());
 
         self.line(&format!(
             "<div{} class=\"{}\"{}>",
@@ -5086,8 +5035,8 @@ impl<'a> Renderer<'a> {
         self.block_title(block);
         self.line("<div class=\"content\">");
 
-        let start = attrs.named_attribute("start").map(|a| a.value());
-        let end = attrs.named_attribute("end").map(|a| a.value());
+        let start = attrs.named("start");
+        let end = attrs.named("end");
         let time_anchor = Self::time_anchor(start, end);
 
         // The target is interpolated verbatim, matching Asciidoctor (see the
@@ -8372,10 +8321,8 @@ mod tests {
     fn asset_uri_scheme_controls_the_cdn_scheme() {
         // `asset-uri-scheme` sets the scheme of the CDN base URL: an explicit
         // empty value (Asciidoctor's `-a asset-uri-scheme=`) yields a
-        // protocol-relative `//…`, and any other value is used as-is. (A *bare*
-        // `:asset-uri-scheme:` resolves to the `https` default in the parser,
-        // so the protocol-relative form is reached through an empty
-        // value.)
+        // protocol-relative `//…`, as does a bare `:asset-uri-scheme:` entry,
+        // and any other value is used as-is.
         let relative = convert_with(
             "[source,ruby]\n----\nputs 1\n----",
             &Options::new()
@@ -8389,6 +8336,12 @@ mod tests {
             ),
             "{relative}"
         );
+
+        let bare = convert_hl(
+            "highlightjs",
+            ":asset-uri-scheme:\n\n[source,ruby]\n----\nputs 1\n----",
+        );
+        assert!(bare.contains("href=\"//cdnjs.cloudflare.com/"), "{bare}");
 
         let http = convert_hl(
             "highlightjs",
@@ -8566,15 +8519,6 @@ mod tests {
     }
 
     #[test]
-    fn adjust_indentation_tolerates_empty_input() {
-        // A defensive no-op guard matching Asciidoctor; the render path splits
-        // rendered content and so never passes an empty line set.
-        let mut lines: Vec<String> = Vec::new();
-        super::adjust_indentation(&mut lines, 0, 4);
-        assert!(lines.is_empty());
-    }
-
-    #[test]
     fn restore_literal_paragraph_indent_is_a_no_op_when_the_raw_span_is_short() {
         // Defensive guard: a raw span with fewer lines than the rendered
         // content (which should not happen — verbatim substitutions
@@ -8714,20 +8658,9 @@ mod tests {
     fn verbatim_clamps_a_pathological_indent() {
         // A document-supplied `indent` far beyond any real use is clamped so it
         // cannot drive an unbounded space allocation; rendering still completes
-        // rather than aborting the process. A delimited block is adjusted by
-        // the parser and an implicit literal paragraph by the renderer; both
-        // clamp to the same width.
+        // rather than aborting the process.
         let delimited = convert("[indent=\"999999999999\"]\n----\n  x\n----");
-        assert_eq!(
-            pre_leading_spaces(&delimited),
-            super::MAX_INDENT_WIDTH as usize
-        );
-
-        let paragraph = convert("[indent=\"999999999999\"]\n  x");
-        assert_eq!(
-            pre_leading_spaces(&paragraph),
-            super::MAX_INDENT_WIDTH as usize
-        );
+        assert_eq!(pre_leading_spaces(&delimited), 256);
     }
 
     #[test]
@@ -8736,16 +8669,258 @@ mod tests {
         // bounded width, not gigabytes of spaces. The parser expands a
         // delimited block's tabs itself, to the same limit the renderer uses.
         let html = convert(":tabsize: 999999999999\n\n----\n\tx\n----");
-        assert_eq!(pre_leading_spaces(&html), super::MAX_INDENT_WIDTH as usize);
+        assert_eq!(pre_leading_spaces(&html), 256);
+    }
 
-        // The renderer's own pass (used for implicit literal paragraphs)
-        // clamps a tab the same way.
-        let mut lines = vec!["\tx".to_string()];
-        super::adjust_indentation(&mut lines, -1, i64::MAX);
-        assert_eq!(
-            lines[0],
-            format!("{}x", " ".repeat(super::MAX_INDENT_WIDTH as usize))
+    /// Asserts that each source converts to output that contains its fragment.
+    /// The fragments are Asciidoctor 2.0.26's.
+    fn assert_fragments(cases: &[(&str, &str)]) {
+        for (source, fragment) in cases {
+            let html = convert(source);
+            assert!(
+                html.contains(fragment),
+                "{source}\nmissing: {fragment}\n{html}"
+            );
+        }
+    }
+
+    #[test]
+    fn media_macros_read_the_attribute_line_above() {
+        assert_fragments(&[
+            (
+                "[width=10,height=20,poster=p.png]\nvideo::v.mp4[]",
+                "<video src=\"v.mp4\" width=\"10\" height=\"20\" poster=\"p.png\" controls>",
+            ),
+            // The macro's own list wins, by name or by position.
+            (
+                "[width=10,height=20]\nvideo::v.mp4[,30,height=5]",
+                "<video src=\"v.mp4\" width=\"30\" height=\"5\" controls>",
+            ),
+            // Options from both lists accumulate.
+            (
+                "[%autoplay]\nvideo::v.mp4[opts=muted]",
+                "<video src=\"v.mp4\" autoplay muted controls>",
+            ),
+            // The first position above a video is a style, not a poster.
+            ("[a,1,2]\nvideo::v.mp4[]", "<video src=\"v.mp4\" controls>"),
+            (
+                "[float=left,align=center]\nvideo::v.mp4[]",
+                "<div class=\"videoblock left text-center\">",
+            ),
+            (
+                "[poster=youtube,start=3,theme=light]\nvideo::abc[]",
+                "//www.youtube.com/embed/abc?rel=0&amp;start=3&amp;theme=light\"",
+            ),
+            (
+                "[hash=h,start=3s]\nvideo::12[vimeo]",
+                "//player.vimeo.com/video/12?h=h#at=3s\"",
+            ),
+            (
+                "[%autoplay]\naudio::s.mp3[]",
+                "<audio src=\"s.mp3\" autoplay controls>",
+            ),
+            (
+                "[start=5]\naudio::s.mp3[]",
+                "<audio src=\"s.mp3#t=5\" controls>",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn toc_macro_reads_levels_from_the_attribute_line_above() {
+        let toc = |line: &str, attrs: &str| {
+            convert(&format!(
+                "= T\n:toc: macro\n\n{line}\ntoc::[{attrs}]\n\n== A\n\n=== B\n"
+            ))
+        };
+        let entry = "<a href=\"#_b\">";
+        assert!(toc("", "").contains(entry));
+        assert!(!toc("[levels=1]", "").contains(entry));
+        assert!(toc("[levels=1]", "levels=2").contains(entry));
+
+        // Ruby's `to_i` reads a value that is not a number as 0.
+        assert!(!toc("[levels=x]", "").contains(entry));
+    }
+
+    #[test]
+    fn media_targets_keep_empty_path_segments() {
+        use super::media_uri;
+
+        for (target, dir, expected) in [
+            ("//example.org/a.png", "", "//example.org/a.png"),
+            (
+                "a.png",
+                "//cdn.example.org/img",
+                "//cdn.example.org/img/a.png",
+            ),
+            ("sub//a.png", "", "sub//a.png"),
+            ("a.png", "img//", "img//a.png"),
+            ("a//../b.png", "", "a/b.png"),
+            ("a//", "", "a"),
+            // A URI directory has its path resolved, but not its prefix.
+            ("../b.png", "https://cdn.org/i", "https://cdn.org/b.png"),
+            (
+                "b.png",
+                "https://cdn.org/i//j/",
+                "https://cdn.org/i//j/b.png",
+            ),
+        ] {
+            assert_eq!(media_uri(target, dir), expected, "{target} in {dir}");
+        }
+
+        assert_fragments(&[
+            ("image:://h.org/a.png[]", "<img src=\"//h.org/a.png\""),
+            ("video:://h.org/v.mp4[]", "<video src=\"//h.org/v.mp4\""),
+            ("audio:://h.org/a.mp3[]", "<audio src=\"//h.org/a.mp3\""),
+        ]);
+    }
+
+    #[test]
+    fn open_block_carries_a_custom_style_as_a_class() {
+        assert_fragments(&[
+            ("[myblock]\n--\nx\n--", "<div class=\"openblock myblock\">"),
+            (
+                "[myblock.r1#i]\n--\nx\n--",
+                "<div id=\"i\" class=\"openblock myblock r1\">",
+            ),
+            ("[stem]\n--\nx\n--", "<div class=\"openblock stem\">"),
+            (
+                "[my block]\n--\nx\n--",
+                "<div class=\"openblock my block\">",
+            ),
+            ("[open.r]\n--\nx\n--", "<div class=\"openblock r\">"),
+        ]);
+
+        // Unlike Asciidoctor, escape it, as a role is escaped.
+        assert!(convert("[a<b]\n--\nx\n--").contains("class=\"openblock a&lt;b\""));
+    }
+
+    #[test]
+    fn prettify_numbers_lines_however_it_is_requested() {
+        for (line, class) in [
+            ("[source,ruby]", ""),
+            ("[source,ruby,start=3]", ""),
+            ("[source,ruby,linenums]", " linenums"),
+            ("[source,ruby,linenums=]", " linenums"),
+            ("[source,ruby,anything]", " linenums"),
+            ("[,ruby,linenums]", " linenums"),
+            ("[source,ruby,opts=linenums]", " linenums"),
+            ("[source,ruby,linenums,start=3]", " linenums:3"),
+        ] {
+            let html = convert_hl("prettify", &format!("{line}\n----\nputs 1\n----"));
+            let pre = format!("<pre class=\"prettyprint highlight{class}\">");
+            assert!(html.contains(&pre), "{line}: {html}");
+        }
+
+        let numbered = "<pre class=\"prettyprint highlight linenums\">";
+        assert!(convert_hl("prettify", "```ruby,linenums\nputs 1\n```").contains(numbered));
+        assert!(convert_hl(
+            "prettify",
+            ":source-linenums-option:\n\n[source,ruby]\n----\nputs 1\n----"
+        )
+        .contains(numbered));
+    }
+
+    #[test]
+    fn comment_style_is_ignored_where_it_has_no_meaning() {
+        for (block, fragment) in [
+            ("====\nkept\n====", "<div class=\"exampleblock\">"),
+            ("----\nkept\n----", "<pre>kept</pre>"),
+            ("* kept", "<p>kept</p>"),
+            ("|===\n|kept\n|===", "kept</p></td>"),
+        ] {
+            let html = convert(&format!("[comment]\n{block}"));
+            assert!(html.contains(fragment), "{block}: {html}");
+        }
+
+        for block in ["dropped", " dropped", "--\ndropped\n--"] {
+            let html = convert(&format!("[comment]\n{block}"));
+            assert!(!html.contains("dropped"), "{block}: {html}");
+        }
+    }
+
+    #[test]
+    fn empty_asset_uri_scheme_gives_a_scheme_relative_embed() {
+        let video = "video::abc[youtube]";
+        let relative = "src=\"//www.youtube.com/";
+        assert!(convert(&format!(":asset-uri-scheme:\n\n{video}")).contains(relative));
+
+        // The last entry in the header is the one in effect.
+        let restored = format!(":asset-uri-scheme:\n:asset-uri-scheme: https\n\n{video}");
+        assert!(!convert(&restored).contains(relative));
+
+        // The document cannot override a value from the API.
+        let locked = convert_with(
+            &format!(":asset-uri-scheme:\n\n{video}"),
+            &Options::new().attribute("asset-uri-scheme", "https"),
         );
+        assert!(!locked.contains(relative), "{locked}");
+
+        // The same holds for a document that is loaded first and then rendered,
+        // with or without its options.
+        let source = format!(":asset-uri-scheme:\n\n{video}");
+        let options = Options::new().attribute("asset-uri-scheme", "https");
+        let document = crate::load_with(&source, &options);
+        assert!(!crate::convert_document_with(&document, &options).contains(relative));
+        assert!(!crate::convert_document(&document).contains(relative));
+
+        let options = Options::new();
+        let document = crate::load_with(&source, &options);
+        assert!(crate::convert_document_with(&document, &options).contains(relative));
+    }
+
+    #[test]
+    fn an_empty_container_holds_an_empty_line() {
+        assert_fragments(&[
+            ("== S\n\n== N", "<div class=\"sectionbody\">\n\n</div>"),
+            ("== S\n\n=== T", "<h3 id=\"_t\">T</h3>\n\n</div>"),
+            ("====\n====", "<div class=\"content\">\n\n</div>"),
+            ("====\n// c\n====", "<div class=\"content\">\n\n</div>"),
+            ("____\n____", "<blockquote>\n\n</blockquote>"),
+            ("[NOTE]\n====\n====", "<td class=\"content\">\n\n</td>"),
+        ]);
+    }
+
+    #[test]
+    fn a_quoted_first_positional_above_an_image_is_its_alt() {
+        assert_fragments(&[
+            (
+                "[\"Tiger, big\"]\nimage::a.png[]",
+                "<img src=\"a.png\" alt=\"Tiger, big\">",
+            ),
+            ("[Tiger]\nimage::a.png[Lion]", "alt=\"Lion\""),
+        ]);
+    }
+
+    #[test]
+    fn attribution_keeps_empty_values_and_extra_spaces() {
+        assert_fragments(&[
+            (
+                "[quote,\"\"]\n____\nx\n____",
+                "<div class=\"attribution\">\n&#8212; \n</div>",
+            ),
+            (
+                "[quote,A,\"\"]\n____\nx\n____",
+                "&#8212; A<br>\n<cite></cite>",
+            ),
+            (
+                "\"Quoted\"\n-- Who,  What,  More",
+                "&#8212; Who<br>\n<cite> What,  More</cite>",
+            ),
+            (
+                "> Quoted\n> -- Who  , What",
+                "&#8212; Who  <br>\n<cite>What</cite>",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn an_implicit_literal_paragraph_ignores_indent_and_tabsize() {
+        assert_fragments(&[
+            ("[indent=1]\n para\n   more", "<pre>para\n  more</pre>"),
+            ("[tabsize=2]\n lit\ta", "<pre>lit\ta</pre>"),
+            (":tabsize: 2\n\n lit\ta", "<pre>lit\ta</pre>"),
+        ]);
     }
 
     #[test]
