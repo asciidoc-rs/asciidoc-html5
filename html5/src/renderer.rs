@@ -431,14 +431,25 @@ fn link_constraint_attrs(window: Option<&str>, nofollow: bool, noopener: bool) -
 
 /// The scheme prefix (`https:`) that `asset-uri-scheme` gives, or an empty
 /// string if the scheme is empty.
+///
+/// Asciidoctor writes any value into the URLs as it is. The assets exist only
+/// at `http` and `https` addresses, so this takes any other value as the
+/// default, `https`. That also keeps a stray `"` out of the attributes that
+/// hold these URLs.
 fn asset_uri_scheme_prefix(attributes: &Attributes<'_>) -> String {
     match &*attributes.value("asset-uri-scheme") {
-        InterpretedValue::Value(scheme) if !scheme.is_empty() => format!("{scheme}:"),
-        InterpretedValue::Unset => "https:".to_string(),
-
         // A bare `:asset-uri-scheme:` (`Set`) or an explicit empty value: the
         // scheme is empty, so the URL is protocol-relative.
-        _ => String::new(),
+        InterpretedValue::Set => String::new(),
+        InterpretedValue::Value(scheme) if scheme.is_empty() => String::new(),
+
+        InterpretedValue::Value(scheme)
+            if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") =>
+        {
+            format!("{scheme}:")
+        }
+
+        InterpretedValue::Value(_) | InterpretedValue::Unset => "https:".to_string(),
     }
 }
 
@@ -2542,31 +2553,23 @@ impl<'a> Renderer<'a> {
     /// display mode — with the CDN `<script>` that loads MathJax itself.
     ///
     /// The `eqnums` attribute controls TeX equation numbering: absent, it
-    /// defaults to `none`; set with no value, it becomes `AMS`; otherwise its
-    /// value passes through.
+    /// defaults to `none`; `none` and `all` stand for themselves; anything
+    /// else, an empty value included, becomes `AMS`.
     fn mathjax_footer(&mut self, cdn_base_url: &str) {
         if !self.attributes.is_set("stem") {
             return;
         }
 
-        // `eqnums` mirrors Asciidoctor's `node.attr 'eqnums', 'none'` followed
-        // by the empty-to-`AMS` fixup: unset defaults to `none`, a bare
-        // `:eqnums:` (or an explicit empty value) becomes `AMS`, and any other
-        // value passes through.
-        //
-        // The value is emitted raw into the inline config script, byte for byte
-        // as Asciidoctor's `convert_document` does — no escaping. That is not a
-        // distinct injection vector: `eqnums` is set by the document (or the
-        // API caller), and a document that can set it can already emit
-        // arbitrary markup, including `<script>`, through a passthrough
-        // (`+++…+++` / `++++`) in any safe mode — the safe mode gates
-        // file and network access, not HTML output. Escaping here would
-        // only break parity with the oracle without closing that far
-        // wider, by-design surface.
+        // Asciidoctor writes any other value into the script as it is. HTML
+        // escapes have no effect inside a script, so only the values that
+        // MathJax knows are written here. MathJax itself compares the value
+        // with `none` and `all` only and numbers as for `AMS` otherwise, so the
+        // equations look the same either way.
         let eqnums = match &*self.attributes.value("eqnums") {
-            InterpretedValue::Value(value) if !value.is_empty() => value.to_string(),
-            InterpretedValue::Unset => "none".to_string(),
-            _ => "AMS".to_string(),
+            InterpretedValue::Unset => "none",
+            InterpretedValue::Value(value) if value == "none" => "none",
+            InterpretedValue::Value(value) if value == "all" => "all",
+            _ => "AMS",
         };
 
         self.line(&format!(
@@ -3476,7 +3479,7 @@ impl<'a> Renderer<'a> {
         }
         if let Some(style) = style {
             base.push(' ');
-            base.push_str(style);
+            base.push_str(&escape_quote(style));
         }
 
         self.line(&format!(
@@ -3492,7 +3495,7 @@ impl<'a> Renderer<'a> {
         let ul_class = if checklist {
             " class=\"checklist\"".to_string()
         } else if let Some(style) = style {
-            format!(" class=\"{}\"", escape_attribute(style))
+            format!(" class=\"{}\"", escape_quote(style))
         } else {
             String::new()
         };
@@ -3519,11 +3522,12 @@ impl<'a> Renderer<'a> {
     /// under the `%reversed` option.
     fn olist<'src>(&mut self, block: &'src Block<'src>, list: &'src ListBlock<'src>) {
         let style = olist_style(block, list);
+        let style_class = escape_quote(style);
 
         self.line(&format!(
             "<div{}{}{}>",
             id_attribute(block.id()),
-            class_attribute(&format!("olist {style}"), &block.roles()),
+            class_attribute(&format!("olist {style_class}"), &block.roles()),
             source_line_attribute(self.source_line(block))
         ));
         self.block_title(block);
@@ -3559,8 +3563,7 @@ impl<'a> Renderer<'a> {
         };
 
         self.line(&format!(
-            "<ol class=\"{}\"{type_attr}{start_attr}{reversed_attr}>",
-            escape_attribute(style)
+            "<ol class=\"{style_class}\"{type_attr}{start_attr}{reversed_attr}>"
         ));
 
         for item in list.child_blocks() {
@@ -3714,7 +3717,7 @@ impl<'a> Renderer<'a> {
         let mut base = String::from("dlist");
         if let Some(style) = style {
             base.push(' ');
-            base.push_str(style);
+            base.push_str(&escape_quote(style));
         }
 
         self.line(&format!(
@@ -4008,12 +4011,12 @@ impl<'a> Renderer<'a> {
             .map(|attr| attr.value())
         {
             classes.push(' ');
-            classes.push_str(float);
+            classes.push_str(&escape_quote(float));
         }
 
         for role in block.roles() {
             classes.push(' ');
-            classes.push_str(role);
+            classes.push_str(&escape_quote(role));
         }
 
         self.line(&format!(
@@ -4878,25 +4881,22 @@ impl<'a> Renderer<'a> {
         self.block_title(block);
         self.line("<div class=\"content\">");
 
-        // The media target and the attribute values below (`width`/`height`/
-        // `poster`/`preload`, and the embed query parameters) are interpolated
-        // *verbatim*, not run through [`escape_attribute`] the way the
-        // wrapper's id/roles are. This matches Asciidoctor's
-        // `convert_video`/ `convert_audio`, which emit these raw — so,
-        // as with Asciidoctor, a document built from untrusted input
-        // must be sanitized downstream. The choice keeps output
-        // byte-identical to the parity oracle (a real target
-        // or dimension never carries an HTML delimiter).
+        // Only a `"` is escaped in the media target and in the attribute values
+        // below (`width`, `height`, `poster`, `preload` and the parameters of
+        // the embeds). Asciidoctor writes them as they are. The parser has
+        // already escaped the special characters that come from an attribute
+        // reference, so `escape_attribute` would escape those twice and break
+        // the URL.
 
         // `width`/`height` are shared by the self-hosted and embed forms
         // (positional 2 and 3, or named).
         let width = attrs.positional("width", 2);
         let height = attrs.positional("height", 3);
         let width_attr = width
-            .map(|w| format!(" width=\"{}\"", w))
+            .map(|w| format!(" width=\"{}\"", escape_quote(w)))
             .unwrap_or_default();
         let height_attr = height
-            .map(|h| format!(" height=\"{}\"", h))
+            .map(|h| format!(" height=\"{}\"", escape_quote(h)))
             .unwrap_or_default();
 
         // The `poster` attribute (positional 1, or named) selects the form: a
@@ -4928,14 +4928,17 @@ impl<'a> Renderer<'a> {
     ) {
         let poster_attr = match poster {
             Some(p) if !p.is_empty() => {
-                format!(" poster=\"{}\"", media_uri(p, &self.imagesdir()))
+                format!(
+                    " poster=\"{}\"",
+                    escape_quote(&media_uri(p, &self.imagesdir()))
+                )
             }
 
             _ => String::new(),
         };
 
         let preload_attr = match attrs.named("preload") {
-            Some(p) if !p.is_empty() => format!(" preload=\"{p}\""),
+            Some(p) if !p.is_empty() => format!(" preload=\"{}\"", escape_quote(p)),
             _ => String::new(),
         };
 
@@ -4943,9 +4946,11 @@ impl<'a> Renderer<'a> {
         let end = attrs.named("end");
         let time_anchor = Self::time_anchor(start, end);
 
+        let src = media_uri(media.resolved_target(), &self.imagesdir());
+        let src = escape_quote(&format!("{src}{time_anchor}"));
+
         self.line(&format!(
-            "<video src=\"{}{time_anchor}\"{width_attr}{height_attr}{poster_attr}{}{}{}{}{preload_attr}>",
-            media_uri(media.resolved_target(), &self.imagesdir()),
+            "<video src=\"{src}\"{width_attr}{height_attr}{poster_attr}{}{}{}{}{preload_attr}>",
             boolean_option(attrs, "autoplay", "autoplay"),
             boolean_option(attrs, "muted", "muted"),
             controls_option(attrs),
@@ -4995,9 +5000,13 @@ impl<'a> Renderer<'a> {
             .map(|s| format!("#at={}", s))
             .unwrap_or_default();
 
+        let src = escape_quote(&format!(
+            "{}//player.vimeo.com/video/{target}{query}{start_anchor}",
+            self.asset_uri_scheme_prefix()
+        ));
+
         self.line(&format!(
-            "<iframe{width_attr}{height_attr} src=\"{}//player.vimeo.com/video/{target}{query}{start_anchor}\" frameborder=\"0\"{}></iframe>",
-            self.asset_uri_scheme_prefix(),
+            "<iframe{width_attr}{height_attr} src=\"{src}\" frameborder=\"0\"{}></iframe>",
             allowfullscreen_attr(attrs),
         ));
     }
@@ -5066,9 +5075,13 @@ impl<'a> Renderer<'a> {
             }
         };
 
+        let src = escape_quote(&format!(
+            "{}//www.youtube.com/embed/{target}?rel={rel}{start_param}{end_param}{autoplay_param}{loop_param}{mute_param}{controls_param}{list_param}{fs_param}{modest_param}{theme_param}{hl_param}",
+            self.asset_uri_scheme_prefix()
+        ));
+
         self.line(&format!(
-            "<iframe{width_attr}{height_attr} src=\"{}//www.youtube.com/embed/{target}?rel={rel}{start_param}{end_param}{autoplay_param}{loop_param}{mute_param}{controls_param}{list_param}{fs_param}{modest_param}{theme_param}{hl_param}\" frameborder=\"0\"{fs_attribute}></iframe>",
-            self.asset_uri_scheme_prefix(),
+            "<iframe{width_attr}{height_attr} src=\"{src}\" frameborder=\"0\"{fs_attribute}></iframe>"
         ));
     }
 
@@ -5091,11 +5104,12 @@ impl<'a> Renderer<'a> {
         let end = attrs.named("end");
         let time_anchor = Self::time_anchor(start, end);
 
-        // The target is interpolated verbatim, matching Asciidoctor (see the
-        // note in [`video`](Self::video)).
+        // Only a `"` is escaped here (see the note in [`video`](Self::video)).
+        let src = media_uri(media.resolved_target(), &self.imagesdir());
+        let src = escape_quote(&format!("{src}{time_anchor}"));
+
         self.line(&format!(
-            "<audio src=\"{}{time_anchor}\"{}{}{}>",
-            media_uri(media.resolved_target(), &self.imagesdir()),
+            "<audio src=\"{src}\"{}{}{}>",
             boolean_option(attrs, "autoplay", "autoplay"),
             controls_option(attrs),
             boolean_option(attrs, "loop", "loop"),
@@ -10457,5 +10471,99 @@ mod tests {
         // The heading itself keeps only its id -- no `data-source-line` --
         // since the wrapping `<div>` is the section's outermost container.
         assert!(body.contains("<h2 id=\"_section\">Section</h2>"), "{body}");
+    }
+
+    #[test]
+    fn hostile_values_stay_inside_their_attributes() {
+        // The document of issue #422.
+        let html = convert(concat!(
+            "= Gaps\n:toc:\n:stem:\n",
+            ":eqnums: none\" } }); alert(1); ({ a: { b: { c: \"\n",
+            ":asset-uri-scheme: x\" onload=\"alert(2)\n\n",
+            "[id=\"s\\\"><img src=x onerror=alert(3)>\"]\n== Sec\n\n",
+            "[role=\"r\\\"><img src=x onerror=alert(4)>\"]\n|===\n|a\n|===\n\n",
+            "[float=\"f\\\"><img src=x onerror=alert(5)>\"]\n|===\n|a\n|===\n\n",
+            "video::v.mp4[width=\"1\\\" onloadstart=\\\"alert(6)\",",
+            "poster=\"p\\\" onerror=\\\"alert(7)\"]\n\n",
+            "audio::a\\\" onerror=\\\"alert(8).mp3[]\n\n",
+            "[x\"onmouseover=\"alert(9)]\n* item\n\n",
+            "stem:[x]",
+        ));
+
+        // Every `"` of a payload is escaped, so none of them ends its
+        // attribute.
+        let hits: Vec<&str> = html.lines().filter(|l| l.contains("alert(")).collect();
+        assert_eq!(
+            hits,
+            [
+                "<li><a href=\"#s&quot;&gt;&lt;img src=x onerror=alert(3)&gt;\">Sec</a></li>",
+                "<h2 id=\"s&quot;&gt;&lt;img src=x onerror=alert(3)&gt;\">Sec</h2>",
+                "<table class=\"tableblock frame-all grid-all stretch \
+                 r&quot;><img src=x onerror=alert(4)>\">",
+                "<table class=\"tableblock frame-all grid-all stretch \
+                 f&quot;><img src=x onerror=alert(5)>\">",
+                "<video src=\"v.mp4\" width=\"1&quot; onloadstart=&quot;alert(6)\" \
+                 poster=\"p&quot;%20onerror=&quot;alert(7)\" controls>",
+                "<audio src=\"a/&quot;%20onerror=/&quot;alert(8).mp3\" controls>",
+                "<div class=\"ulist x&quot;onmouseover=&quot;alert(9)\">",
+                "<ul class=\"x&quot;onmouseover=&quot;alert(9)\">",
+            ]
+        );
+    }
+
+    #[test]
+    fn quotes_in_embeds_and_other_lists_are_escaped() {
+        let html = convert("video::a\"b/c\"d[vimeo,height=\"1\\\"2\",start=\"3\\\"4\"]");
+        assert!(html.contains(
+            "<iframe height=\"1&quot;2\" src=\"https://player.vimeo.com/video/\
+                 a&quot;b?h=c&quot;d#at=3&quot;4\""
+        ));
+
+        let html = convert("video::a\"b[youtube,theme=\"c\\\"d\"]");
+        assert!(html
+            .contains("src=\"https://www.youtube.com/embed/a&quot;b?rel=0&amp;theme=c&quot;d\""));
+
+        let html = convert("video::v.mp4[preload=\"a\\\"b\",end=\"1\\\"2\"]");
+        assert!(html.contains("<video src=\"v.mp4#t=,1&quot;2\" controls preload=\"a&quot;b\">"));
+
+        let html = convert("[x\"y]\n. a");
+        assert!(html.contains("<div class=\"olist x&quot;y\">\n<ol class=\"x&quot;y\">"));
+
+        let html = convert("[x\"y]\na:: b");
+        assert!(html.contains("<div class=\"dlist x&quot;y\">"));
+    }
+
+    #[test]
+    fn media_urls_are_not_escaped_twice() {
+        // The parser escapes the `&` of a value that comes from an attribute
+        // entry, but not one in the macro itself. Asciidoctor writes both as
+        // they are.
+        let html = convert(":u: http://x/v?a=1&b=2\n\nvideo::{u}[]\n\naudio::http://x/v?a=1&b=2[]");
+        assert!(html.contains("<video src=\"http://x/v?a=1&amp;b=2\""));
+        assert!(html.contains("<audio src=\"http://x/v?a=1&b=2\""));
+    }
+
+    #[test]
+    fn asset_uri_scheme_and_eqnums_take_known_values_only() {
+        let page = |scheme: &str, eqnums: &str| {
+            convert(&format!(
+                "= T\n:stem:\n:asset-uri-scheme: {scheme}\n:eqnums: {eqnums}\n\nx"
+            ))
+        };
+
+        for (scheme, expected) in [("http", "http:"), ("HTTPS", "HTTPS:"), ("ftp", "https:")] {
+            let html = page(scheme, "none");
+            assert!(html.contains(&format!("<script src=\"{expected}//cdnjs.cloudflare.com/")));
+        }
+
+        for (eqnums, expected) in [
+            ("none", "none"),
+            ("all", "all"),
+            ("AMS", "AMS"),
+            ("x", "AMS"),
+        ] {
+            let html = page("https", eqnums);
+            assert!(html.contains(&format!("autoNumber: \"{expected}\"")));
+        }
     }
 }
