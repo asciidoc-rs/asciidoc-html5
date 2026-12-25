@@ -645,7 +645,7 @@ Alternately, you can use the SOURCE_DATE_EPOCH environment variable, which sets 
     // meaning as body content and no title is found.
     let src = "---\nlayout: post\ntitle: FM Title\n---\n= Real Title\n\nBody.\n";
 
-    let skipped = convert_with(src, &standalone().set("skip-front-matter"));
+    let skipped = convert_with(src, &standalone().set_attribute("skip-front-matter"));
     assert!(skipped.contains("<h1>Real Title</h1>"));
     assert!(!skipped.contains("layout: post"));
 
@@ -656,7 +656,8 @@ Alternately, you can use the SOURCE_DATE_EPOCH environment variable, which sets 
     // The consumed front matter is stored verbatim (delimiters excluded, lines
     // joined by LF) in the `front-matter` attribute.
     assert_eq!(
-        load_with(src, &Options::new().set("skip-front-matter")).attribute_value("front-matter"),
+        load_with(src, &Options::new().set_attribute("skip-front-matter"))
+            .attribute_value("front-matter"),
         asciidoc_parser::document::InterpretedValue::Value(
             "layout: post\ntitle: FM Title".to_string()
         ),
@@ -1069,7 +1070,7 @@ See xref:document:author-information.adoc[].
     // table above).
     assert!(load_with(
         "---\nkey: val\n---\n= T\n\nbody\n",
-        &Options::new().set("skip-front-matter")
+        &Options::new().set_attribute("skip-front-matter")
     )
     .is_attribute_set("front-matter"));
 }
@@ -2405,7 +2406,7 @@ fn security_max_include_depth_curtails_nested_includes() {
 // itself is accepted when set through the API.
 #[test]
 fn allow_uri_read_is_settable_via_api() {
-    let doc = load_with("body", &Options::new().set("allow-uri-read"));
+    let doc = load_with("body", &Options::new().set_attribute("allow-uri-read"));
     assert!(doc.is_attribute_set("allow-uri-read"));
 }
 

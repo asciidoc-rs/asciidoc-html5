@@ -177,7 +177,7 @@ It does not work when generating embedded HTML, which is used by site generator 
     // Embedded output has no footer, so the language scripts are not emitted.
     let embedded = convert_with(
         source,
-        &Options::new().safe_mode(SafeMode::Safe).embedded(true),
+        &Options::new().safe_mode(SafeMode::Safe).standalone(false),
     );
     assert!(!embedded.contains("languages/rust.min.js"));
     assert!(!embedded.contains("languages/swift.min.js"));

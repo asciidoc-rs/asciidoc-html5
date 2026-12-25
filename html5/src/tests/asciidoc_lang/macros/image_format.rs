@@ -149,7 +149,7 @@ But even when creating a data URI for a non-SVG, the MIME type of that image mus
         &Options::new()
             .safe_mode(SafeMode::Unsafe)
             .base_dir(dir.clone())
-            .set("data-uri"),
+            .set_attribute("data-uri"),
     );
     assert!(png.contains("<img src=\"data:image/png;base64,"), "{png}");
     let _ = fs::remove_dir_all(&dir);
@@ -162,7 +162,7 @@ But even when creating a data URI for a non-SVG, the MIME type of that image mus
         &Options::new()
             .safe_mode(SafeMode::Unsafe)
             .base_dir(dir.clone())
-            .set("data-uri"),
+            .set_attribute("data-uri"),
     );
     assert!(
         svg.contains("<img src=\"data:image/svg+xml;base64,"),

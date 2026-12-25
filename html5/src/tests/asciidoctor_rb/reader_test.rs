@@ -774,7 +774,7 @@ mod preprocessor_reader {
             // renders as content.
             let html = convert_with(
                 "---\ntitle: Document Title\ntags: [ first, second ]\n= Document Title\nAuthor Name\n\npreamble\n",
-                &Options::new().set("skip-front-matter"),
+                &Options::new().set_attribute("skip-front-matter"),
             );
             assert!(html.contains("title: Document Title"), "{html}");
         }
@@ -815,7 +815,7 @@ mod preprocessor_reader {
             // body after it (the preamble) does.
             let html = convert_with(
                 "---\nlayout: post\ntitle: Document Title\nauthor: username\ntags: [ first, second ]\n---\n= Document Title\nAuthor Name\n\npreamble\n",
-                &Options::new().set("skip-front-matter"),
+                &Options::new().set_attribute("skip-front-matter"),
             );
             assert!(!html.contains("layout: post"), "{html}");
             assert!(html.contains("preamble"), "{html}");

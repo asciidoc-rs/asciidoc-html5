@@ -7,7 +7,7 @@
 //! tags. That inline behavior is verified through `convert_with`; the doctype
 //! descriptions (`book` and `manpage` are out of scope here) are non-normative.
 
-use crate::{convert_with, tests::sdd::*, Options};
+use crate::{convert_with, tests::sdd::*, Doctype, Options};
 
 track_file!("ref/asciidoc-lang/docs/modules/document/pages/doctype.adoc");
 
@@ -83,7 +83,7 @@ The inline doctype allows the AsciiDoc processor to cover the full range of appl
 
     let output = convert_with(
         "https://asciidoctor.org[AsciiDoc] is a _lightweight_ markup language...",
-        &Options::new().doctype("inline"),
+        &Options::new().doctype(Doctype::Inline),
     );
     // Inline formatting is applied (link, emphasis, the `...` replacement) and
     // the output is not wrapped in `<p>` tags. Asciidoctor 2.0.26 appends a
@@ -96,7 +96,7 @@ The inline doctype allows the AsciiDoc processor to cover the full range of appl
     // Only the first block is read; a second paragraph is dropped.
     let single = convert_with(
         "first _para_\n\nsecond para",
-        &Options::new().doctype("inline"),
+        &Options::new().doctype(Doctype::Inline),
     );
     assert!(single.contains("first <em>para</em>"));
     assert!(!single.contains("second"));

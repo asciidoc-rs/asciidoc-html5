@@ -153,7 +153,7 @@ use asciidoc_html5::{convert_with, Options};
 
 let html = convert_with(
     "= My Document\n:stylesdir: css\n:stylesheet: my-theme.css\n\nHello.",
-    &Options::new().set("linkcss"),
+    &Options::new().set_attribute("linkcss"),
 );
 assert!(html.contains(r#"<link rel="stylesheet" href="css/my-theme.css">"#));
 ----
@@ -172,7 +172,7 @@ assert!(html.contains(r#"<link rel="stylesheet" href="https://example.org/theme.
 
     let html = convert_with(
         "= My Document\n:stylesdir: css\n:stylesheet: my-theme.css\n\nHello.",
-        &Options::new().set("linkcss"),
+        &Options::new().set_attribute("linkcss"),
     );
     assert!(html.contains(r#"<link rel="stylesheet" href="css/my-theme.css">"#));
 

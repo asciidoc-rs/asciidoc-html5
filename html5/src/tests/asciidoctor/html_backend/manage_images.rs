@@ -90,7 +90,7 @@ You can also set `data-uri` using the API or CLI (shown here):
         &Options::new()
             .safe_mode(SafeMode::Unsafe)
             .base_dir(dir.clone())
-            .set("data-uri"),
+            .set_attribute("data-uri"),
     );
     let _ = fs::remove_dir_all(&dir);
 

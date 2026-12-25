@@ -647,8 +647,13 @@ mod load {
 
 "#
         );
-        let doc = load_with("text", &Options::new().set("reproducible"));
-        let result = convert_with("text", &Options::new().standalone(true).set("reproducible"));
+        let doc = load_with("text", &Options::new().set_attribute("reproducible"));
+        let result = convert_with(
+            "text",
+            &Options::new()
+                .standalone(true)
+                .set_attribute("reproducible"),
+        );
         assert!(doc.has_attribute("docdate"));
         assert!(doc.has_attribute("reproducible"));
 
@@ -2034,8 +2039,11 @@ mod convert {
 
         // Asciidoctor accepts three API spellings to unset an attribute
         // (`{'linkcss!'=>''}`, `{'linkcss'=>nil}`, `{'linkcss'=>false}`); all
-        // map to `Options::unset` here.
-        let output = convert_with(input, &Options::new().standalone(true).unset("linkcss"));
+        // map to `Options::unset_attribute` here.
+        let output = convert_with(
+            input,
+            &Options::new().standalone(true).unset_attribute("linkcss"),
+        );
         assert_css(
             &output,
             r#"html:root > head > link[rel="stylesheet"][href^="https://fonts.googleapis.com"]"#,
@@ -2073,7 +2081,7 @@ mod convert {
             &Options::new()
                 .standalone(true)
                 .safe_mode(SafeMode::Safe)
-                .unset("linkcss"),
+                .unset_attribute("linkcss"),
         )
         .expect("read fixtures/basic.adoc");
         assert_css(&output, "html:root > head > style", 1);
@@ -2099,7 +2107,12 @@ mod convert {
 "#
         );
         let input = "= Document Title\n\ntext\n";
-        let output = convert_with(input, &Options::new().standalone(true).unset("stylesheet"));
+        let output = convert_with(
+            input,
+            &Options::new()
+                .standalone(true)
+                .unset_attribute("stylesheet"),
+        );
         assert_css(
             &output,
             r#"html:root > head > link[rel="stylesheet"][href^="https://fonts.googleapis.com"]"#,

@@ -113,7 +113,7 @@ As with the default stylesheet, you can set the `linkcss` document attribute and
         "= Doc\n\ntext",
         &Options::new()
             .attribute("stylesheet", "my-stylesheet.css")
-            .set("linkcss"),
+            .set_attribute("linkcss"),
     );
     assert!(html.contains("<link rel=\"stylesheet\" href=\"./my-stylesheet.css\">"));
 
@@ -203,7 +203,7 @@ If you invoke Asciidoctor as follows:
         &Options::new()
             .attribute("stylesdir", "my-styles")
             .attribute("stylesheet", "my-stylesheet.css")
-            .set("linkcss"),
+            .set_attribute("linkcss"),
     );
 
     // The styles directory is mirrored into the linked path, ahead of the

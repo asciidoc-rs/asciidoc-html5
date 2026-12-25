@@ -2651,7 +2651,7 @@ mod macros {
             .attribute("docdir", dir.to_string_lossy());
 
         if data_uri {
-            opts = opts.set("data-uri");
+            opts = opts.set_attribute("data-uri");
         }
 
         let result = subs_opts("image:circle.svg[Tiger,100,opts=inline]", &opts);

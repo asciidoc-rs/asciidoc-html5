@@ -15,12 +15,9 @@
 //! and nesting a child list under any section that has subsections within the
 //! configured depth.
 
-use asciidoc_parser::{
-    blocks::{Block, FindBlocks, IsBlock, SectionBlock, SectionType},
-    Document,
-};
+use asciidoc_parser::blocks::{Block, FindBlocks, IsBlock, SectionBlock, SectionType};
 
-use crate::{attributes::HeaderState, html::escape_quote, Options};
+use crate::{html::escape_quote, Document};
 
 /// Options controlling how
 /// [`convert_outline_with`](crate::convert_outline_with) generates the TOC,
@@ -38,7 +35,8 @@ use crate::{attributes::HeaderState, html::escape_quote, Options};
 /// // Limit the TOC to top-level sections.
 /// let options = OutlineOptions::new().toclevels(1);
 /// ```
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
+#[must_use = "each method returns the changed options"]
 pub struct OutlineOptions {
     toclevels: Option<usize>,
     sectnumlevels: Option<usize>,
@@ -76,8 +74,8 @@ impl OutlineOptions {
 /// [`convert_outline_with`](crate::convert_outline_with); see those for the
 /// full contract.
 pub(crate) fn render_outline(document: &Document, options: &OutlineOptions) -> String {
-    let assumed = Options::for_document(document);
-    let header = HeaderState::without_options(document, &assumed);
+    let options_of_document = document.render_options(None);
+    let header = document.header_state(&options_of_document);
 
     render_outline_blocks(
         document.child_blocks(),

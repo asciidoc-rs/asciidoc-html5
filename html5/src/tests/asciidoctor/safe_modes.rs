@@ -342,7 +342,9 @@ fn secure_disables_data_uri() {
     // Secure (the API default) with `data-uri` set: the image stays linked.
     let html = convert_with(
         "image::dot.gif[A dot]",
-        &Options::new().base_dir(dir.clone()).set("data-uri"),
+        &Options::new()
+            .base_dir(dir.clone())
+            .set_attribute("data-uri"),
     );
     let _ = std::fs::remove_dir_all(&dir);
 

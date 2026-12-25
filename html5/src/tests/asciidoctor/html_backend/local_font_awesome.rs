@@ -119,7 +119,7 @@ Here's what the call looks like with these attributes configured:
         "= Doc\n\ntext",
         &crate::Options::new()
             .attribute("icons", "font")
-            .unset("iconfont-remote")
+            .unset_attribute("iconfont-remote")
             .attribute("stylesdir", "css"),
     );
 
@@ -172,7 +172,7 @@ You then pass the modified basename of the stylesheet using the following call:
         "= Doc\n\ntext",
         &crate::Options::new()
             .attribute("icons", "font")
-            .unset("iconfont-remote")
+            .unset_attribute("iconfont-remote")
             .attribute("stylesdir", "css")
             .attribute("iconfont-name", "fa"),
     );

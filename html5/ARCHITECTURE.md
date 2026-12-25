@@ -52,10 +52,18 @@ source ──► Parser::parse ──► Document ──► convert_document ─
 - [`convert`] is the convenience path: parse with a default [`Parser`], then
   render. `Parser::parse` also resolves cross references against the document's
   own catalog, so single-document output needs no extra pass.
+- [`Document`] is this crate's own type. It holds the parser's `Document`, to
+  which it dereferences, together with the [`Options`] that it was loaded with.
+  Rendering reads some images and stylesheets from disk, so it needs a safe mode
+  and a base directory. Taking them from the document means that the parse and
+  render steps cannot disagree about them.
 - [`convert_document`] is the embed path for callers that already hold a
   `Document` (e.g. a future Antora-style generator that parses many files,
   merges catalogs, and calls [`Document::resolve_references`] with a combined
-  index before rendering each one).
+  index before rendering each one). It renders under the document's own options.
+  `convert_document_with` replaces only the settings that the parse step does not
+  read (`Options::with_render_settings_of`): `standalone`, `stylesheet_content`
+  and `source_locations`.
 - [`load`]/[`load_file`] are the *load* half — parse only, returning the owned
   `Document` without rendering — so the two steps above the arrow can be
   run separately: `load` then `convert_document`. They exist because the load
@@ -63,16 +71,18 @@ source ──► Parser::parse ──► Document ──► convert_document ─
   jail), which the bare `asciidoc-parser` [`Parser`] exposes only as scattered
   builder methods; `load`/`load_with` apply the whole `Options` bundle in one
   call, the same seeding [`convert`]/[`convert_with`] perform. By construction
-  `convert_document(&load(source))` equals `convert(source)`.
-- [`load_deferred`] is the *load* half for a multi-document pipeline (e.g. that
+  `convert_document(&load_with(source, options))` equals
+  `convert_with(source, options)`.
+- [`load_deferred_with`] is the *load* half for a multi-document pipeline (e.g. that
   future Antora-style generator): it applies the same `Options` bundle as
   `load_with` but parses with `Parser::parse_deferred`, so the returned
   `Document` leaves cross-references unresolved. The document retains the
   handlers and attributes its parse was configured with, so
   `Document::resolve_references` needs no `Parser` to re-render an affected
-  block's images and paths. Parsing with a hand-built `Parser` instead silently
-  drops everything `Options::apply` seeds, so `load_deferred` is the supported
-  seam.
+  block's images and paths. Parsing with a hand-built `Parser` instead (and
+  converting the result with `Document::from`) silently drops everything
+  `Options::apply` seeds, and has no base directory, so `load_deferred_with` is
+  the supported seam.
 
 ## The walker
 
@@ -231,10 +241,9 @@ shared unchanged between the two modes.
 The mode follows Asciidoctor's `:standalone` option, threaded in through
 `Options`. `Options` carries `standalone: Option<bool>` (`None` = defer to the
 entry point): the **string** entry points (`convert`, `convert_with`,
-`convert_document`) default to embedded, and the **file** entry points
+`load` followed by `convert_document`) default to embedded, and the **file** entry points
 (`convert_file*`, which pre-fill the default with `Options::default_standalone`)
-default to standalone. `Options::standalone(bool)` / `Options::embedded(bool)`
-set it explicitly. The `adoc` CLI sets it explicitly too — standalone by default,
+default to standalone. `Options::standalone(bool)` sets it explicitly. The `adoc` CLI sets it explicitly too — standalone by default,
 embedded under `-e`/`--embedded` — matching Asciidoctor's command, which is
 standalone even when piping. Embedded output emits no stylesheet, so the
 `copycss` file copy is suppressed in that mode.
@@ -334,12 +343,13 @@ Known limitations:
 - An entry attached to a list item with a list continuation, outside of a
   delimited block, takes effect from the start of the list, because that is where
   `asciidoc-parser` puts it in the block tree.
-- `convert_document` has no `Options`. An attribute that has a default from the
+- A document from a caller's own `Parser` (`Document::from`) comes without its
+  `Options`. An attribute that has a default from the
   API, that the header does not set and that the body changes has no value until
   the body sets it. An AsciiDoc table cell that sets and then unsets an attribute
   that the API unsets does set it. An attribute that the API locks is recognized
   only if the last entry for it in the body assigns another value than the locked
-  one. Use `convert_document_with` for such a document.
+  one. A document from the `load` functions has none of these limits.
 
 ### Syntax highlighting (`source-highlighter`)
 
@@ -427,9 +437,9 @@ returned HTML is byte-identical to the writer-less path.
 
 - **Cross references** are resolved by `Parser::parse` for single documents; the
   rendered content already contains the resolved `<a href="#id">`. Multi-document
-  pipelines use [`load_deferred`] + `Document::resolve_references` (with a
+  pipelines use [`load_deferred_with`] + `Document::resolve_references` (with a
   caller-supplied `ReferenceResolver` backed by a combined index) before
-  rendering with `convert_document_with`.
+  rendering with `convert_document`.
 - **Footnotes** accumulate in the [`Catalog`]; the renderer will emit the
   `<div id="footnotes">` section from `catalog().footnotes()` after the body.
 - **TOC** rendering is wired up for every placement, keyed off
@@ -505,14 +515,14 @@ depends on:
 [`convert_document`]: crate::convert_document
 [`load`]: crate::load
 [`load_file`]: crate::load_file
-[`load_deferred`]: crate::load_deferred
+[`load_deferred_with`]: crate::load_deferred_with
 [`Options`]: crate::Options
 [`Options::source_locations`]: crate::Options::source_locations
-[`Document`]: asciidoc_parser::Document
+[`Document`]: crate::Document
 [`Document::attribute_value`]: asciidoc_parser::Document::attribute_value
 [`Document::has_attribute`]: asciidoc_parser::Document::has_attribute
 [`Document::is_attribute_set`]: asciidoc_parser::Document::is_attribute_set
-[`Document::resolve_references`]: asciidoc_parser::Document::resolve_references
+[`Document::resolve_references`]: crate::Document::resolve_references
 [`Parser`]: asciidoc_parser::Parser
 [`Block`]: asciidoc_parser::blocks::Block
 [`BuiltInContext`]: asciidoc_parser::blocks::BuiltInContext

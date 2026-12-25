@@ -2988,7 +2988,9 @@ fn should_not_allow_asciidoc_table_cell_to_set_a_document_attribute_that_was_har
         "|===\na|\n:icons: font\n\nNOTE: This admonition does not have a font-based icon.\n|===\n";
     let output = convert_with(
         input,
-        &Options::new().safe_mode(SafeMode::Safe).unset("icons"),
+        &Options::new()
+            .safe_mode(SafeMode::Safe)
+            .unset_attribute("icons"),
     );
     assert_css(&output, "td.icon .title", 1);
     assert_css(&output, "td.icon i.icon-note", 0);
@@ -3109,7 +3111,7 @@ fn should_not_allow_locked_attribute_unset_in_parent_document_to_be_set_in_ascii
     );
 
     let input = "== No ID\n\n|===\na|\n\n== No ID\n\n:sectids:\n\n== Has ID\n|===\n";
-    let output = convert_with(input, &Options::new().unset("sectids"));
+    let output = convert_with(input, &Options::new().unset_attribute("sectids"));
     assert_xpath(&output, "//h2", 3);
     assert_xpath(&output, "//h2[@id]", 0);
 }
@@ -3191,7 +3193,7 @@ fn showtitle_can_be_enabled_in_asciidoc_table_cell_if_unset_by_api() {
             "= Document Title\n\n|===\na|\n= Nested Document Title\n{cell_attr}\n\ncontent\n|===\n"
         );
         let opts = if api_unset {
-            Options::new().unset(name)
+            Options::new().unset_attribute(name)
         } else {
             Options::new().attribute(name, "")
         };
@@ -3280,7 +3282,7 @@ fn showtitle_can_be_disabled_in_asciidoc_table_cell_if_set_by_api() {
         let opts = if api_set_empty {
             Options::new().attribute(name, "")
         } else {
-            Options::new().unset(name)
+            Options::new().unset_attribute(name)
         };
         let output = convert_with(&input, &opts);
         assert_css(&output, "h1", 1);
@@ -4067,7 +4069,10 @@ fn should_be_able_to_enable_toc_in_an_asciidoc_table_cell_even_if_hard_unset_by_
 
     let input =
         "= Document Title\n\n== Section A\n\n|===\na|\n= Subdocument Title\n:toc:\n\n== Subdocument Section A\n\ncontent\n|===\n";
-    let output = convert_with(input, &Options::new().standalone(true).unset("toc"));
+    let output = convert_with(
+        input,
+        &Options::new().standalone(true).unset_attribute("toc"),
+    );
     assert_css(&output, ".toc", 1);
     assert_css(&output, "table .toc", 1);
 }

@@ -36,10 +36,15 @@ println!("{html}");
 
 - `convert(source: &str) -> String` — parse AsciiDoc source with a default
   parser and render it to a complete HTML5 document.
-- `convert_file(path) -> io::Result<String>` — read an AsciiDoc file from disk
+- `convert_file(path) -> Result<String, Error>` — read an AsciiDoc file from disk
   and render it, the file-based counterpart to `convert`.
 - `convert_document(document: &Document) -> String` — render an already-parsed
   `Document`, for callers that want to inspect or transform it first.
+
+The `Document` that `load` returns, and the file handlers that `Options` accepts,
+use types from [`asciidoc-parser`](https://crates.io/crates/asciidoc-parser).
+This crate re-exports it as `asciidoc_html5::asciidoc_parser`, which is always
+the matching version.
 
 The plan is byte-for-byte parity with Asciidoctor's `html5` backend for the
 constructs that are supported, filled in incrementally. See the crate-level

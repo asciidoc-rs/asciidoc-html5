@@ -73,6 +73,32 @@ const ASCIIDOCTOR_COMPAT_VERSION: &str = "2.0.26";
 /// Asciidoctor. It applies to a source string as well as to standard input.
 const UNNAMED_DOCUMENT: &str = "<stdin>";
 
+/// A document type that this crate can render, for [`Options::doctype`].
+///
+/// More may be added, so a `match` on this needs a wildcard arm. Asciidoctor's
+/// `book` and `manpage` are not supported.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+#[non_exhaustive]
+pub enum Doctype {
+    /// An ordinary document, with a header, sections and so on.
+    #[default]
+    Article,
+
+    /// A fragment of inline markup. Only the inline content of the first block
+    /// is rendered, with no block around it.
+    Inline,
+}
+
+impl Doctype {
+    /// The value of the `doctype` attribute.
+    fn name(self) -> &'static str {
+        match self {
+            Self::Article => "article",
+            Self::Inline => "inline",
+        }
+    }
+}
+
 /// The options to supply to a conversion from outside the document source: a
 /// set of document attributes and the [safe mode](SafeMode).
 ///
@@ -87,15 +113,32 @@ const UNNAMED_DOCUMENT: &str = "<stdin>";
 ///
 /// Each attribute is seeded with one of two precedences, matching Asciidoctor:
 ///
-/// - **Override** ([`attribute`](Self::attribute), [`set`](Self::set),
-///   [`unset`](Self::unset); Asciidoctor's `-a name=value`): the external value
-///   wins and the document *cannot* change it. An assignment of the same name
-///   in the document header or body is ignored.
+/// - **Override** ([`attribute`](Self::attribute),
+///   [`set_attribute`](Self::set_attribute),
+///   [`unset_attribute`](Self::unset_attribute); Asciidoctor's `-a
+///   name=value`): the external value wins and the document *cannot* change it.
+///   An assignment of the same name in the document header or body is ignored.
 /// - **Default** ([`attribute_default`](Self::attribute_default),
 ///   [`set_default`](Self::set_default),
 ///   [`unset_default`](Self::unset_default); Asciidoctor's soft-set `-a
 ///   name=value@`): the external value is only a starting point. An assignment
 ///   of the same name in the document header or body overrides it.
+///
+/// Every one of these methods takes a plain attribute name, such as `icons`.
+/// The markers that Asciidoctor puts in a name (`icons!` or `!icons` to unset
+/// it, `icons@` for a default) are not interpreted: an assignment to a name
+/// that is not valid has no effect. Call the method that says what you mean
+/// instead. (A *value* that ends in `@` does make an override a default.)
+///
+/// # Loading and rendering
+///
+/// Most settings matter when a document is loaded, and the
+/// [`Document`](crate::Document) keeps them for when it is rendered. Only
+/// [`standalone`](Self::standalone),
+/// [`stylesheet_content`](Self::stylesheet_content) and
+/// [`source_locations`](Self::source_locations) concern rendering alone, and
+/// [`convert_document_with`](crate::convert_document_with) can change them for
+/// one render.
 ///
 /// ```
 /// use asciidoc_html5::{convert_with, Options};
@@ -125,12 +168,13 @@ const UNNAMED_DOCUMENT: &str = "<stdin>";
 ///
 /// let opts = Options::new()
 ///     .standalone(true)
-///     .set("linkcss")
-///     .unset("webfonts");
+///     .set_attribute("linkcss")
+///     .unset_attribute("webfonts");
 /// let html = convert_with("= Doc\n\nBody.", &opts);
 /// assert!(html.contains(r#"<link rel="stylesheet" href="./asciidoctor.css">"#));
 /// ```
 #[derive(Clone, Debug, Default)]
+#[must_use = "each method returns the changed options"]
 pub struct Options {
     /// The attribute directives, in the order they were added.
     attributes: Vec<Directive>,
@@ -151,6 +195,11 @@ pub struct Options {
     /// the primary file's directory (see [`base_dir`](Self::base_dir)).
     base_dir: Option<PathBuf>,
 
+    /// What [`effective_base_dir`](Self::effective_base_dir) gave when a
+    /// document was loaded. `None` until then, or if there was nothing to
+    /// anchor. See [`anchored`](Self::anchored).
+    loaded_base_dir: Option<PathBuf>,
+
     /// The path of the primary document, used to name it for diagnostics, to
     /// anchor top-level `include::` resolution, and to derive the `docname`
     /// that names *private* docinfo files. Set by
@@ -162,8 +211,7 @@ pub struct Options {
     /// `<body>` shell) or embedded, body-only output. `None` defers to the
     /// entry point's default — embedded for the string entry points,
     /// standalone for the file entry points — matching Asciidoctor's
-    /// `:standalone` option. See [`standalone`](Self::standalone) /
-    /// [`embedded`](Self::embedded).
+    /// `:standalone` option. See [`standalone`](Self::standalone).
     standalone: Option<bool>,
 
     /// The document type (`doctype`) to convert under. `None` pins the
@@ -171,7 +219,7 @@ pub struct Options {
     /// models. The one other value it honors is `inline` — the single-paragraph
     /// mode used to convert a fragment of inline markup. See
     /// [`doctype`](Self::doctype).
-    doctype: Option<String>,
+    doctype: Option<Doctype>,
 
     /// A pinned reference time (Asciidoctor's "now") that drives the `local*`
     /// document attributes and, absent an [`input_mtime`](Self::input_mtime),
@@ -446,7 +494,7 @@ impl Options {
     /// inline content of the document's *first* block — a paragraph, verbatim,
     /// or raw block — with no block wrapper and no document shell, matching
     /// Asciidoctor's inline doctype. (Asciidoctor also defines the `book` and
-    /// `manpage` doctypes, which are out of scope here.)
+    /// `manpage` doctypes, which are out of scope here.) See [`Doctype`].
     ///
     /// Supplying a doctype here overrides any `:doctype:` set in the document,
     /// matching the way the `backend` and `doctype` intrinsics are otherwise
@@ -455,41 +503,19 @@ impl Options {
     /// # Examples
     ///
     /// ```
-    /// use asciidoc_html5::{convert_with, Options};
+    /// use asciidoc_html5::{convert_with, Doctype, Options};
     ///
     /// // The inline doctype converts just the first block's inline markup.
-    /// let opts = Options::new().doctype("inline");
+    /// let opts = Options::new().doctype(Doctype::Inline);
     /// let html = convert_with("http://example.org[Docs] is _here_.", &opts);
     /// assert_eq!(
     ///     html,
     ///     "<a href=\"http://example.org\">Docs</a> is <em>here</em>."
     /// );
     /// ```
-    pub fn doctype<S: Into<String>>(mut self, doctype: S) -> Self {
-        self.doctype = Some(doctype.into());
+    pub fn doctype(mut self, doctype: Doctype) -> Self {
+        self.doctype = Some(doctype);
         self
-    }
-
-    /// Selects embedded, body-only output (`true`) or standalone output
-    /// (`false`) — the inverse of [`standalone`](Self::standalone).
-    ///
-    /// This is the spelling Asciidoctor's `-e`/`--embedded` CLI flag reaches
-    /// for. `options.embedded(true)` is equivalent to
-    /// `options.standalone(false)`. See [`standalone`](Self::standalone)
-    /// for what each mode emits and how the unset default follows the entry
-    /// point.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use asciidoc_html5::{convert_file_with, Options};
-    ///
-    /// // The file API is standalone by default; opt in to body-only output.
-    /// let opts = Options::new().embedded(true);
-    /// # let _ = &opts;
-    /// ```
-    pub fn embedded(self, yes: bool) -> Self {
-        self.standalone(!yes)
     }
 
     /// Supplies the CSS to embed when the document selects a *custom*
@@ -831,7 +857,7 @@ impl Options {
     /// This is Asciidoctor's `-a name`: the attribute is turned on and the
     /// document cannot change it. Use [`set_default`](Self::set_default) for
     /// the soft-set form.
-    pub fn set<N: Into<String>>(mut self, name: N) -> Self {
+    pub fn set_attribute<N: Into<String>>(mut self, name: N) -> Self {
         self.push(name, Action::Set, Precedence::Override);
         self
     }
@@ -841,7 +867,7 @@ impl Options {
     /// This is Asciidoctor's `-a name!`: the attribute is turned off and the
     /// document cannot turn it back on. Use
     /// [`unset_default`](Self::unset_default) for the soft-set form.
-    pub fn unset<N: Into<String>>(mut self, name: N) -> Self {
+    pub fn unset_attribute<N: Into<String>>(mut self, name: N) -> Self {
         self.push(name, Action::Unset, Precedence::Override);
         self
     }
@@ -1187,7 +1213,7 @@ impl Options {
         // is how the `inline` doctype (a fragment-conversion mode) is selected.
         // A caller-set doctype still overrides and locks out the document, so
         // the intrinsic remains API-controlled either way.
-        let doctype = self.doctype.as_deref().unwrap_or("article");
+        let doctype = self.doctype.unwrap_or_default().name();
         parser = parser.with_intrinsic_attribute("doctype", doctype, SILENT_API_ONLY);
 
         // Seed the processor-version intrinsics documents use to detect the
@@ -1363,6 +1389,10 @@ impl Options {
     /// directory from the `base_dir` option first and only falls back to the
     /// `docdir` attribute when that option is absent.
     pub(crate) fn effective_base_dir(&self) -> Option<PathBuf> {
+        if let Some(base) = &self.loaded_base_dir {
+            return Some(base.clone());
+        }
+
         if let Some(base) = &self.base_dir {
             return Some(absolute(base));
         }
@@ -1478,6 +1508,33 @@ impl Options {
         self.stylesheet_content.as_deref()
     }
 
+    /// These options with the settings that concern only rendering taken from
+    /// `overrides`, where it gives them.
+    pub(crate) fn with_render_settings_of(&self, overrides: &Self) -> Self {
+        let mut options = self.clone();
+        options.standalone = overrides.standalone.or(options.standalone);
+        options.source_locations = overrides.source_locations.or(options.source_locations);
+        if overrides.stylesheet_content.is_some() {
+            options
+                .stylesheet_content
+                .clone_from(&overrides.stylesheet_content);
+        }
+        options
+    }
+
+    /// These options with the paths that anchor file reads made absolute, so
+    /// that they mean the same if the current directory changes.
+    pub(crate) fn anchored(&self) -> Self {
+        let mut options = self.clone();
+        options.base_dir = self.base_dir.as_deref().map(absolute);
+        options.primary_file = self.primary_file.as_deref().map(absolute);
+
+        // The base directory can also come from a `docdir` attribute, which
+        // keeps the value that the caller gave.
+        options.loaded_base_dir = self.effective_base_dir();
+        options
+    }
+
     /// The options to assume for a `document` that comes without any: those
     /// that give the safe mode it was loaded in.
     pub(crate) fn for_document(document: &Document) -> Self {
@@ -1517,7 +1574,7 @@ impl Options {
 
     /// Fills in *standalone* as the output mode when the caller has not chosen
     /// one — the file entry points' default. A caller who set the mode
-    /// explicitly (including [`embedded(true)`](Self::embedded)) keeps their
+    /// explicitly (including `standalone(false)`) keeps their
     /// choice, so `convert_file` stays standalone by default while still
     /// honoring an explicit request for embedded output.
     pub(crate) fn default_standalone(mut self) -> Self {
@@ -1613,6 +1670,32 @@ fn absolute(path: &Path) -> PathBuf {
 mod tests {
     use crate::{Options, ReferenceTime, SafeMode};
 
+    // Loading fixes the directory that later reads resolve against, whichever
+    // setting it comes from, so a change of the current directory has no effect
+    // on it. `{docdir}` still gives the value of the caller.
+    #[test]
+    fn anchored_options_fix_the_base_directory() {
+        let expected = std::env::current_dir().expect("a directory").join("docs");
+
+        for options in [
+            Options::new().base_dir("docs"),
+            Options::new().input_file("docs/a.adoc"),
+            Options::new().attribute("docdir", "docs"),
+        ] {
+            let anchored = options.anchored();
+            assert_eq!(anchored.loaded_base_dir.as_ref(), Some(&expected));
+            assert_eq!(anchored.effective_base_dir().as_ref(), Some(&expected));
+        }
+
+        let options = Options::new()
+            .safe_mode(SafeMode::Safe)
+            .attribute("docdir", "docs");
+        let html = crate::convert_with("{docdir}", &options);
+        assert!(html.contains("<p>docs</p>"), "{html}");
+
+        assert_eq!(Options::new().anchored().effective_base_dir(), None);
+    }
+
     // `Options` must stay `Send + Sync` even with a custom handler installed,
     // so a caller can build one on one thread and move it into others (e.g. to
     // convert several documents in parallel) — every other field is plain
@@ -1702,14 +1785,17 @@ mod tests {
 
     #[test]
     fn set_turns_an_attribute_on() {
-        let html = convert_with("= Doc\n\nBody.", &Options::new().set("linkcss"));
+        let html = convert_with("= Doc\n\nBody.", &Options::new().set_attribute("linkcss"));
         assert!(html.contains("<link rel=\"stylesheet\" href=\"./asciidoctor.css\">"));
         assert!(!html.contains("<style>"));
     }
 
     #[test]
     fn unset_turns_an_attribute_off() {
-        let html = convert_with("= Doc\n\nBody.", &Options::new().unset("webfonts"));
+        let html = convert_with(
+            "= Doc\n\nBody.",
+            &Options::new().unset_attribute("webfonts"),
+        );
         assert!(!html.contains("<link rel=\"stylesheet\" href=\"https://fonts.googleapis.com"));
 
         // The default stylesheet is still present — linked, under the default
@@ -1732,7 +1818,7 @@ mod tests {
     #[test]
     fn override_unset_beats_a_header_value() {
         let source = "= Doc\n:webfonts: from-header\n\nBody.";
-        let html = convert_with(source, &Options::new().unset("webfonts"));
+        let html = convert_with(source, &Options::new().unset_attribute("webfonts"));
         assert!(!html.contains("<link rel=\"stylesheet\" href=\"https://fonts.googleapis.com"));
     }
 
@@ -1776,14 +1862,17 @@ mod tests {
     // them.
     #[test]
     fn attribute_names_are_lowercased() {
-        let html = convert_with("= Doc\n\nBody.", &Options::new().unset("WebFonts"));
+        let html = convert_with(
+            "= Doc\n\nBody.",
+            &Options::new().unset_attribute("WebFonts"),
+        );
         assert!(!html.contains("<link rel=\"stylesheet\" href=\"https://fonts.googleapis.com"));
     }
 
     // A bare `set` keeps the default family (Set, not an empty value).
     #[test]
     fn set_keeps_the_default_family() {
-        let html = convert_with("= Doc\n\nBody.", &Options::new().set("webfonts"));
+        let html = convert_with("= Doc\n\nBody.", &Options::new().set_attribute("webfonts"));
         assert!(html.contains(&font_link(DEFAULT_FAMILY)));
     }
 
@@ -1886,12 +1975,12 @@ mod tests {
             names(
                 Options::new()
                     .attribute("a", "1")
-                    .set("B")
-                    .unset("numbered")
+                    .set_attribute("B")
+                    .unset_attribute("numbered")
             ),
             ["a", "b", "sectnums"]
         );
-        assert!(names(Options::new().set("a").set_default("a")).is_empty());
+        assert!(names(Options::new().set_attribute("a").set_default("a")).is_empty());
         assert!(names(Options::new().attribute("a", "1@")).is_empty());
     }
 
@@ -1902,8 +1991,8 @@ mod tests {
     fn overridden_attributes_raise_no_lock_warning() {
         let options = Options::new()
             .attribute("toc", "right")
-            .set("sectnums")
-            .unset("icons");
+            .set_attribute("sectnums")
+            .unset_attribute("icons");
         let source = "= T\n:toc: left\n:sectnums!:\n:icons: font\n:linkcss:\n\nBody.";
         let doc = crate::load_with(source, &options);
 
@@ -1930,7 +2019,7 @@ mod tests {
     // stylesheet is embedded even under `Secure`.
     #[test]
     fn an_api_linkcss_unset_beats_the_secure_default() {
-        let html = convert_with("= Doc\n\nBody.", &Options::new().unset("linkcss"));
+        let html = convert_with("= Doc\n\nBody.", &Options::new().unset_attribute("linkcss"));
         assert!(html.contains("<style>"));
         assert!(!html.contains("./asciidoctor.css"));
     }
@@ -2024,7 +2113,7 @@ mod tests {
             "= Doc\n\nBody.",
             &Options::new()
                 .safe_mode(SafeMode::Server)
-                .set("docinfo")
+                .set_attribute("docinfo")
                 .base_dir(dir.clone())
                 .input_file(dir.join("guide.adoc")),
         );
@@ -2170,7 +2259,7 @@ mod tests {
             "= Doc\n:source-highlighter: highlightjs\n\n[source,ruby]\n----\nputs 1\n----",
             &Options::new()
                 .safe_mode(SafeMode::Server)
-                .set("source-highlighter"),
+                .set_attribute("source-highlighter"),
         );
 
         assert!(!html.contains("highlightjs highlight"), "{html}");
@@ -2184,7 +2273,7 @@ mod tests {
             "= Doc\n:source-highlighter: highlightjs\n\n[source,ruby]\n----\nputs 1\n----",
             &Options::new()
                 .safe_mode(SafeMode::Server)
-                .unset("source-highlighter"),
+                .unset_attribute("source-highlighter"),
         );
 
         assert!(!html.contains("highlightjs highlight"), "{html}");
@@ -2244,7 +2333,7 @@ mod tests {
         // valued `attribute("icons", …)` path above.
         let html = convert_with(
             "= Doc\n:icons: font\n\nNOTE: Heed this.",
-            &Options::new().set("icons"),
+            &Options::new().set_attribute("icons"),
         );
 
         // Image mode (a bare set), not font mode: an `<img>` icon and no glyph.
@@ -2261,7 +2350,7 @@ mod tests {
         // cannot turn them back on under `Secure`.
         let html = convert_with(
             "= Doc\n:icons: font\n\nNOTE: Heed this.",
-            &Options::new().unset("icons"),
+            &Options::new().unset_attribute("icons"),
         );
 
         assert!(html.contains("<div class=\"title\">Note</div>"), "{html}");
@@ -2763,7 +2852,7 @@ mod tests {
             "= Doc\n\ndir={docdir}",
             &Options::new()
                 .safe_mode(SafeMode::Safe)
-                .set("docdir")
+                .set_attribute("docdir")
                 .input_file(file.clone()),
         );
 
@@ -3164,7 +3253,7 @@ mod tests {
                 "image:known.png[] image:other.png[]",
                 &Options::new()
                     .safe_mode(SafeMode::Unsafe)
-                    .set("data-uri")
+                    .set_attribute("data-uri")
                     .image_file_handler(CatalogImageHandler),
             );
             assert!(
@@ -3189,7 +3278,7 @@ mod tests {
                     "image:known.png[]",
                     &Options::new()
                         .safe_mode(SafeMode::Unsafe)
-                        .set("data-uri")
+                        .set_attribute("data-uri")
                         .image_file_handler(CatalogImageHandler),
                 );
                 Some(format!("<svg><foreignObject>{html}</foreignObject></svg>"))
@@ -3202,7 +3291,7 @@ mod tests {
                 "image:diagram.svg[opts=inline] image:known.png[]",
                 &Options::new()
                     .safe_mode(SafeMode::Unsafe)
-                    .set("data-uri")
+                    .set_attribute("data-uri")
                     .image_file_handler(CatalogImageHandler)
                     .svg_file_handler(ConvertingSvgHandler),
             );
@@ -3215,7 +3304,7 @@ mod tests {
                 "image:diagram.svg[opts=inline]",
                 &Options::new()
                     .safe_mode(SafeMode::Unsafe)
-                    .set("data-uri")
+                    .set_attribute("data-uri")
                     .image_file_handler(CatalogImageHandler)
                     .svg_file_handler(FixedSvgHandler),
             );

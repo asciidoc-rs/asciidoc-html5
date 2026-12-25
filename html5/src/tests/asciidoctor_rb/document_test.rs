@@ -301,11 +301,11 @@ mod docinfo_files {
     fn parse_attrs(spec: &str, mut options: Options) -> Options {
         for token in spec.split_whitespace() {
             if let Some(name) = token.strip_suffix('!') {
-                options = options.unset(name);
+                options = options.unset_attribute(name);
             } else if let Some((name, value)) = token.split_once('=') {
                 options = options.attribute(name, value);
             } else {
-                options = options.set(token);
+                options = options.set_attribute(token);
             }
         }
         options
@@ -462,7 +462,9 @@ mod docinfo_files {
         for case in &cases {
             let options = parse_attrs(
                 case.spec,
-                Options::new().safe_mode(SafeMode::Server).set("linkcss"),
+                Options::new()
+                    .safe_mode(SafeMode::Server)
+                    .set_attribute("linkcss"),
             );
             let output = convert_file_with(&sample, &options).expect(case.spec);
             assert!(!output.is_empty(), "{}", case.spec);
@@ -482,7 +484,7 @@ mod docinfo_files {
             &sample,
             &Options::new()
                 .safe_mode(SafeMode::Server)
-                .set("linkcss")
+                .set_attribute("linkcss")
                 .attribute("docinfo", "private-head , shared-footer"),
         )
         .unwrap();
@@ -516,7 +518,7 @@ mod docinfo_files {
             &Options::new()
                 .safe_mode(SafeMode::Server)
                 .attribute("docinfo", "private-header")
-                .set("noheader"),
+                .set_attribute("noheader"),
         )
         .unwrap();
         assert!(!output.is_empty());
@@ -543,8 +545,8 @@ mod docinfo_files {
             fixture_path("basic.adoc"),
             &Options::new()
                 .safe_mode(SafeMode::Server)
-                .set("docinfo1")
-                .set("nofooter"),
+                .set_attribute("docinfo1")
+                .set_attribute("nofooter"),
         )
         .unwrap();
         assert!(!output.is_empty());
@@ -575,8 +577,8 @@ mod docinfo_files {
                 .safe_mode(SafeMode::Safe)
                 .attribute("docinfo", "shared")
                 .attribute("source-highlighter", "highlight.js")
-                .set("linkcss")
-                .unset("copycss"),
+                .set_attribute("linkcss")
+                .unset_attribute("copycss"),
         )
         .unwrap();
         assert_css(
@@ -631,7 +633,7 @@ mod docinfo_files {
             &sample,
             &base
                 .clone()
-                .set("docinfo")
+                .set_attribute("docinfo")
                 .attribute("docinfodir", "custom-docinfodir"),
         )
         .unwrap();
@@ -643,7 +645,7 @@ mod docinfo_files {
             &sample,
             &base
                 .clone()
-                .set("docinfo1")
+                .set_attribute("docinfo1")
                 .attribute("docinfodir", "custom-docinfodir"),
         )
         .unwrap();
@@ -655,7 +657,7 @@ mod docinfo_files {
             &sample,
             &base
                 .clone()
-                .set("docinfo2")
+                .set_attribute("docinfo2")
                 .attribute("docinfodir", "./custom-docinfodir"),
         )
         .unwrap();
@@ -667,7 +669,7 @@ mod docinfo_files {
             &sample,
             &base
                 .clone()
-                .set("docinfo2")
+                .set_attribute("docinfo2")
                 .attribute("docinfodir", "custom-docinfodir/subfolder"),
         )
         .unwrap();
@@ -753,17 +755,17 @@ mod docinfo_files {
         let sample = fixture_path("basic.adoc");
         let base = Options::new().safe_mode(SafeMode::Server);
 
-        let output = convert_file_with(&sample, &base.clone().set("docinfo")).unwrap();
+        let output = convert_file_with(&sample, &base.clone().set_attribute("docinfo")).unwrap();
         assert!(!output.is_empty());
         assert_css(&output, "body script", 1);
         assert_css(&output, "a#top", 0);
 
-        let output = convert_file_with(&sample, &base.clone().set("docinfo1")).unwrap();
+        let output = convert_file_with(&sample, &base.clone().set_attribute("docinfo1")).unwrap();
         assert!(!output.is_empty());
         assert_css(&output, "body script", 0);
         assert_css(&output, "a#top", 1);
 
-        let output = convert_file_with(&sample, &base.clone().set("docinfo2")).unwrap();
+        let output = convert_file_with(&sample, &base.clone().set_attribute("docinfo2")).unwrap();
         assert!(!output.is_empty());
         assert_css(&output, "body script", 1);
         assert_css(&output, "a#top", 1);
@@ -884,8 +886,11 @@ mod docinfo_files {
 
         // The DocBook half of this test is dropped (no DocBook backend); the
         // html5 half still verifies the default (Secure) safe mode.
-        let output =
-            convert_file_with(fixture_path("basic.adoc"), &Options::new().set("docinfo2")).unwrap();
+        let output = convert_file_with(
+            fixture_path("basic.adoc"),
+            &Options::new().set_attribute("docinfo2"),
+        )
+        .unwrap();
         assert!(!output.is_empty());
         assert_css(&output, r#"script[src="modernizr.js"]"#, 0);
         assert_css(&output, r#"meta[http-equiv="imagetoolbar"]"#, 0);
@@ -926,9 +931,9 @@ mod docinfo_files {
             fixture_path("subs.adoc"),
             &Options::new()
                 .safe_mode(SafeMode::Server)
-                .set("docinfo")
-                .unset("bootstrap-version")
-                .set("linkcss")
+                .set_attribute("docinfo")
+                .unset_attribute("bootstrap-version")
+                .set_attribute("linkcss")
                 .attribute("attribute-missing", "drop-line")
                 .standalone(true),
         )
@@ -966,9 +971,9 @@ mod docinfo_files {
             fixture_path("subs.adoc"),
             &Options::new()
                 .safe_mode(SafeMode::Server)
-                .set("docinfo")
+                .set_attribute("docinfo")
                 .attribute("docinfosubs", "attributes,replacements")
-                .set("linkcss")
+                .set_attribute("linkcss")
                 .standalone(true),
         )
         .unwrap();
@@ -1002,7 +1007,7 @@ mod mathjax {
 "#
         );
 
-        let output = convert_with("", &Options::new().standalone(true).set("stem"));
+        let output = convert_with("", &Options::new().standalone(true).set_attribute("stem"));
         assert!(output.contains(r#"<script type="text/x-mathjax-config">"#));
         assert!(output.contains(r#"inlineMath: [["\\(", "\\)"]]"#));
         assert!(output.contains(r#"displayMath: [["\\[", "\\]"]]"#));
@@ -1078,7 +1083,7 @@ mod converter {
 
         for (val, href, mime_type) in cases {
             let options = if val.is_empty() {
-                Options::new().standalone(true).set("favicon")
+                Options::new().standalone(true).set_attribute("favicon")
             } else {
                 Options::new().standalone(true).attribute("favicon", *val)
             };
@@ -2766,7 +2771,9 @@ mod structure {
 
         let result = convert_with(
             "= Document Title\n\npreamble",
-            &Options::new().standalone(true).unset("last-update-label"),
+            &Options::new()
+                .standalone(true)
+                .unset_attribute("last-update-label"),
         );
         assert_xpath(&result, r#"//*[@id="footer-text"]"#, 1);
         assert_xpath(
@@ -2906,7 +2913,7 @@ mod structure {
 
         let result = convert_with(
             "= Document Title\n\ncontent\n",
-            &Options::new().unset("notitle"),
+            &Options::new().unset_attribute("notitle"),
         );
         assert_xpath(&result, "/html", 0);
         assert_xpath(&result, "/h1", 1);
@@ -2964,12 +2971,12 @@ mod structure {
         // override (on).
         type OptFn = fn(Options) -> Options;
         let cases: &[(OptFn, &[&str])] = &[
-            (|o| o.unset("notitle"), &[]),
-            (|o| o.unset("notitle"), &[":!showtitle:"]),
+            (|o| o.unset_attribute("notitle"), &[]),
+            (|o| o.unset_attribute("notitle"), &[":!showtitle:"]),
             (|o| o.unset_default("notitle"), &[]),
             (|o| o.set_default("notitle"), &[":!notitle:"]),
             (|o| o.set_default("notitle"), &[":showtitle:"]),
-            (|o| o.set("showtitle"), &[":notitle:"]),
+            (|o| o.set_attribute("showtitle"), &[":notitle:"]),
             (|o| o.set_default("showtitle"), &[]),
             (|o| o.unset_default("showtitle"), &[":!notitle:"]),
             (|o| o, &[":!notitle:"]),
@@ -3039,11 +3046,11 @@ mod structure {
 
         type OptFn = fn(Options) -> Options;
         let cases: &[(OptFn, &[&str])] = &[
-            (|o| o.set("notitle"), &[]),
+            (|o| o.set_attribute("notitle"), &[]),
             (|o| o.set_default("notitle"), &[]),
             (|o| o.set_default("notitle"), &[":!showtitle:"]),
-            (|o| o.unset("showtitle"), &[]),
-            (|o| o.unset("showtitle"), &[]),
+            (|o| o.unset_attribute("showtitle"), &[]),
+            (|o| o.unset_attribute("showtitle"), &[]),
             (|o| o.set_default("showtitle"), &[":notitle:"]),
             (|o| o, &[":notitle:"]),
             (|o| o, &[":!showtitle:"]),
@@ -3250,7 +3257,7 @@ mod structure {
 
         let output = convert_with(
             "Text that has supporting information{empty}footnote:[An example footnote.].",
-            &Options::new().set("nofootnotes"),
+            &Options::new().set_attribute("nofootnotes"),
         );
         assert_css(&output, "#footnotes", 0);
     }

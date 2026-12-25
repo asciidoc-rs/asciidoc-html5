@@ -15,11 +15,14 @@ fn page(source: &str) -> String {
 }
 
 fn page_with(source: &str, options: Options) -> String {
-    convert_with(source, &options.standalone(true).unset("stylesheet"))
+    convert_with(
+        source,
+        &options.standalone(true).unset_attribute("stylesheet"),
+    )
 }
 
 fn embed_with(source: &str, options: Options) -> String {
-    convert_with(source, &options.embedded(true))
+    convert_with(source, &options.standalone(false))
 }
 
 #[track_caller]
@@ -65,10 +68,10 @@ fn the_output_mode_decides_the_initial_attributes() {
     // Neither the caller nor the document can change `embedded`.
     let html = convert_with(
         &MODE_ATTRIBUTES.replace("= T\n", "= T\n:embedded:\n"),
-        &safe().standalone(true).set("embedded"),
+        &safe().standalone(true).set_attribute("embedded"),
     );
     assert_has(&html, standalone);
-    let html = embed_with(MODE_ATTRIBUTES, safe().unset("embedded"));
+    let html = embed_with(MODE_ATTRIBUTES, safe().unset_attribute("embedded"));
     assert_has(&html, "<p>embedded\n");
 
     // Both can still set the others in embedded output.
@@ -93,7 +96,8 @@ fn a_document_loaded_as_embedded_renders_as_a_whole_page() {
     assert_has(&html, "<h1>T</h1>");
 
     // The caller and the header still decide.
-    let html = convert_document_with(&document, &standalone.clone().unset("stylesheet"));
+    let unset = load_with("= T\n\ntext", &fixed_time.unset_attribute("stylesheet"));
+    let html = convert_document_with(&unset, &standalone);
     assert_lacks(&html, "asciidoctor.css");
     let html = convert_document_with(&load("= T\n:!stylesheet:\n\ntext"), &standalone);
     assert_lacks(&html, "asciidoctor.css");
@@ -111,16 +115,36 @@ fn notitle_and_showtitle() {
         (|o| o, ":!showtitle:\n", false, false),
         (|o| o, ":notitle:\n:showtitle:\n", true, true),
         (|o| o, ":showtitle:\n:notitle:\n", false, false),
-        (|o| o.unset("showtitle"), "", false, true),
-        (|o| o.unset("showtitle"), ":!notitle:\n", false, true),
+        (|o| o.unset_attribute("showtitle"), "", false, true),
+        (
+            |o| o.unset_attribute("showtitle"),
+            ":!notitle:\n",
+            false,
+            true,
+        ),
         (|o| o.unset_default("showtitle"), ":!notitle:\n", true, true),
-        (|o| o.set("showtitle"), ":notitle:\n", true, false),
-        (|o| o.set("notitle"), "", false, false),
-        (|o| o.set("notitle"), ":showtitle:\n", false, false),
+        (|o| o.set_attribute("showtitle"), ":notitle:\n", true, false),
+        (|o| o.set_attribute("notitle"), "", false, false),
+        (
+            |o| o.set_attribute("notitle"),
+            ":showtitle:\n",
+            false,
+            false,
+        ),
         (|o| o.attribute("notitle", "@"), ":showtitle:\n", true, true),
-        (|o| o.unset("notitle"), ":notitle:\n", true, true),
-        (|o| o.set("notitle").set("showtitle"), "", true, false),
-        (|o| o.set("showtitle").set("notitle"), "", false, false),
+        (|o| o.unset_attribute("notitle"), ":notitle:\n", true, true),
+        (
+            |o| o.set_attribute("notitle").set_attribute("showtitle"),
+            "",
+            true,
+            false,
+        ),
+        (
+            |o| o.set_attribute("showtitle").set_attribute("notitle"),
+            "",
+            false,
+            false,
+        ),
     ];
 
     for (index, (set, entries, embedded, standalone)) in cases.iter().enumerate() {
@@ -133,14 +157,14 @@ fn notitle_and_showtitle() {
     }
 
     // Without the options, the document's own attributes decide.
-    let document = load_with("= T\n\ntext", &Options::new().set("showtitle"));
+    let document = load_with("= T\n\ntext", &Options::new().set_attribute("showtitle"));
     assert_has(&convert_document(&document), "<h1>T</h1>");
     assert_lacks(&convert_document(&load("= T\n\ntext")), "<h1>");
 }
 
 #[test]
 fn an_embedded_title_is_that_of_the_document() {
-    let show = || Options::new().set("showtitle");
+    let show = || Options::new().set_attribute("showtitle");
     let html = embed_with("= T\n:title: Other\n\ntext", show());
     assert_has(&html, "<h1>T</h1>");
     assert_lacks(&embed_with(":title: Other\n\ntext", show()), "<h1>");
@@ -229,7 +253,10 @@ fn attributes_without_a_value_are_set() {
     for (name, element) in expected {
         let by_document = format!("= T\n:{name}:\n\ntext");
         assert_has(&page_with(&by_document, options()), element);
-        assert_has(&page_with("= T\n\ntext", options().set(name)), element);
+        assert_has(
+            &page_with("= T\n\ntext", options().set_attribute(name)),
+            element,
+        );
         let by_value = options().attribute(name, "");
         assert_has(&page_with("= T\n\ntext", by_value), element);
         assert_lacks(&page_with("= T\n\ntext", options()), element);
@@ -251,7 +278,10 @@ fn attributes_without_a_value_are_set() {
 
 #[test]
 fn an_attribute_that_the_caller_sets_without_a_value_is_empty() {
-    let options = Options::new().set("stem").set("docinfo").set("icons");
+    let options = Options::new()
+        .set_attribute("stem")
+        .set_attribute("docinfo")
+        .set_attribute("icons");
     let source = "x [{stem}] [{docinfo}] [{icons}]";
     for mode in [SafeMode::Safe, SafeMode::Server, SafeMode::Secure] {
         let html = convert_with(source, &options.clone().safe_mode(mode));
@@ -271,7 +301,7 @@ fn nolang_removes_the_lang_attribute() {
 
 #[test]
 fn css_signature_is_the_id_of_the_document() {
-    let show = || Options::new().set("showtitle");
+    let show = || Options::new().set_attribute("showtitle");
 
     let source = "= T\n:css-signature: sig\n\ntext";
     assert_has(&page(source), "<body id=\"sig\" class=\"article\">");
@@ -388,8 +418,8 @@ fn the_input_file_decides_its_attributes() {
     };
 
     let file = dir.join("test.adoc");
-    let html =
-        convert_file_with(&file, &given(Options::new()).embedded(true)).expect("a readable file");
+    let html = convert_file_with(&file, &given(Options::new()).standalone(false))
+        .expect("a readable file");
     let expected = format!("<p>test.adoc {} {}</p>", file.display(), dir.display());
     let _ = std::fs::remove_dir_all(&dir);
     assert_has(&html, &expected);

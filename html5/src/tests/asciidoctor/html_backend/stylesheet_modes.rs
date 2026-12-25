@@ -154,8 +154,8 @@ Let's find out.
 
     // The page sets `linkcss` from the document header or CLI (`-a linkcss`);
     // we supply it the same way — as an external attribute — through
-    // `Options::set`, the API the `adoc -a` option feeds into.
-    let html = convert_with("= Doc\n\nBody.", &Options::new().set("linkcss"));
+    // `Options::set_attribute`, the API the `adoc -a` option feeds into.
+    let html = convert_with("= Doc\n\nBody.", &Options::new().set_attribute("linkcss"));
     assert!(html.contains("<link rel=\"stylesheet\" href=\"./asciidoctor.css\">"));
 }
 
@@ -230,8 +230,8 @@ You should see a file named [.path]_asciidoctor.css_.
         dir.join("my-document.adoc"),
         &Options::new()
             .safe_mode(SafeMode::Server)
-            .set("linkcss")
-            .set("copycss"),
+            .set_attribute("linkcss")
+            .set_attribute("copycss"),
         &mut writer,
     )
     .expect("convert");
@@ -248,8 +248,8 @@ You should see a file named [.path]_asciidoctor.css_.
         dir.join("my-document.adoc"),
         &Options::new()
             .safe_mode(SafeMode::Server)
-            .set("linkcss")
-            .set("copycss")
+            .set_attribute("linkcss")
+            .set_attribute("copycss")
             .attribute("stylesheet", "my-theme.css"),
         &mut custom_writer,
     )
@@ -324,7 +324,7 @@ In either case, if you inspect the output directory, you will see that the style
         &Options::new()
             .standalone(true)
             .safe_mode(SafeMode::Server)
-            .set("linkcss"),
+            .set_attribute("linkcss"),
         &mut writer,
     )
     .expect("convert");
@@ -384,7 +384,7 @@ NOTE: When the `stylesheet` attribute is unset, the `linkcss` and `copycss` attr
     // stylesheet.
     let with_linkcss = convert_with(
         "= My Document\n:stylesheet!:\n\nHello.",
-        &Options::new().set("linkcss"),
+        &Options::new().set_attribute("linkcss"),
     );
     assert!(!with_linkcss.contains("<link rel=\"stylesheet\""));
 

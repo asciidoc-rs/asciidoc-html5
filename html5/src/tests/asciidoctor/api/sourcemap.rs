@@ -202,7 +202,7 @@ doc.adoc: line 5
     );
 
     let doc = load(SAMPLE);
-    let paragraph = first_paragraph(&doc);
+    let paragraph = first_paragraph(&*doc);
 
     // The paragraph starts on line 5, as the example's output shows.
     assert_eq!(paragraph.span().line(), 5);
@@ -297,7 +297,7 @@ then the source location will follow the paragraph into that file:
     let doc =
         load_file_with(dir.join("doc.adoc"), &options).expect("load_file_with reads the file");
 
-    let paragraph = first_paragraph(&doc);
+    let paragraph = first_paragraph(&*doc);
     let line = paragraph.span().line();
 
     let origin = doc.source_map().original_file_and_line(line).unwrap();

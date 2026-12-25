@@ -73,7 +73,7 @@ into scope to call its methods on either one:
 
 [,rust]
 ----
-use asciidoc_parser::blocks::FindBlocks;
+use asciidoc_html5::asciidoc_parser::blocks::FindBlocks;
 ----
 
 "#
@@ -164,7 +164,7 @@ fn descendant_blocks_yields_the_full_walk() {
         r#"
 [,rust]
 ----
-use asciidoc_parser::blocks::{FindBlocks, IsBlock};
+use asciidoc_html5::asciidoc_parser::blocks::{FindBlocks, IsBlock};
 
 let contexts: Vec<_> = doc
     .descendant_blocks()
@@ -225,7 +225,7 @@ starting block in the results, chain it yourself:
 
 [,rust]
 ----
-use asciidoc_parser::blocks::FindBlocks;
+use asciidoc_html5::asciidoc_parser::blocks::FindBlocks;
 
 let with_self = std::iter::once(block).chain(block.descendant_blocks());
 ----
@@ -259,7 +259,7 @@ fn counting_top_level_sections() {
         r#"
 [,rust]
 ----
-use asciidoc_parser::blocks::{Block, FindBlocks};
+use asciidoc_html5::asciidoc_parser::blocks::{Block, FindBlocks};
 
 let top_level_sections = doc
     .descendant_blocks()
@@ -297,7 +297,7 @@ fn searching_a_single_section_subtree() {
         r#"
 [,rust]
 ----
-use asciidoc_parser::blocks::{Block, FindBlocks, IsBlock};
+use asciidoc_html5::asciidoc_parser::blocks::{Block, FindBlocks, IsBlock};
 
 let first_section = doc
     .descendant_blocks()
@@ -357,7 +357,7 @@ fn selector_combines_context_and_style() {
         r#"
 [,rust]
 ----
-use asciidoc_parser::blocks::{BlockSelector, FindBlocks};
+use asciidoc_html5::asciidoc_parser::blocks::{BlockSelector, FindBlocks};
 
 let source_listings = doc
     .find_blocks(&BlockSelector::new().context("listing").style("source"))
@@ -391,7 +391,7 @@ fn selector_by_style_alone() {
         r#"
 [,rust]
 ----
-use asciidoc_parser::blocks::{BlockSelector, FindBlocks};
+use asciidoc_html5::asciidoc_parser::blocks::{BlockSelector, FindBlocks};
 
 let all_source_blocks = doc.find_blocks(&BlockSelector::new().style("source")).count();
 
@@ -422,7 +422,7 @@ fn selector_by_role() {
         r#"
 [,rust]
 ----
-use asciidoc_parser::blocks::{BlockSelector, FindBlocks};
+use asciidoc_html5::asciidoc_parser::blocks::{BlockSelector, FindBlocks};
 
 let blocks_with_role = doc.find_blocks(&BlockSelector::new().role("primary")).count();
 
@@ -456,7 +456,7 @@ fn find_block_by_id_returns_the_single_match() {
         r#"
 [,rust]
 ----
-use asciidoc_parser::blocks::{FindBlocks, IsBlock};
+use asciidoc_html5::asciidoc_parser::blocks::{FindBlocks, IsBlock};
 
 let install = doc.find_block_by_id("install").unwrap();
 
@@ -490,7 +490,7 @@ fn selector_can_traverse_documents() {
         r#"
 [,rust]
 ----
-use asciidoc_parser::blocks::{BlockSelector, FindBlocks};
+use asciidoc_html5::asciidoc_parser::blocks::{BlockSelector, FindBlocks};
 
 let all_blocks = doc.find_blocks(&BlockSelector::new().traverse_documents(true));
 ----
@@ -538,7 +538,7 @@ fn traverse_blocks_prunes_to_top_level_sidebars() {
         r#"
 [,rust]
 ----
-use asciidoc_parser::blocks::{Descend, FindBlocks, IsBlock};
+use asciidoc_html5::asciidoc_parser::blocks::{Descend, FindBlocks, IsBlock};
 
 let top_level_sidebars = doc
     .traverse_blocks(|block| {
@@ -597,7 +597,7 @@ fn child_blocks_yields_direct_children() {
         r#"
 [,rust]
 ----
-use asciidoc_parser::blocks::FindBlocks;
+use asciidoc_html5::asciidoc_parser::blocks::FindBlocks;
 
 for block in doc.child_blocks() {
     // inspect each top-level block, and recurse with `block.child_blocks()`

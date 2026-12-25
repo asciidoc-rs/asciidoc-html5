@@ -48,10 +48,11 @@ Converting AsciiDoc happens in two steps:
 
 load:: The AsciiDoc source is parsed into a document model -- an in-memory tree of
 the document's elements. `load` (for a string) and `load_file` (for a file)
-perform this step, returning an
+perform this step, returning a `Document`. It gives you every method of the
 https://docs.rs/asciidoc-parser/latest/asciidoc_parser/document/struct.Document.html[`asciidoc_parser::Document`]
-(the parsing itself is handled by
-https://crates.io/crates/asciidoc-parser[`asciidoc-parser`]).
+that it holds (the parsing itself is handled by
+https://crates.io/crates/asciidoc-parser[`asciidoc-parser`]), and remembers the
+options it was loaded with.
 
 convert:: The document model is rendered to HTML5.
 
@@ -120,8 +121,7 @@ fn entry_points() {
 
 The library provides five basic entry points: a _convert_ and a _load_ function
 for each input, plus `convert_document` to render a document you already hold.
-Each parsing entry point also has an option-aware `_with` variant, described
-below.
+Each of them also has an option-aware `_with` variant, described below.
 
 The convert entry points parse and render in one call, returning the HTML as a
 `String`:
@@ -131,7 +131,7 @@ The convert entry points parse and render in one call, returning the HTML as a
 `asciidoc_html5::convert_file`:: reads an AsciiDoc file, parses it, and renders it
 to a standalone HTML5 document, returning the HTML as a `String`.
 
-The load entry points parse only, returning an `asciidoc_parser::Document` you can
+The load entry points parse only, returning a `Document` you can
 inspect or transform before rendering:
 
 `asciidoc_html5::load`:: parses an AsciiDoc string into a document.
@@ -139,8 +139,9 @@ inspect or transform before rendering:
 
 And `convert_document` renders a document you already hold:
 
-`asciidoc_html5::convert_document`:: renders an already-parsed
-`asciidoc_parser::Document` to embedded (body-only) HTML5.
+`asciidoc_html5::convert_document`:: renders an already-parsed `Document` to HTML5,
+under the options it was loaded with. By default, that is embedded (body-only)
+HTML5.
 
 "#
     );
@@ -199,7 +200,7 @@ frame -- ready to drop into a surrounding template. The file entry point
 
 To choose the mode explicitly, set it on the `Options` and convert with a `_with`
 entry point: `Options::standalone(true)` forces a complete document, and
-`Options::embedded(true)` forces body-only output. When a document title is
+`Options::standalone(false)` forces body-only (embedded) output. When a document title is
 present, embedded output includes its `<h1>` only when the title is enabled --
 by setting `showtitle`, or equivalently by unsetting `notitle`, which Asciidoctor
 links to `showtitle` as its inverse.
@@ -222,18 +223,18 @@ links to `showtitle` as its inverse.
     let _ = std::fs::remove_file(&path);
     assert!(standalone_file.starts_with("<!DOCTYPE html>"));
 
-    // `standalone(true)` forces a complete document; `embedded(true)` forces
+    // `standalone(true)` forces a complete document; `standalone(false)` forces
     // body-only output — for either kind of entry point.
     let forced_standalone = convert_with("= Doc\n\nBody.", &Options::new().standalone(true));
     assert!(forced_standalone.starts_with("<!DOCTYPE html>"));
-    let forced_embedded = convert_with("= Doc\n\nBody.", &Options::new().embedded(true));
+    let forced_embedded = convert_with("= Doc\n\nBody.", &Options::new().standalone(false));
     assert!(!forced_embedded.starts_with("<!DOCTYPE html>"));
 
     // Embedded output shows the doctitle `<h1>` only when the title is enabled:
     // by `showtitle`, or equivalently by unsetting `notitle` (its inverse).
-    let with_title = convert_with("= Doc\n\nBody.", &Options::new().set("showtitle"));
+    let with_title = convert_with("= Doc\n\nBody.", &Options::new().set_attribute("showtitle"));
     assert!(with_title.contains("<h1>Doc</h1>"));
-    let via_notitle = convert_with("= Doc\n\nBody.", &Options::new().unset("notitle"));
+    let via_notitle = convert_with("= Doc\n\nBody.", &Options::new().unset_attribute("notitle"));
     assert!(via_notitle.contains("<h1>Doc</h1>"));
     let without_title = convert("= Doc\n\nBody.");
     assert!(!without_title.contains("<h1>"));
@@ -278,8 +279,8 @@ assert!(html.contains("family=Ubuntu+Mono:400"));
 By default an attribute supplied this way _overrides_ the document: it wins over
 an assignment of the same name in the document header. Use `attribute_default`
 (Asciidoctor's soft-set `name=value@`) to treat your value as a fallback the
-document can override instead. The `set` and `unset` methods turn an attribute on
-or off, matching Asciidoctor's `name` and `name!`.
+document can override instead. The `set_attribute` and `unset_attribute` methods
+turn an attribute on or off, matching Asciidoctor's `name` and `name!`.
 
 "#
     );
@@ -315,12 +316,12 @@ or off, matching Asciidoctor's `name` and `name!`.
     // `set` turns an attribute on, `unset` turns it off.
     let linked = convert_with(
         "= Doc\n\nBody.",
-        &Options::new().standalone(true).set("linkcss"),
+        &Options::new().standalone(true).set_attribute("linkcss"),
     );
     assert!(linked.contains("<link rel=\"stylesheet\" href=\"./asciidoctor.css\">"));
     let unfonted = convert_with(
         "= Doc\n\nBody.",
-        &Options::new().standalone(true).unset("webfonts"),
+        &Options::new().standalone(true).unset_attribute("webfonts"),
     );
     assert!(!unfonted.contains("<link rel=\"stylesheet\" href=\"https://fonts.googleapis.com"));
 }
@@ -329,7 +330,14 @@ non_normative!(
     r#"
 The load entry points take the same `Options`: `load_with` and `load_file_with`
 are the option-aware counterparts of `load` and `load_file`, applying these
-settings at parse time and returning the document without rendering it.
+settings at parse time and returning the document without rendering it. The
+document keeps them, so `convert_document` renders it under the same options.
+
+`convert_document_with` can change the settings that concern only rendering:
+`standalone`, `stylesheet_content` and `source_locations`. It ignores any other,
+because the document has already been parsed. In particular, the safe mode and the
+base directory for reading images and stylesheets are always those that the
+document was loaded with.
 
 [NOTE]
 .Known limitation

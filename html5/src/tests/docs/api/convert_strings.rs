@@ -52,7 +52,7 @@ fn load_parses_a_string_into_a_document() {
 
 Loading parses the source into a document model without converting it.
 `asciidoc-html5` relies on https://crates.io/crates/asciidoc-parser[`asciidoc-parser`]
-for this step, which returns an
+for this step. The `Document` you get back holds an
 https://docs.rs/asciidoc-parser/latest/asciidoc_parser/document/struct.Document.html[`asciidoc_parser::Document`]
 carrying the document's full block structure.
 
@@ -81,7 +81,7 @@ its top-level blocks:
 
 [,rust]
 ----
-use asciidoc_parser::blocks::FindBlocks;
+use asciidoc_html5::asciidoc_parser::blocks::FindBlocks;
 
 assert!(doc.child_blocks().next().is_some());
 ----
@@ -208,7 +208,7 @@ backend.
 
 To choose the mode explicitly, build an `Options` and convert with `convert_with`:
 `Options::standalone(true)` returns a complete document from a string, and
-`Options::embedded(true)` returns body-only output from a file. When the document
+`Options::standalone(false)` returns body-only output from a file. When the document
 has a title, embedded output includes its `<h1>` only when the title is enabled --
 by setting `showtitle`, or equivalently by unsetting `notitle`, which Asciidoctor
 links to `showtitle` as its inverse.
@@ -247,15 +247,15 @@ assert!(html.starts_with("<!DOCTYPE html>"));
     let html = convert_with(SAMPLE, &opts);
     assert!(html.starts_with("<!DOCTYPE html>"));
 
-    // `embedded(true)` forces body-only output for a file, too.
-    let forced_embedded = convert_with(SAMPLE, &Options::new().embedded(true));
+    // `standalone(false)` forces body-only output for a file, too.
+    let forced_embedded = convert_with(SAMPLE, &Options::new().standalone(false));
     assert!(!forced_embedded.starts_with("<!DOCTYPE html>"));
 
     // With a title, embedded output shows the doctitle `<h1>` only when the
     // title is enabled: by `showtitle`, or equivalently by unsetting `notitle`.
-    let with_title = convert_with("= Doc\n\nBody.", &Options::new().set("showtitle"));
+    let with_title = convert_with("= Doc\n\nBody.", &Options::new().set_attribute("showtitle"));
     assert!(with_title.contains("<h1>Doc</h1>"));
-    let via_notitle = convert_with("= Doc\n\nBody.", &Options::new().unset("notitle"));
+    let via_notitle = convert_with("= Doc\n\nBody.", &Options::new().unset_attribute("notitle"));
     assert!(via_notitle.contains("<h1>Doc</h1>"));
     assert!(!convert("= Doc\n\nBody.").contains("<h1>"));
 }
@@ -265,10 +265,10 @@ non_normative!(
 [NOTE]
 .Known limitation
 ====
-Asciidoctor can also return the inline markup only (its `doctype: 'inline'`
-option) and convert to other backends such as DocBook. This renderer models only
-the `article` doctype and produces HTML5 only, so inline-only output is not
-available, and DocBook and the other Asciidoctor backends are not planned.
+Asciidoctor can also convert to other backends such as DocBook. This renderer
+produces HTML5 only, and DocBook and the other Asciidoctor backends are not
+planned. As in Asciidoctor, you can get the inline markup only: use
+`Options::doctype(Doctype::Inline)`.
 ====
 
 That covers the basics of loading and converting AsciiDoc strings using the API.

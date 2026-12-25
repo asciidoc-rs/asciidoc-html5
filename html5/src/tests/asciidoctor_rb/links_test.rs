@@ -6,8 +6,9 @@
 //! not inline markup). The overwhelming majority of these tests therefore port
 //! directly, driven through `convert` (embedded, the counterpart to
 //! `convert_string_to_embedded`), `convert_with(..standalone(true)..)` (the
-//! counterpart to `convert_string`), or `convert_with(..doctype("inline")..)`
-//! (the counterpart to `convert_inline_string`).
+//! counterpart to `convert_string`), or
+//! `convert_with(..doctype(Doctype::Inline)..)` (the counterpart to
+//! `convert_inline_string`).
 //!
 //! Tests that assert on the reference catalog (`doc.catalog[:refs]`) port too:
 //! this crate re-exports the parsed `Document` through [`load`]/[`load_with`],
@@ -48,7 +49,7 @@ use asciidoc_parser::warnings::WarningKind;
 use crate::{
     convert, convert_document, convert_with, load, load_file_with, load_with,
     tests::{assert_html::assert_xpath, sdd::*},
-    Options, SafeMode,
+    Doctype, Options, SafeMode,
 };
 
 track_file!("ref/asciidoctor/test/links_test.rb");
@@ -242,7 +243,7 @@ fn should_not_hide_bare_uri_scheme_in_implicit_text_of_link_macro_when_hide_uri_
         let html = convert_with(
             input,
             &Options::new()
-                .doctype("inline")
+                .doctype(Doctype::Inline)
                 .attribute("hide-uri-scheme", ""),
         );
         assert_xpath(&html, &format!(r####"/a[text() = "{expected}"]"####), 1);
@@ -407,7 +408,7 @@ fn qualified_url_with_label_containing_square_brackets_using_link_macro() {
     // DocBook assertion targets a backend this crate does not implement.
     let html = convert_with(
         "http://example.com[[bracket1\\]]",
-        &Options::new().doctype("inline"),
+        &Options::new().doctype(Doctype::Inline),
     );
     assert_includes(
         &html,
@@ -2102,7 +2103,7 @@ fn repeating_inline_anchor_macro_with_empty_reftext() {
 
     let result = convert_with(
         "anchor:one[] anchor:two[] anchor:three[]",
-        &Options::new().doctype("inline"),
+        &Options::new().doctype(Doctype::Inline),
     );
     assert_eq!(
         result,
@@ -2125,7 +2126,7 @@ fn mixed_inline_anchor_macro_and_anchor_shorthand_with_empty_reftext() {
 
     let result = convert_with(
         "anchor:one[][[two]]anchor:three[][[four]]anchor:five[]",
-        &Options::new().doctype("inline"),
+        &Options::new().doctype(Doctype::Inline),
     );
     assert_eq!(
         result,

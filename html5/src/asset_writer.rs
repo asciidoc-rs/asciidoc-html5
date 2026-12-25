@@ -26,32 +26,79 @@ use std::{
 
 use crate::include_handler;
 
+/// What a companion file is for.
+///
+/// More kinds may be added, so a `match` on this needs a wildcard arm.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[non_exhaustive]
+pub enum AssetKind {
+    /// The stylesheet that the HTML links to, copied under the `copycss`
+    /// attribute.
+    Stylesheet,
+}
+
+/// A companion file for an [`AssetWriter`] to write.
+#[derive(Clone, Copy, Debug)]
+pub struct Asset<'a> {
+    kind: AssetKind,
+    path: &'a Path,
+    content: &'a [u8],
+}
+
+impl<'a> Asset<'a> {
+    pub(crate) fn new(kind: AssetKind, path: &'a Path, content: &'a [u8]) -> Self {
+        Self {
+            kind,
+            path,
+            content,
+        }
+    }
+
+    /// What the file is for.
+    pub fn kind(&self) -> AssetKind {
+        self.kind
+    }
+
+    /// The path to write the file to, relative to the caller's output
+    /// directory.
+    ///
+    /// Unless the writer [accepts outside
+    /// paths](AssetWriter::accepts_outside_paths), this is always relative and
+    /// never escapes the output directory (a [`DirAssetWriter`] additionally
+    /// clamps it), so a writer may join it under a root of its choosing. It may
+    /// contain more than one component — the stylesheet copied under `copycss`
+    /// mirrors its `stylesdir` web path, for example `css/theme.css`.
+    pub fn path(&self) -> &'a Path {
+        self.path
+    }
+
+    /// The bytes to write.
+    pub fn content(&self) -> &'a [u8] {
+        self.content
+    }
+}
+
 /// A sink for the companion files a conversion produces alongside the HTML it
 /// returns.
 ///
 /// The converter calls [`write_asset`](Self::write_asset) once for each file,
-/// passing a path *relative to the output directory* and the bytes to write.
+/// passing an [`Asset`] that holds a path *relative to the output directory*
+/// and the bytes to write.
 /// The caller controls where the output directory is, and therefore where the
 /// files ultimately land; see [`DirAssetWriter`] for the on-disk case.
 ///
 /// Only the `copycss` stylesheet copy uses this today, so at most one asset is
-/// written per conversion.
+/// written per conversion. Later versions may write other files; see
+/// [`Asset::kind`].
 pub trait AssetWriter {
-    /// Writes `content` to `path`, interpreted relative to the caller's output
-    /// directory.
-    ///
-    /// Unless [`accepts_outside_paths`](Self::accepts_outside_paths) returns
-    /// `true`, `path` is always relative and never escapes the output directory
-    /// (a [`DirAssetWriter`] additionally clamps it), so an implementation may
-    /// join it under a root of its choosing. It may contain more than one
-    /// component — the stylesheet copied under `copycss` mirrors its
-    /// `stylesdir` web path, for example `css/theme.css`.
+    /// Writes the content of `asset` to its [path](Asset::path), relative to the
+    /// caller's output directory.
     ///
     /// # Errors
     ///
     /// Returns any [`io::Error`] the write encounters; the `_with_writer` entry
-    /// points propagate it.
-    fn write_asset(&mut self, path: &Path, content: &[u8]) -> io::Result<()>;
+    /// points return it as an [`Error::WriteAsset`](crate::Error::WriteAsset).
+    fn write_asset(&mut self, asset: &Asset<'_>) -> io::Result<()>;
 
     /// Whether [`write_asset`](Self::write_asset) may be handed a path outside
     /// the output directory: an absolute path, or a relative one that climbs
@@ -127,6 +174,7 @@ impl DirAssetWriter {
     /// additionally refuses to follow a symlink when confined. It lets a
     /// caller learn where an asset would land — for example, to detect a
     /// collision with the primary output file.
+    #[must_use]
     pub fn destination(&self, path: &Path) -> PathBuf {
         // Anchor a path that may leave the root at the root's absolute path, so
         // that its `..` components can climb past the start of a relative root.
@@ -207,8 +255,9 @@ impl DirAssetWriter {
 }
 
 impl AssetWriter for DirAssetWriter {
-    fn write_asset(&mut self, path: &Path, content: &[u8]) -> io::Result<()> {
-        let dest = self.destination(path);
+    fn write_asset(&mut self, asset: &Asset<'_>) -> io::Result<()> {
+        let dest = self.destination(asset.path());
+        let content = asset.content();
 
         // Leave a file that already holds this content alone. A stylesheet
         // linked from beside its document is copied onto itself, which must
@@ -251,8 +300,9 @@ pub(crate) struct RecordingAssetWriter {
 
 #[cfg(test)]
 impl AssetWriter for RecordingAssetWriter {
-    fn write_asset(&mut self, path: &Path, content: &[u8]) -> io::Result<()> {
-        self.written.push((path.to_path_buf(), content.to_vec()));
+    fn write_asset(&mut self, asset: &Asset<'_>) -> io::Result<()> {
+        self.written
+            .push((asset.path().to_path_buf(), asset.content().to_vec()));
         Ok(())
     }
 }
@@ -261,7 +311,12 @@ impl AssetWriter for RecordingAssetWriter {
 mod tests {
     use std::path::Path;
 
-    use super::{AssetWriter, DirAssetWriter};
+    use super::{Asset, AssetKind, AssetWriter, DirAssetWriter};
+
+    /// A stylesheet to write.
+    fn css<'a>(path: &'a Path, content: &'a [u8]) -> Asset<'a> {
+        Asset::new(AssetKind::Stylesheet, path, content)
+    }
 
     // A multi-component relative path is written under the root, creating the
     // intermediate directory.
@@ -272,7 +327,7 @@ mod tests {
         let mut writer = DirAssetWriter::new(&root);
 
         writer
-            .write_asset(Path::new("css/theme.css"), b"body {}")
+            .write_asset(&css(Path::new("css/theme.css"), b"body {}"))
             .expect("write");
 
         let dest = root.join("css").join("theme.css");
@@ -290,7 +345,7 @@ mod tests {
         let mut writer = DirAssetWriter::new(&root);
 
         writer
-            .write_asset(Path::new("../../escape.css"), b"x")
+            .write_asset(&css(Path::new("../../escape.css"), b"x"))
             .expect("write");
 
         assert_eq!(std::fs::read(root.join("escape.css")).unwrap(), b"x");
@@ -306,7 +361,7 @@ mod tests {
         let mut writer = DirAssetWriter::new(&root);
 
         writer
-            .write_asset(Path::new("a/../b.css"), b"y")
+            .write_asset(&css(Path::new("a/../b.css"), b"y"))
             .expect("write");
 
         assert_eq!(std::fs::read(root.join("b.css")).unwrap(), b"y");
@@ -331,7 +386,7 @@ mod tests {
         std::os::unix::fs::symlink(&outside, root.join("css")).expect("symlink");
 
         let mut writer = DirAssetWriter::new(&root);
-        let result = writer.write_asset(Path::new("css/theme.css"), b"body {}");
+        let result = writer.write_asset(&css(Path::new("css/theme.css"), b"body {}"));
 
         assert!(result.is_err());
         assert!(!outside.join("theme.css").exists());
@@ -353,7 +408,7 @@ mod tests {
 
         let mut writer = DirAssetWriter::new(&root);
         assert!(writer
-            .write_asset(Path::new("css/made/by/theme.css"), b"body {}")
+            .write_asset(&css(Path::new("css/made/by/theme.css"), b"body {}"))
             .is_err());
 
         assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
@@ -378,7 +433,7 @@ mod tests {
         let mut confined = DirAssetWriter::new(&root);
         for name in ["theme.css", "dangling.css"] {
             let error = confined
-                .write_asset(Path::new(name), b"replaced")
+                .write_asset(&css(Path::new(name), b"replaced"))
                 .expect_err("refused");
             assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
         }
@@ -388,11 +443,11 @@ mod tests {
         // Copying a stylesheet onto itself through a link changes nothing, so
         // it is not refused.
         confined
-            .write_asset(Path::new("theme.css"), b"original")
+            .write_asset(&css(Path::new("theme.css"), b"original"))
             .expect("unchanged");
 
         DirAssetWriter::unconfined(&root)
-            .write_asset(Path::new("theme.css"), b"replaced")
+            .write_asset(&css(Path::new("theme.css"), b"replaced"))
             .expect("write");
         assert_eq!(std::fs::read(&victim).unwrap(), b"replaced");
         let _ = std::fs::remove_dir_all(&base);
@@ -410,13 +465,13 @@ mod tests {
         assert!(!DirAssetWriter::new(&root).accepts_outside_paths());
 
         writer
-            .write_asset(Path::new("../up/a.css"), b"a")
+            .write_asset(&css(Path::new("../up/a.css"), b"a"))
             .expect("write");
         writer
-            .write_asset(&base.join("abs").join("b.css"), b"b")
+            .write_asset(&css(&base.join("abs").join("b.css"), b"b"))
             .expect("write");
         writer
-            .write_asset(Path::new("css/c.css"), b"c")
+            .write_asset(&css(Path::new("css/c.css"), b"c"))
             .expect("write");
 
         assert_eq!(std::fs::read(base.join("up/a.css")).unwrap(), b"a");
@@ -434,6 +489,6 @@ mod tests {
         // `.`, whose parent is empty; writing to a directory fails, but the
         // point is that no `create_dir_all("")` is attempted first.
         let mut writer = DirAssetWriter::new(".");
-        assert!(writer.write_asset(Path::new(".."), b"z").is_err());
+        assert!(writer.write_asset(&css(Path::new(".."), b"z")).is_err());
     }
 }

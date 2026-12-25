@@ -149,7 +149,7 @@ Hello.
 
 You can set these attributes from the document header, as shown above, or supply
 them from outside the document -- with `adoc -a webfonts!` on the command line,
-or `Options::unset("webfonts")` through the xref:api:index.adoc[API]. An
+or `Options::unset_attribute("webfonts")` through the xref:api:index.adoc[API]. An
 attribute supplied from outside overrides a document-header assignment of the
 same name by default.
 
@@ -161,14 +161,17 @@ same name by default.
     assert!(!html.contains("<link rel=\"stylesheet\" href=\"https://fonts.googleapis.com"));
 
     // From outside the document, via the API the `adoc -a` option feeds into.
-    let external = convert_with("= My Document\n\nHello.", &Options::new().unset("webfonts"));
+    let external = convert_with(
+        "= My Document\n\nHello.",
+        &Options::new().unset_attribute("webfonts"),
+    );
     assert!(!external.contains("<link rel=\"stylesheet\" href=\"https://fonts.googleapis.com"));
 
     // An external attribute overrides a document-header assignment of the same
     // name: unsetting `webfonts` from outside wins over a header value.
     let overridden = convert_with(
         "= My Document\n:webfonts: from-header\n\nHello.",
-        &Options::new().unset("webfonts"),
+        &Options::new().unset_attribute("webfonts"),
     );
     assert!(!overridden.contains("<link rel=\"stylesheet\" href=\"https://fonts.googleapis.com"));
 }

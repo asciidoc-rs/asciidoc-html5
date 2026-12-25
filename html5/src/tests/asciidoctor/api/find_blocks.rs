@@ -156,7 +156,7 @@ doc.sections.first.find_by
 
     // Every block, in document order.
     assert_eq!(
-        contexts(&doc),
+        contexts(&*doc),
         [
             "preamble",
             "paragraph",
