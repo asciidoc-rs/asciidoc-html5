@@ -184,17 +184,34 @@ fn read_source(options: &Options, target: &str) -> Option<String> {
 /// it. Asciidoctor follows such a path only under `unsafe`; in its other modes
 /// it relocates the copy to somewhere the HTML does not link to, which is not
 /// worth reproducing.
+///
+/// The link holds the value as the parser gives it, with the special characters
+/// of an attribute entry escaped, and a browser decodes them. So they are
+/// decoded here as well. Asciidoctor does not do that, so with
+/// `:stylesdir: a&b` its page does not find the copy.
 fn stylesheet_dest(options: &Options, stylesheet: &str, stylesdir: &str) -> Option<StylesheetDest> {
     if looks_like_uri(stylesheet) || looks_like_uri(stylesdir) {
         return None;
     }
 
-    match classify_path(stylesheet, stylesdir)? {
+    let stylesheet = unescape_specialchars(stylesheet);
+    let stylesdir = unescape_specialchars(stylesdir);
+
+    match classify_path(&stylesheet, &stylesdir)? {
         StylesheetDest::Outside(_) if include_handler::jailed(options.safe_mode_or_default()) => {
             None
         }
         dest => Some(dest),
     }
+}
+
+/// Reverses the parser's `specialcharacters` substitution.
+fn unescape_specialchars(value: &str) -> String {
+    // `&amp;` comes last, so that `&amp;lt;` gives `&lt;`.
+    value
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
 }
 
 /// Classifies `stylesheet` in the directory `stylesdir` by whether it stays
@@ -294,6 +311,40 @@ mod tests {
         let (dest, content) = plan("= Doc\n\nBody.", &options).expect("a copy");
         assert_eq!(dest, "css/asciidoctor.css");
         assert_eq!(content, DEFAULT_STYLESHEET.trim_end());
+    }
+
+    // The parser escapes the special characters of an attribute entry, and the
+    // link holds the escaped value. The copy goes where a browser looks for it.
+    #[test]
+    fn copy_goes_where_the_escaped_link_points() {
+        let options = Options::new()
+            .safe_mode(SafeMode::Safe)
+            .set("linkcss")
+            .set("copycss");
+        let dest = |header: &str, options: &Options| {
+            plan(&format!("= Doc\n{header}\n\nBody."), options).map(|(dest, _)| dest)
+        };
+
+        assert_eq!(
+            dest(":stylesdir: a&b", &options).as_deref(),
+            Some("a&b/asciidoctor.css")
+        );
+        assert_eq!(
+            dest(":stylesdir: <a>", &options).as_deref(),
+            Some("<a>/asciidoctor.css")
+        );
+
+        // A value that the document itself escapes is decoded once only.
+        assert_eq!(
+            dest(":stylesdir: a&lt;b", &options).as_deref(),
+            Some("a&lt;b/asciidoctor.css")
+        );
+
+        // A value set through the API reaches the link unescaped.
+        assert_eq!(
+            dest("", &options.attribute("stylesdir", "a&b")).as_deref(),
+            Some("a&b/asciidoctor.css")
+        );
     }
 
     // Under `secure` the stylesheet is linked but never copied, even though the

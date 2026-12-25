@@ -192,9 +192,8 @@ into their `content="…"`/`href="…"` attributes with no further escaping, so 
 document with e.g. `:app-name: bar"baz` can break out of the attribute in
 Asciidoctor's own output. This crate diverges deliberately: `convert_document`
 runs each of these five values through `escape_quote` (a quote-only pass —
-running the already-partially-escaped value through the general
-`escape_attribute` would double-escape the entities `specialcharacters`
-already produced) before interpolating it. This is hardening, not a closed
+escaping `&`, `<` and `>` as well would double-escape the entities
+`specialcharacters` already produced) before interpolating it. This is hardening, not a closed
 security boundary — a document author who controls these attributes already
 has strictly stronger injection tools (passthroughs) available in any safe
 mode, since safe mode gates file/network access, not HTML output — but
@@ -282,12 +281,10 @@ API only for embedded output.
 
 - Block **content** (`rendered_content()`) and **titles** (`title()`) are
   already HTML with substitutions applied — emitted verbatim.
-- Values **this crate** injects into attributes — ids, roles, and a block image's
-  `src`/`alt`/dimensions and link `href` — are escaped with
-  `html::escape_attribute`.
-- Values that can hold special characters the parser has already escaped, such as
-  the target and dimensions of a video or audio block, the style of a list and
-  the role of a table, get only their `"` escaped, with `html::escape_quote`.
+- Values **this crate** injects into attributes, such as ids, roles and
+  addresses, get only their `"` escaped, with `html::escape_quote`. The parser has
+  already escaped the other special characters of a value that comes from an
+  attribute entry.
 - `asset-uri-scheme` and `eqnums` are limited to the values that work. `eqnums`
   goes into a script, where HTML escapes have no effect.
 - Verbatim block bodies are emitted inside `<pre>` with their literal line breaks

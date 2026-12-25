@@ -8,38 +8,12 @@
 
 /// Escapes `value` for inclusion inside a double-quoted HTML attribute.
 ///
-/// Ids and roles come straight from the source and are dropped into `id="…"`
-/// and `class="…"`. They are normally simple tokens, but we escape defensively
-/// so a stray `"`, `&`, `<`, or `>` cannot break out of the attribute.
-pub(crate) fn escape_attribute(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for ch in value.chars() {
-        match ch {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            _ => out.push(ch),
-        }
-    }
-    out
-}
-
-/// Escapes a bare `"` for inclusion inside a double-quoted HTML attribute,
-/// without touching `&`, `<`, or `>`.
-///
-/// Some attribute values — the document-metadata `<meta>`/`<link>` values
-/// `Renderer::convert_document` builds from `app-name`, `description`,
-/// `keywords`, `copyright`, and `favicon` attribute *entries*, and from the
-/// author names — have already
-/// passed through the parser's `specialcharacters` substitution, which
-/// escapes `&`, `<`, and `>` but, matching Asciidoctor, never touches a plain
-/// double quote. Running such a value through [`escape_attribute`] would
-/// double-escape what `specialcharacters` already produced (`&amp;` becoming
-/// `&amp;amp;`). This escapes only the one character `specialcharacters`
-/// leaves behind, closing the gap that otherwise lets a `"` in an
-/// attribute-entry value break out of the double-quoted HTML attribute it's
-/// interpolated into.
+/// Only the `"` is escaped, because it is the only character that can end the
+/// attribute. The parser has already escaped `&`, `<` and `>` in a value that
+/// comes from an attribute entry, so escaping them here would do that twice and
+/// break a URL such as `http://example.org/?a=1&b=2`. A value that the author
+/// writes directly in a block or macro has not been escaped. Its `&`, `<` and
+/// `>` stay as they are, as in Asciidoctor, which escapes nothing here.
 pub(crate) fn escape_quote(value: &str) -> String {
     value.replace('"', "&quot;")
 }
@@ -78,7 +52,7 @@ pub(crate) fn strip_tags(value: &str) -> String {
 /// the result directly into an opening tag.
 pub(crate) fn id_attribute(id: Option<&str>) -> String {
     match id {
-        Some(id) => format!(" id=\"{}\"", escape_attribute(id)),
+        Some(id) => format!(" id=\"{}\"", escape_quote(id)),
         None => String::new(),
     }
 }
@@ -113,7 +87,7 @@ pub(crate) fn class_attribute(base: &str, roles: &[&str]) -> String {
         if !classes.is_empty() {
             classes.push(' ');
         }
-        classes.push_str(&escape_attribute(role));
+        classes.push_str(&escape_quote(role));
     }
 
     format!(" class=\"{classes}\"")
@@ -121,10 +95,7 @@ pub(crate) fn class_attribute(base: &str, roles: &[&str]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        class_attribute, escape_attribute, escape_quote, id_attribute, source_line_attribute,
-        strip_tags,
-    };
+    use super::{class_attribute, escape_quote, id_attribute, source_line_attribute, strip_tags};
 
     #[test]
     fn strip_tags_removes_tags_only() {
@@ -137,15 +108,6 @@ mod tests {
         // As with `/<[^>]+>/`, these are not tags.
         assert_eq!(strip_tags("a < b"), "a < b");
         assert_eq!(strip_tags("a <> <i>b</i> > c"), "a <> b > c");
-    }
-
-    #[test]
-    fn escape_attribute_escapes_markup_characters() {
-        assert_eq!(
-            escape_attribute("a & b < c > d \" e"),
-            "a &amp; b &lt; c &gt; d &quot; e"
-        );
-        assert_eq!(escape_attribute("plain"), "plain");
     }
 
     #[test]

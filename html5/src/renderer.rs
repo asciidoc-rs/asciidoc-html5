@@ -45,10 +45,7 @@ use asciidoc_parser::{
 
 use crate::{
     attributes::{entry_name, locked_in_cell, Attributes, HeaderState},
-    html::{
-        class_attribute, escape_attribute, escape_quote, id_attribute, source_line_attribute,
-        strip_tags,
-    },
+    html::{class_attribute, escape_quote, id_attribute, source_line_attribute, strip_tags},
     svg_file_handler,
 };
 
@@ -393,7 +390,7 @@ pub(crate) fn attribute_str(attributes: &Attributes<'_>, name: &str) -> Option<S
 fn max_width_style(attributes: &Attributes<'_>) -> String {
     match &*attributes.value("max-width") {
         InterpretedValue::Value(value) => {
-            format!(" style=\"max-width: {};\"", escape_attribute(value))
+            format!(" style=\"max-width: {};\"", escape_quote(value))
         }
 
         InterpretedValue::Set => " style=\"max-width: ;\"".to_string(),
@@ -419,7 +416,7 @@ fn link_constraint_attrs(window: Option<&str>, nofollow: bool, noopener: bool) -
                 String::new()
             };
 
-            format!(" target=\"{}\"{rel_noopener}", escape_attribute(window))
+            format!(" target=\"{}\"{rel_noopener}", escape_quote(window))
         }
 
         None => match rel {
@@ -493,7 +490,7 @@ fn highlightjs_dir(attributes: &Attributes<'_>) -> String {
                 cdn_base_url(attributes)
             )
         },
-        |dir| escape_attribute(&dir),
+        |dir| escape_quote(&dir),
     )
 }
 
@@ -502,7 +499,7 @@ fn highlightjs_dir(attributes: &Attributes<'_>) -> String {
 fn prettify_dir(attributes: &Attributes<'_>) -> String {
     attribute_str(attributes, "prettifydir").map_or_else(
         || format!("{}/prettify/r298", cdn_base_url(attributes)),
-        |dir| escape_attribute(&dir),
+        |dir| escape_quote(&dir),
     )
 }
 
@@ -827,7 +824,7 @@ fn class_list(base: &str, roles: &[&str]) -> String {
     let mut classes = base.to_string();
     for role in roles {
         classes.push(' ');
-        classes.push_str(&escape_attribute(role));
+        classes.push_str(&escape_quote(role));
     }
     classes
 }
@@ -1071,7 +1068,7 @@ fn dlist_width(list: &ListBlock<'_>, name: &str) -> Option<String> {
 /// otherwise, matching Asciidoctor's `style="width: N%;"`.
 fn dlist_col(width: Option<&str>) -> String {
     match width {
-        Some(width) => format!("<col style=\"width: {}%;\">", escape_attribute(width)),
+        Some(width) => format!("<col style=\"width: {}%;\">", escape_quote(width)),
         None => "<col>".to_string(),
     }
 }
@@ -1467,7 +1464,7 @@ fn render_toc(document: &Document, attributes: &Attributes<'_>, class: &str) -> 
 fn toc_container(class: &str, title: &str, outline: &str) -> String {
     format!(
         "<div id=\"toc\" class=\"{}\">\n<div id=\"toctitle\">{title}</div>\n{outline}\n</div>",
-        escape_attribute(class),
+        escape_quote(class),
     )
 }
 
@@ -1903,7 +1900,7 @@ impl<'a> Renderer<'a> {
             String::new()
         } else {
             let lang = attributes.text_if_set("lang");
-            let lang = escape_attribute(lang.as_deref().unwrap_or("en"));
+            let lang = escape_quote(lang.as_deref().unwrap_or("en"));
             format!(" lang=\"{lang}\"")
         };
         let doctype = attribute_str(attributes, "doctype").unwrap_or_else(|| "article".to_string());
@@ -2051,7 +2048,7 @@ impl<'a> Renderer<'a> {
         self.line(&format!(
             "<body{} class=\"{}\">",
             id_attr,
-            escape_attribute(&classes)
+            escape_quote(&classes)
         ));
 
         // Header docinfo is inserted immediately before the header `<div>`,
@@ -2446,7 +2443,7 @@ impl<'a> Renderer<'a> {
 
         self.line(&format!(
             "<link rel=\"stylesheet\" href=\"{}\">",
-            escape_attribute(&href)
+            escape_quote(&href)
         ));
     }
 
@@ -2473,7 +2470,7 @@ impl<'a> Renderer<'a> {
                 format!(
                     "{}/styles/{}.min.css",
                     highlightjs_dir(attributes),
-                    escape_attribute(&theme)
+                    escape_quote(&theme)
                 )
             }
 
@@ -2482,12 +2479,12 @@ impl<'a> Renderer<'a> {
                     .unwrap_or_else(|| "prettify".to_string());
 
                 if theme.starts_with("http://") || theme.starts_with("https://") {
-                    escape_attribute(&theme)
+                    escape_quote(&theme)
                 } else {
                     format!(
                         "{}/{}.min.css",
                         prettify_dir(attributes),
-                        escape_attribute(&theme)
+                        escape_quote(&theme)
                     )
                 }
             }
@@ -2522,7 +2519,7 @@ impl<'a> Renderer<'a> {
 
                         footer.push_str(&format!(
                             "<script src=\"{base}/languages/{}.min.js\"></script>\n",
-                            escape_attribute(language)
+                            escape_quote(language)
                         ));
                     }
                 }
@@ -2648,7 +2645,7 @@ impl<'a> Renderer<'a> {
             let href = web_path(DEFAULT_STYLESHEET_NAME, &stylesdir);
             self.line(&format!(
                 "<link rel=\"stylesheet\" href=\"{}\">",
-                escape_attribute(&href)
+                escape_quote(&href)
             ));
         } else {
             // The template is `<style>\n{data}\n</style>`, where `data` is the
@@ -2686,7 +2683,7 @@ impl<'a> Renderer<'a> {
             let href = normalize_web_path(stylesheet, &stylesdir);
             self.line(&format!(
                 "<link rel=\"stylesheet\" href=\"{}\">",
-                escape_attribute(&href)
+                escape_quote(&href)
             ));
         } else {
             let css = self.custom_stylesheet.unwrap_or_default();
@@ -3020,7 +3017,7 @@ impl<'a> Renderer<'a> {
         // class after `highlight`, matching Asciidoctor's `pre class="highlight
         // nowrap"`.
         let nowrap = if self.is_nowrap(block) { " nowrap" } else { "" };
-        let language = language.map(escape_attribute);
+        let language = language.map(escape_quote);
 
         match self.source_highlighter {
             None => {
@@ -3058,7 +3055,7 @@ impl<'a> Renderer<'a> {
                 let named = |name: &str| block.attrlist()?.named_attribute(name);
                 let linenums = if named("linenums").is_some() {
                     match named("start").map(|attr| attr.value()) {
-                        Some(start) => format!(" linenums:{}", escape_attribute(start)),
+                        Some(start) => format!(" linenums:{}", escape_quote(start)),
                         None => " linenums".to_string(),
                     }
                 } else {
@@ -3215,7 +3212,7 @@ impl<'a> Renderer<'a> {
             })
             .filter(|style| *style != "open");
         let base_class = match style {
-            Some(style) => format!("openblock {}", escape_attribute(style)),
+            Some(style) => format!("openblock {}", escape_quote(style)),
             None => "openblock".to_string(),
         };
 
@@ -3444,7 +3441,7 @@ impl<'a> Renderer<'a> {
         if self.has_font_icons() && custom_icon.is_none() {
             return format!(
                 "<i class=\"fa icon-{name}\" title=\"{}\"></i>",
-                escape_attribute(label)
+                escape_quote(label)
             );
         }
 
@@ -3453,9 +3450,9 @@ impl<'a> Renderer<'a> {
             Some(icon) => format!("{icon}.{}", self.icontype()),
             None => format!("{name}.{}", self.icontype()),
         };
-        let src = escape_attribute(&self.image_uri(&target, &self.iconsdir()));
+        let src = escape_quote(&self.image_uri(&target, &self.iconsdir()));
 
-        format!("<img src=\"{src}\" alt=\"{}\">", escape_attribute(label))
+        format!("<img src=\"{src}\" alt=\"{}\">", escape_quote(label))
     }
 
     /// An unordered list: `<div class="ulist …"><ul …><li>…</li>…</ul></div>`,
@@ -3560,7 +3557,7 @@ impl<'a> Renderer<'a> {
         let start_attr = list
             .attrlist()
             .and_then(|attrlist| attrlist.named_attribute("start"))
-            .map(|attr| format!(" start=\"{}\"", escape_attribute(attr.value())))
+            .map(|attr| format!(" start=\"{}\"", escape_quote(attr.value())))
             .unwrap_or_default();
 
         let reversed_attr = if block.has_option("reversed") {
@@ -3643,7 +3640,7 @@ impl<'a> Renderer<'a> {
             format!("<i class=\"conum\" data-value=\"{num}\"></i><b>{num}</b>")
         } else {
             let target = format!("callouts/{num}.{}", self.icontype());
-            let src = escape_attribute(&self.image_uri(&target, &self.iconsdir()));
+            let src = escape_quote(&self.image_uri(&target, &self.iconsdir()));
             format!("<img src=\"{src}\" alt=\"{num}\">")
         };
 
@@ -3911,7 +3908,7 @@ impl<'a> Renderer<'a> {
         let li_open = if let Some(id) = item.id() {
             format!(
                 "<li id=\"{}\"{}>",
-                escape_attribute(id),
+                escape_quote(id),
                 class_attribute("", &item.roles())
             )
         } else if !item.roles().is_empty() {
@@ -4379,7 +4376,7 @@ impl<'a> Renderer<'a> {
             return title.to_string();
         };
 
-        let href = escape_attribute(id);
+        let href = escape_quote(id);
 
         // `sectlinks` wraps the title text in a self-link. A leading run of
         // supplemental inline anchors (`[[fu]]` → `<a id="fu"></a>`) must stay
@@ -4510,8 +4507,8 @@ impl<'a> Renderer<'a> {
         // `toctitle`.
         let (id_attr, title_id_attr) = match block.id() {
             Some(id) => (
-                format!(" id=\"{}\"", escape_attribute(id)),
-                format!(" id=\"{}title\"", escape_attribute(id)),
+                format!(" id=\"{}\"", escape_quote(id)),
+                format!(" id=\"{}title\"", escape_quote(id)),
             ),
             None => (" id=\"toc\"".to_string(), " id=\"toctitle\"".to_string()),
         };
@@ -4537,7 +4534,7 @@ impl<'a> Renderer<'a> {
 
         self.line(&format!(
             "<div{id_attr} class=\"{}\"{}>",
-            escape_attribute(&class),
+            escape_quote(&class),
             source_line_attribute(self.source_line(block))
         ));
         self.line(&format!(
@@ -4675,11 +4672,11 @@ impl<'a> Renderer<'a> {
         let mut dimensions = String::new();
 
         if let Some(width) = attrs.positional("width", 2) {
-            dimensions.push_str(&format!(" width=\"{}\"", escape_attribute(width)));
+            dimensions.push_str(&format!(" width=\"{}\"", escape_quote(width)));
         }
 
         if let Some(height) = attrs.positional("height", 3) {
-            dimensions.push_str(&format!(" height=\"{}\"", escape_attribute(height)));
+            dimensions.push_str(&format!(" height=\"{}\"", escape_quote(height)));
         }
 
         // An SVG target (`format=svg`, or a target *containing* `.svg`) can be
@@ -4731,7 +4728,7 @@ impl<'a> Renderer<'a> {
             let fallback = match attrs.named("fallback") {
                 Some(fallback) => format!(
                     "<img src=\"{}\" alt=\"{alt_attr}\"{dimensions}>",
-                    escape_attribute(&self.image_uri(fallback, &self.imagesdir())),
+                    escape_quote(&self.image_uri(fallback, &self.imagesdir())),
                 ),
 
                 None => format!("<span class=\"alt\">{alt_span}</span>"),
@@ -4739,12 +4736,12 @@ impl<'a> Renderer<'a> {
 
             format!(
                 "<object type=\"image/svg+xml\" data=\"{}\"{dimensions}>{fallback}</object>",
-                escape_attribute(&src),
+                escape_quote(&src),
             )
         } else {
             format!(
                 "<img src=\"{}\" alt=\"{alt_attr}\"{dimensions}>",
-                escape_attribute(&src),
+                escape_quote(&src),
             )
         };
 
@@ -4760,7 +4757,7 @@ impl<'a> Renderer<'a> {
 
             img = format!(
                 "<a class=\"image\" href=\"{}\"{}>{img}</a>",
-                escape_attribute(link),
+                escape_quote(link),
                 link_constraint_attrs(window, nofollow, noopener),
             );
         }
@@ -4773,16 +4770,16 @@ impl<'a> Renderer<'a> {
 
         if let Some(float) = attrs.named("float") {
             classes.push(' ');
-            classes.push_str(&escape_attribute(float));
+            classes.push_str(&escape_quote(float));
         }
 
         if let Some(align) = attrs.named("align") {
-            classes.push_str(&format!(" text-{}", escape_attribute(align)));
+            classes.push_str(&format!(" text-{}", escape_quote(align)));
         }
 
         for role in self.media_roles(block, media) {
             classes.push(' ');
-            classes.push_str(&escape_attribute(role));
+            classes.push_str(&escape_quote(role));
         }
 
         self.line(&format!(
@@ -4870,13 +4867,13 @@ impl<'a> Renderer<'a> {
         // `videoblock` class and any role(s).
         let mut classes = vec!["videoblock".to_string()];
         if let Some(float) = attrs.named("float") {
-            classes.push(escape_attribute(float));
+            classes.push(escape_quote(float));
         }
         if let Some(align) = attrs.named("align") {
-            classes.push(format!("text-{}", escape_attribute(align)));
+            classes.push(format!("text-{}", escape_quote(align)));
         }
         for role in self.media_roles(block, media) {
-            classes.push(escape_attribute(role));
+            classes.push(escape_quote(role));
         }
 
         self.line(&format!(
@@ -4887,13 +4884,6 @@ impl<'a> Renderer<'a> {
         ));
         self.block_title(block);
         self.line("<div class=\"content\">");
-
-        // Only a `"` is escaped in the media target and in the attribute values
-        // below (`width`, `height`, `poster`, `preload` and the parameters of
-        // the embeds). Asciidoctor writes them as they are. The parser has
-        // already escaped the special characters that come from an attribute
-        // reference, so `escape_attribute` would escape those twice and break
-        // the URL.
 
         // `width`/`height` are shared by the self-hosted and embed forms
         // (positional 2 and 3, or named).
@@ -5111,7 +5101,6 @@ impl<'a> Renderer<'a> {
         let end = attrs.named("end");
         let time_anchor = Self::time_anchor(start, end);
 
-        // Only a `"` is escaped here (see the note in [`video`](Self::video)).
         let src = media_uri(media.resolved_target(), &self.imagesdir());
         let src = escape_quote(&format!("{src}{time_anchor}"));
 
@@ -7774,10 +7763,10 @@ mod tests {
     fn app_name_and_copyright_metas_escape_markup() {
         // `app-name` and `copyright` come from attribute entries, so the parser
         // has already special-char-escaped their values and the renderer emits
-        // them through `escape_quote` alone (not the full `escape_attribute`,
-        // which would double-escape the entities `specialcharacters` already
-        // produced). A value containing markup therefore reaches the page
-        // escaped — not as live markup — matching Asciidoctor.
+        // them through `escape_quote`, which leaves the entities that
+        // `specialcharacters` produced as they are. A value containing markup
+        // therefore reaches the page escaped — not as live markup — matching
+        // Asciidoctor.
         let html =
             convert("= Doc\n:app-name: <script>x</script>\n:copyright: A & <b>B</b>\n\nBody.");
         assert!(
@@ -8980,8 +8969,8 @@ mod tests {
             ("[open.r]\n--\nx\n--", "<div class=\"openblock r\">"),
         ]);
 
-        // Unlike Asciidoctor, escape it, as a role is escaped.
-        assert!(convert("[a<b]\n--\nx\n--").contains("class=\"openblock a&lt;b\""));
+        // Only a `"` is escaped, as in a role.
+        assert!(convert("[a<b]\n--\nx\n--").contains("class=\"openblock a<b\""));
     }
 
     #[test]
@@ -10527,8 +10516,8 @@ mod tests {
         assert_eq!(
             hits,
             [
-                "<li><a href=\"#s&quot;&gt;&lt;img src=x onerror=alert(3)&gt;\">Sec</a></li>",
-                "<h2 id=\"s&quot;&gt;&lt;img src=x onerror=alert(3)&gt;\">Sec</h2>",
+                "<li><a href=\"#s&quot;><img src=x onerror=alert(3)>\">Sec</a></li>",
+                "<h2 id=\"s&quot;><img src=x onerror=alert(3)>\">Sec</h2>",
                 "<table class=\"tableblock frame-all grid-all stretch \
                  r&quot;><img src=x onerror=alert(4)>\">",
                 "<table class=\"tableblock frame-all grid-all stretch \
@@ -10562,6 +10551,91 @@ mod tests {
 
         let html = convert("[x\"y]\na:: b");
         assert!(html.contains("<div class=\"dlist x&quot;y\">"));
+    }
+
+    #[test]
+    fn block_image_values_are_not_escaped_twice() {
+        // The parser escapes the `&` of a value that comes from an attribute
+        // entry, but not one in the macro itself. Asciidoctor writes both as
+        // they are.
+        let u = ":u: http://x/a.svg?b=1&c=2\n:w: d&e\n\n";
+        let html = convert(&format!(
+            "{u}image::{{u}}[A,\"{{w}}\",\"{{w}}\",link=\"{{u}}\",window=\"{{w}}\"]"
+        ));
+        assert!(html.contains(
+            "<a class=\"image\" href=\"http://x/a.svg?b=1&amp;c=2\" target=\"d&amp;e\">\
+             <img src=\"http://x/a.svg?b=1&amp;c=2\" alt=\"A\" \
+             width=\"d&amp;e\" height=\"d&amp;e\"></a>"
+        ));
+
+        let html = convert("image::http://x/a.png?b=1&c=2[A]");
+        assert!(html.contains("<img src=\"http://x/a.png?b=1&c=2\" alt=\"A\">"));
+
+        let html = convert(":imagesdir: http://x/d&e\n\nimage::a.png[A]");
+        assert!(html.contains("<img src=\"http://x/d&amp;e/a.png\" alt=\"A\">"));
+
+        let html = convert_with(
+            &format!("{u}image::{{u}}[A,opts=interactive,fallback=\"{{u}}\"]"),
+            &Options::new().safe_mode(SafeMode::Safe),
+        );
+        assert!(html.contains(
+            "<object type=\"image/svg+xml\" data=\"http://x/a.svg?b=1&amp;c=2\">\
+             <img src=\"http://x/a.svg?b=1&amp;c=2\" alt=\"A\"></object>"
+        ));
+    }
+
+    #[test]
+    fn other_values_are_not_escaped_twice() {
+        // Each value comes from an attribute entry, where the parser has
+        // already escaped the `&`.
+        let page = |extra: &str| {
+            let source = format!(
+                concat!(
+                    "= T\n:v: a&b\n:lang: a&b\n:toc: left\n:toc-class: a&b\n:css-signature: a&b\n",
+                    ":max-width: a&b\n:linkcss:\n:stylesheet: a&b.css\n:iconsdir: http://x/a&b\n",
+                    ":iconfont-cdn: http://x/a&b\n:highlightjsdir: http://x/a&b\n",
+                    ":highlightjs-theme: a&b\n:highlightjs-languages: a&b\n",
+                    ":prettifydir: http://x/a&b\n:prettify-theme: a&b\n{}\n\n",
+                    "[id=\"{{v}}\",role=\"{{v}}\"]\n== S\n\nNOTE: x\n\n",
+                    "[start=\"{{v}}\"]\n. x\n\n",
+                    "[source,\"{{v}}\",linenums,start=\"{{v}}\"]\n----\nx <1>\n----\n<1> a\n\n",
+                    "[horizontal,labelwidth=\"{{v}}\"]\na:: b\n\n",
+                    "video::v.mp4[float=\"{{v}}\",align=\"{{v}}\"]\n\n",
+                    "image::a.png[float=\"{{v}}\",align=\"{{v}}\",role=\"{{v}}\"]\n",
+                ),
+                extra
+            );
+
+            // `Secure`, the default, ignores `icons` and `source-highlighter`.
+            convert_with(&source, &Options::new().safe_mode(SafeMode::Safe))
+        };
+
+        let html = page(":icons:\n:source-highlighter: highlightjs");
+        assert_eq!(html.matches("&amp;amp;").count(), 0);
+        assert!(html.contains("<img src=\"http://x/a&amp;b/note.png\" alt=\"Note\">"));
+        assert!(html.contains("<td><img src=\"http://x/a&amp;b/callouts/1.png\" alt=\"1\"></td>"));
+        assert!(html.contains("href=\"http://x/a&amp;b/styles/a&amp;b.min.css\""));
+        assert!(html.contains("<script src=\"http://x/a&amp;b/languages/a&amp;b.min.js\">"));
+
+        let html = page(":icons: font\n:source-highlighter: prettify");
+        assert_eq!(html.matches("&amp;amp;").count(), 0);
+        assert!(html.contains("<link rel=\"stylesheet\" href=\"http://x/a&amp;b\">"));
+        assert!(
+            html.contains("<link rel=\"stylesheet\" href=\"http://x/a&amp;b/a&amp;b.min.css\">")
+        );
+        assert!(html.contains("<script src=\"http://x/a&amp;b/run_prettify.min.js\">"));
+        assert!(html.contains("<pre class=\"prettyprint highlight linenums:a&amp;b\">"));
+    }
+
+    #[test]
+    fn quotes_in_block_image_values_are_escaped() {
+        let html =
+            convert("image::a\"b.png[A,\"1\\\"2\",\"3\\\"4\",link=\"c\\\"d\",window=\"e\\\"f\"]");
+        assert!(html.contains(
+            "<a class=\"image\" href=\"c&quot;d\" target=\"e&quot;f\">\
+             <img src=\"a&quot;b.png\" alt=\"A\" \
+             width=\"1&quot;2\" height=\"3&quot;4\"></a>"
+        ));
     }
 
     #[test]
