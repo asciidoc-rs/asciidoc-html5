@@ -131,3 +131,37 @@ fn derive_output_path_rejects_a_path_separator() {
         assert!(err.to_string().contains("doc.adoc"), "{err}");
     }
 }
+
+// The document can refer to the output file, whatever decides its name. As in
+// Asciidoctor, `-a` does not change these attributes.
+#[test]
+fn outfile_and_outdir_name_the_output() {
+    let dir = std::env::temp_dir().join(format!("adoc-outfile-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create scratch dir");
+    let input = dir.join("doc.adoc");
+
+    let convert = |header: &str, args: &[&str], output: &str| {
+        let source = format!("= T\n{header}\n{{outfile}}\n\n{{outdir}}\n");
+        std::fs::write(&input, source).expect("write scratch file");
+        let argv = [&["adoc", "-e", "-a", "outfile=x"], args].concat();
+        let mut argv: Vec<_> = argv.into_iter().map(std::ffi::OsString::from).collect();
+        argv.push(input.clone().into());
+
+        let mut stdout = Vec::new();
+        crate::run(&Cli::parse_from(argv), &mut stdout).expect("the conversion succeeds");
+        let html = std::fs::read_to_string(dir.join(output)).expect("an output file");
+        let expected =
+            [dir.join(output), dir.clone()].map(|path| format!("<p>{}</p>", path.display()));
+        for line in expected {
+            assert!(html.contains(&line), "no {line} in:\n{html}");
+        }
+    };
+
+    convert("", &[], "doc.html");
+    convert(":outfilesuffix: .htm\n", &[], "doc.htm");
+
+    let sub = dir.join("sub").join("..").join("named.html");
+    convert("", &["-o", sub.to_str().expect("UTF-8")], "named.html");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

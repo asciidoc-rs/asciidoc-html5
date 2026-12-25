@@ -103,8 +103,8 @@ pub fn convert(source: &str) -> String {
 /// otherwise it is read from disk relative to the base directory (see
 /// [`Options::base_dir`]/[`Options::input_file`]) under the same safe-mode jail
 /// as `include::` targets. Without a base directory — the plain [`convert`]
-/// case — an embedded custom stylesheet has no source to read, so its block is
-/// omitted.
+/// case — an embedded custom stylesheet has no source to read, so its
+/// `<style>` element is empty.
 ///
 /// # Examples
 ///
@@ -574,6 +574,11 @@ pub fn convert_document(document: &Document) -> String {
 /// custom stylesheet exactly as [`convert_with`] does — see that function for
 /// how the stylesheet's CSS is resolved. It does not emit the `copycss`
 /// companion file; for that, render with [`convert_document_with_writer`].
+///
+/// Pass the options that `document` was loaded with. If only the output mode
+/// differs, the page still has the default stylesheet and title, but the
+/// content of `document` stays as it was parsed: `ifdef::embedded[]` sees the
+/// mode at load time.
 pub fn convert_document_with(document: &Document, options: &Options) -> String {
     render(&HeaderState::new(document, options), options)
 }

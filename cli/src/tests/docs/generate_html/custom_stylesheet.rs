@@ -156,7 +156,7 @@ let html = convert_with(
     "= My Document\n:stylesdir: css\n:stylesheet: my-theme.css\n\nHello.",
     &Options::new().set("linkcss"),
 );
-assert!(html.contains(r#"<link rel="stylesheet" href="./css/my-theme.css">"#));
+assert!(html.contains(r#"<link rel="stylesheet" href="css/my-theme.css">"#));
 ----
 
 A stylesheet given as a URL (or an absolute path) is already a complete
