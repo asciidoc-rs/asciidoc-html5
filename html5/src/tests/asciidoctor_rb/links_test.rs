@@ -2105,7 +2105,7 @@ fn repeating_inline_anchor_macro_with_empty_reftext() {
         &Options::new().doctype("inline"),
     );
     assert_eq!(
-        result.trim_end_matches('\n'),
+        result,
         r####"<a id="one"></a> <a id="two"></a> <a id="three"></a>"####
     );
 }
@@ -2128,7 +2128,7 @@ fn mixed_inline_anchor_macro_and_anchor_shorthand_with_empty_reftext() {
         &Options::new().doctype("inline"),
     );
     assert_eq!(
-        result.trim_end_matches('\n'),
+        result,
         r####"<a id="one"></a><a id="two"></a><a id="three"></a><a id="four"></a><a id="five"></a>"####
     );
 }

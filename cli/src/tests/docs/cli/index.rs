@@ -132,7 +132,8 @@ to write the HTML5 to standard output instead:
     let out_html = std::fs::read_to_string(&out).expect("read -o output file");
     assert_eq!(out_html, html);
 
-    // `-o -` writes the HTML5 to standard output instead of a file.
+    // `-o -` writes the HTML5 to standard output instead of a file, and ends it
+    // with a line feed.
     let cli = Cli::parse_from([
         "adoc",
         path.to_str().expect("temp path is UTF-8"),
@@ -141,7 +142,10 @@ to write the HTML5 to standard output instead:
     ]);
     let mut stdout = Vec::new();
     run(&cli, &mut stdout).expect("adoc writes to stdout with -o -");
-    assert_eq!(String::from_utf8(stdout).expect("stdout is UTF-8"), html);
+    assert_eq!(
+        String::from_utf8(stdout).expect("stdout is UTF-8"),
+        format!("{html}\n")
+    );
 
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_file(&derived);

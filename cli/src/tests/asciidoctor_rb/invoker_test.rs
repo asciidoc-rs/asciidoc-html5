@@ -1540,7 +1540,12 @@ fn should_output_a_trailing_newline_to_stdout() {
     let output =
         String::from_utf8(run_stdin(&["-o", "-", "-"], "= T\n\nx\n").expect("adoc converts"))
             .expect("output is UTF-8");
-    assert!(output.ends_with('\n'));
+    assert!(output.ends_with("</html>\n"));
+
+    // Empty output stays empty, as in Asciidoctor.
+    assert!(run_stdin(&["-e", "-o", "-", "-"], "")
+        .expect("adoc converts")
+        .is_empty());
 }
 
 #[test]

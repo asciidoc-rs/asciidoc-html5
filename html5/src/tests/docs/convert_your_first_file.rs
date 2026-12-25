@@ -98,7 +98,7 @@ fn converts_a_file_to_html5() {
     assert_eq!(neutralize_datetime(&html), neutralize_datetime(&standalone));
     assert!(html.starts_with("<!DOCTYPE html>"));
     assert!(html.contains("<title>My First Document</title>"));
-    assert!(html.trim_end().ends_with("</body>\n</html>"));
+    assert!(html.ends_with("</body>\n</html>"));
 }
 
 non_normative!(

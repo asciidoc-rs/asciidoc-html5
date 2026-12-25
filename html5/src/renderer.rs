@@ -1574,6 +1574,13 @@ pub(crate) fn render_document<'a>(
         source_locations,
     };
     renderer.document(header);
+
+    // Asciidoctor joins the lines of its output, so nothing follows the last
+    // one. Drop only the line feed that the line-oriented renderer left there:
+    // any other belongs to the content.
+    if renderer.out.ends_with('\n') {
+        renderer.out.pop();
+    }
     renderer.out
 }
 
@@ -9191,21 +9198,41 @@ mod tests {
     // The `inline` doctype (selected via `Options::doctype`) converts a
     // fragment: it emits only the first block's inline content, with no block
     // wrapper and no document shell — ignoring the standalone/embedded mode
-    // (these use the module's `convert_with`, which forces standalone). The
-    // output carries the crate's usual single trailing newline.
+    // (these use the module's `convert_with`, which forces standalone).
     #[test]
     fn inline_doctype_emits_only_the_first_blocks_inline_content() {
         let html = convert_with(
             "http://x[Y] is _z_\n\nignored",
             &Options::new().doctype("inline"),
         );
-        assert_eq!(html, "<a href=\"http://x\">Y</a> is <em>z</em>\n");
+        assert_eq!(html, "<a href=\"http://x\">Y</a> is <em>z</em>");
+    }
+
+    // Asciidoctor joins the lines of its output, so none of its forms ends with
+    // a line feed (#392).
+    #[test]
+    fn output_does_not_end_with_a_line_feed() {
+        assert!(convert("= T\n\nhi").ends_with("</body>\n</html>"));
+
+        let embedded = Options::new();
+        assert_eq!(
+            crate::convert_with("hi", &embedded),
+            "<div class=\"paragraph\">\n<p>hi</p>\n</div>"
+        );
+        assert_eq!(crate::convert_with("", &embedded), "");
+
+        // Only the final line feed goes: the one before an empty last block
+        // stays, as in Asciidoctor.
+        assert_eq!(
+            crate::convert_with("hi\n\n++++\n++++", &embedded),
+            "<div class=\"paragraph\">\n<p>hi</p>\n</div>\n"
+        );
     }
 
     #[test]
     fn inline_doctype_takes_a_verbatim_first_block() {
         let html = convert_with("----\ncode &<\n----", &Options::new().doctype("inline"));
-        assert_eq!(html, "code &amp;&lt;\n");
+        assert_eq!(html, "code &amp;&lt;");
     }
 
     #[test]

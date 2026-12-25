@@ -74,6 +74,9 @@ mod tests;
 /// [`Options::standalone(true)`](Options::standalone); the file entry point
 /// [`convert_file`] is standalone by default.
 ///
+/// As in Asciidoctor, no line feed follows the last line of the output. This is
+/// true of every function in this crate that returns HTML.
+///
 /// For callers that already hold a parsed [`Document`] (for example, to inspect
 /// or transform it first), call [`convert_document`] directly; produce that
 /// document with [`load`]/[`load_file`], which parse under [`Options`] the way

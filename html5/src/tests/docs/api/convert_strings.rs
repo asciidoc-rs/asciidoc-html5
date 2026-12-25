@@ -227,7 +227,7 @@ assert!(html.starts_with("<!DOCTYPE html>"));
 
     // The string entry points return embedded output: exactly the fragment.
     let embedded = convert(SAMPLE);
-    assert_eq!(embedded.trim_end(), FRAGMENT);
+    assert_eq!(embedded, FRAGMENT);
     assert!(!embedded.starts_with("<!DOCTYPE html>"));
 
     // `convert_file` returns a standalone document with the fragment inside.
