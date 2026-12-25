@@ -11,9 +11,9 @@
 //! conversion — and re-expresses the Ruby assertions against what `adoc`
 //! exposes.
 //!
-//! A few Ruby exit codes differ by design: clap reports usage errors with exit
-//! code 2 where the Ruby CLI uses 1, so those tests verify that the error is
-//! raised and names the offending option rather than pinning the Ruby code.
+//! `main` turns clap's usage errors into the Ruby CLI's exit code of 1. The
+//! tests here see only the error, so they verify that it is raised and names
+//! the offending option; `tests/cli.rs` covers the code.
 //!
 //! Kept `non_normative!` are the tests for behavior `adoc` does not have,
 //! grouped by why:
@@ -25,11 +25,6 @@
 //!   (`-b docbook`, `-b my_custom_backend`), the non-`article` doctypes
 //!   (`book`, `inline`) that `-d` rejects at runtime, and the custom template
 //!   engine (`-E`) and template directories (`-T`).
-//! - Documented divergences from the oracle: an empty `-a`/`-a =` spec, which
-//!   Asciidoctor silently ignores but `adoc` rejects as a missing attribute
-//!   name; and `-q`/`-v` together, which Asciidoctor resolves last-wins but
-//!   `adoc` deliberately rejects as a conflicting combination (its `--help`
-//!   states "Cannot be combined").
 
 use std::{ffi::OsString, path::PathBuf};
 
@@ -38,7 +33,7 @@ use clap::{error::ErrorKind, Parser as _};
 
 use crate::{
     check_doctype, parse_failure_level, resolve_safe_mode, run_with_input, syntax_help_topic,
-    tests::sdd::*, Cli, LogLevel, SYNTAX_CRIB_SHEET,
+    tests::sdd::*, AttributeSpec, Cli, LogLevel, SYNTAX_CRIB_SHEET,
 };
 
 track_file!("ref/asciidoctor/test/options_test.rb");
@@ -252,10 +247,8 @@ fn invalid_option_is_rejected() {
 "#
     );
 
-    // clap rejects an unknown option, naming it in the error. clap's
-    // usage-error exit code is 2 (where the Ruby CLI uses 1), so the
-    // assertion is on the error kind and that it names `--foobar`, not on
-    // the numeric code.
+    // clap rejects an unknown option, naming it in the error, which `main`
+    // turns into exit code 1.
     let err = Cli::try_parse_from(["adoc", "--foobar"]).expect_err("unknown option is rejected");
     assert_eq!(err.kind(), ErrorKind::UnknownArgument);
     assert_ne!(err.exit_code(), 0);
@@ -303,8 +296,7 @@ fn option_missing_required_argument_is_rejected() {
     );
 
     // `-b`/`--backend` takes a value, so clap rejects it with none supplied,
-    // naming the option in the error. As with the unknown-option case, clap's
-    // usage-error exit code is 2 rather than the Ruby CLI's 1.
+    // naming the option in the error.
     let err = Cli::try_parse_from(["adoc", "-b"]).expect_err("a missing value is rejected");
     assert_ne!(err.exit_code(), 0);
     assert!(err.render().to_string().contains("--backend"));
@@ -474,13 +466,10 @@ fn splits_attribute_pair_on_first_equal_sign() {
     assert!(out.contains("value=value"));
 }
 
-// Documented divergence: Asciidoctor silently ignores an empty `-a` spec
-// (`attr.rstrip.empty?`), leaving the attributes hash absent (`assert_nil`).
-// `adoc` instead rejects an empty attribute name in `apply_attribute_spec`
-// ("invalid attribute: missing attribute name"), failing the run rather than
-// ignoring it — a deliberately stricter choice kept over matching the oracle.
-non_normative!(
-    r#"
+#[test]
+fn ignores_empty_attribute() {
+    verifies!(
+        r#"
   test 'should not fail if value of attribute option is empty' do
     options = Asciidoctor::Cli::Options.parse!(['-a', '', 'test/fixtures/sample.adoc'])
 
@@ -488,12 +477,17 @@ non_normative!(
   end
 
 "#
-);
+    );
 
-// Documented divergence: as above, Asciidoctor ignores a bare `-a =` spec
-// (`attr == '='`); `adoc` rejects it as a missing attribute name.
-non_normative!(
-    r#"
+    // An empty `-a` spec has no effect.
+    assert!(render(&["-a", "", "-e", "-o", "-"], "text\n").contains("text"));
+    assert_eq!(AttributeSpec::parse(""), None);
+}
+
+#[test]
+fn ignores_equal_sign_attribute() {
+    verifies!(
+        r#"
   test 'should not fail if value of attribute option is equal sign' do
     options = Asciidoctor::Cli::Options.parse!(['-a', '=', 'test/fixtures/sample.adoc'])
 
@@ -501,7 +495,12 @@ non_normative!(
   end
 
 "#
-);
+    );
+
+    // Neither does a bare `=`.
+    assert!(render(&["-a", "=", "-e", "-o", "-"], "text\n").contains("text"));
+    assert_eq!(AttributeSpec::parse("="), None);
+}
 
 #[test]
 fn attribute_value_preserves_utf8() {
@@ -610,7 +609,7 @@ non_normative!(
 
 // No analog: `-E`/`--template-engine` selects a custom-template engine (Haml,
 // Slim, ...); `adoc` has only its built-in html5 converter and no custom
-// templating, so it offers no such option.
+// templating, so it rejects the option.
 non_normative!(
     r#"
   test 'template engine assignment' do
@@ -889,32 +888,39 @@ fn quiet_flag_enables_quiet() {
     assert!(!cli.verbose);
 }
 
-// Documented divergence: Asciidoctor treats verbosity as a level where the last
-// of `-q`/`-v` wins, so `-q -v` yields verbose (2). `adoc` models `-q` and `-v`
-// as mutually exclusive flags (clap `conflicts_with`, and its `--help` states
-// "Cannot be combined"), so it rejects the combination rather than resolving a
-// winner.
-non_normative!(
-    r#"
+#[test]
+fn verbose_after_quiet_wins() {
+    verifies!(
+        r#"
   test 'should set verbose to 2 when -v flag is specified after -q flag' do
     options = Asciidoctor::Cli::Options.parse!(%w(-q -v test/fixtures/sample.adoc))
     assert_equal 2, options[:verbose]
   end
 
 "#
-);
+    );
 
-// Documented divergence: as above, Asciidoctor's last-wins gives `-v -q` quiet
-// (0); `adoc` rejects the conflicting combination.
-non_normative!(
-    r#"
+    let cli = Cli::parse_from(["adoc", "-q", "-v", "test/fixtures/sample.adoc"]);
+    assert!(cli.verbose);
+    assert!(!cli.quiet);
+}
+
+#[test]
+fn quiet_after_verbose_wins() {
+    verifies!(
+        r#"
   test 'should set verbose to 0 when -q flag is specified after -v flag' do
     options = Asciidoctor::Cli::Options.parse!(%w(-v -q test/fixtures/sample.adoc))
     assert_equal 0, options[:verbose]
   end
 
 "#
-);
+    );
+
+    let cli = Cli::parse_from(["adoc", "-v", "-q", "test/fixtures/sample.adoc"]);
+    assert!(cli.quiet);
+    assert!(!cli.verbose);
+}
 
 #[test]
 fn warnings_flag_is_accepted() {

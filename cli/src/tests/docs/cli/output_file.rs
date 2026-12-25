@@ -128,7 +128,7 @@ fn the_output_option_names_the_file_and_creates_its_folder() {
         r#"
 == Name the output file
 
-To choose the output file, use the `-o` (longhand `--output`) option. For
+To choose the output file, use the `-o` (longhand `--out-file`) option. For
 example, to convert [.path]_mydoc.adoc_ and write the output to a name that
 includes a version string:
 
