@@ -12,6 +12,7 @@ mod backend;
 mod docs;
 mod doctype;
 mod input_resolution;
+mod option_parsing;
 mod output_collision;
 mod output_naming;
 mod path_helpers;

@@ -7,7 +7,7 @@
 
 use clap::Parser as _;
 
-use crate::{check_doctype, run_with_input, Cli};
+use crate::{check_doctype, run_with_input, run_with_streams, Cli, TEST_STDIN_NOT_A_TERMINAL};
 
 /// Parses `args` and runs `check_doctype`, returning its result.
 fn check(args: &[&str]) -> std::io::Result<()> {
@@ -65,4 +65,47 @@ fn an_unsupported_doctype_fails_the_run() {
         stdout.is_empty(),
         "nothing should be written when the doctype is rejected"
     );
+}
+
+/// Converts `source` from standard input, with the arguments `args` after
+/// `adoc`. Returns whether the failure level was reached, and what was written
+/// to standard error.
+fn stderr_of(args: &[&str], source: &str) -> (bool, String) {
+    let cli = Cli::parse_from([&["adoc"], args].concat());
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    let failed = run_with_streams(
+        &cli,
+        TEST_STDIN_NOT_A_TERMINAL,
+        &mut source.as_bytes(),
+        &mut stdout,
+        &mut stderr,
+    )
+    .expect("the conversion succeeds");
+    (failed, String::from_utf8(stderr).expect("UTF-8"))
+}
+
+// A doctype that the document asks for has no effect, so say so.
+#[test]
+fn an_unsupported_doctype_in_the_document_is_a_warning() {
+    let book = "= T\n:doctype: book\n\ntext\n";
+    let message = "unsupported doctype 'book': adoc only produces the article doctype\n";
+    let in_document = format!("adoc: WARNING: <stdin>: line 2: {message}");
+
+    for (args, source, expected) in [
+        (&[][..], book, &*in_document),
+        (&["-a", "doctype=article@"], book, &*in_document),
+        (&["-a", "doctype=article"], book, ""),
+        (&["-d", "article"], book, ""),
+        (&["-q"], book, ""),
+        (&[], "= T\n:doctype: article\n\ntext\n", ""),
+        (&[], "= T\n:doctype:\n\ntext\n", ""),
+        (&[], "text\n", ""),
+    ] {
+        assert_eq!(stderr_of(args, source), (false, expected.to_string()));
+    }
+
+    // It counts toward the failure level even if it is not printed.
+    let (failed, stderr) = stderr_of(&["-q", "--failure-level", "WARN"], book);
+    assert!(failed);
+    assert!(stderr.is_empty());
 }

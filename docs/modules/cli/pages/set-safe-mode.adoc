@@ -22,8 +22,8 @@ For example, `secure` links the default stylesheet instead of embedding it:
  $ adoc -S secure document.adoc
 
 `--safe`::
-Shorthand that sets the safe mode to `safe`. Cannot be combined with
-`--safe-mode`.
+Shorthand that sets the safe mode to `safe`. If you also give `--safe-mode`, the last
+one wins.
 
 With no safe-mode option, `adoc` runs `unsafe`, which embeds the default
 stylesheet.

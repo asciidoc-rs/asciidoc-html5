@@ -2959,19 +2959,19 @@ mod structure {
         );
 
         // Each Ruby `api_attrs` hash entry becomes an `Options` directive:
-        // `nil`/`false` is a hard override (off), `'@'` is a *soft* override
-        // (Asciidoctor's `@`-suffixed value), and `''` is a hard override
-        // (on).
+        // `nil` is a hard override (off), `false` a *soft* one, `'@'` a soft
+        // override (on; Asciidoctor's `@`-suffixed value), and `''` a hard
+        // override (on).
         type OptFn = fn(Options) -> Options;
         let cases: &[(OptFn, &[&str])] = &[
             (|o| o.unset("notitle"), &[]),
             (|o| o.unset("notitle"), &[":!showtitle:"]),
-            (|o| o.unset("notitle"), &[]),
+            (|o| o.unset_default("notitle"), &[]),
             (|o| o.set_default("notitle"), &[":!notitle:"]),
             (|o| o.set_default("notitle"), &[":showtitle:"]),
             (|o| o.set("showtitle"), &[":notitle:"]),
             (|o| o.set_default("showtitle"), &[]),
-            (|o| o.unset("showtitle"), &[":!notitle:"]),
+            (|o| o.unset_default("showtitle"), &[":!notitle:"]),
             (|o| o, &[":!notitle:"]),
             (|o| o, &[":notitle:", ":showtitle:"]),
             (|o| o, &[":showtitle:"]),

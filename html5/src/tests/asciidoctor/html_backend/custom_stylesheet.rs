@@ -208,7 +208,7 @@ If you invoke Asciidoctor as follows:
 
     // The styles directory is mirrored into the linked path, ahead of the
     // stylesheet file name.
-    assert!(html.contains("<link rel=\"stylesheet\" href=\"./my-styles/my-stylesheet.css\">"));
+    assert!(html.contains("<link rel=\"stylesheet\" href=\"my-styles/my-stylesheet.css\">"));
 
     // The shown HTML snippet is illustrative and uses the *default* file name
     // (`asciidoctor.css`) rather than the custom one; the authoritative

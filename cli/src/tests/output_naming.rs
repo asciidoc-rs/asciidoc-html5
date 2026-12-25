@@ -21,7 +21,7 @@ fn suffix_of(source: &str, specs: &[&str]) -> String {
     }
     argv.push("doc.adoc");
     let cli = Cli::parse_from(argv);
-    let options = build_options(false, &cli.attribute).expect("valid attributes");
+    let options = build_options(&cli.attribute);
     output_suffix(&cli, &asciidoc_html5::load_with(source, &options))
 }
 
@@ -69,7 +69,7 @@ fn unsetting_outfilesuffix_restores_the_default() {
     ] {
         assert_eq!(suffix_for(&[spec]), ".html", "{spec}");
 
-        let options = build_options(false, &[spec.to_string()]).expect("valid attribute");
+        let options = build_options(&[spec.to_string()]);
         let html = asciidoc_html5::convert_with("xref:other.adoc[other]", &options);
         assert!(html.contains(r#"href="other.html""#), "{spec}: {html}");
     }
@@ -132,21 +132,36 @@ fn derive_output_path_rejects_a_path_separator() {
     }
 }
 
-// An attribute spec with no name is rejected. `build_options` surfaces the
-// `validate_name` error in process (the end-to-end path spawns the binary, so
-// it otherwise leaves this branch unexercised in the library's own coverage).
+// The document can refer to the output file, whatever decides its name. As in
+// Asciidoctor, `-a` does not change these attributes.
 #[test]
-fn build_options_rejects_a_nameless_attribute() {
-    let err = build_options(false, &["=value".to_string()])
-        .expect_err("a nameless attribute is rejected");
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
-    assert!(err.to_string().contains("attribute name"));
+fn outfile_and_outdir_name_the_output() {
+    let dir = std::env::temp_dir().join(format!("adoc-outfile-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create scratch dir");
+    let input = dir.join("doc.adoc");
 
-    // A bare `!` is likewise nameless once the unset marker is stripped.
-    let err = build_options(false, &["!".to_string()]).expect_err("a bare bang is rejected");
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    let convert = |header: &str, args: &[&str], output: &str| {
+        let source = format!("= T\n{header}\n{{outfile}}\n\n{{outdir}}\n");
+        std::fs::write(&input, source).expect("write scratch file");
+        let argv = [&["adoc", "-e", "-a", "outfile=x"], args].concat();
+        let mut argv: Vec<_> = argv.into_iter().map(std::ffi::OsString::from).collect();
+        argv.push(input.clone().into());
 
-    // An empty spec is a nameless bare key (no value, no unset marker).
-    let err = build_options(false, &[String::new()]).expect_err("an empty spec is rejected");
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        let mut stdout = Vec::new();
+        crate::run(&Cli::parse_from(argv), &mut stdout).expect("the conversion succeeds");
+        let html = std::fs::read_to_string(dir.join(output)).expect("an output file");
+        let expected =
+            [dir.join(output), dir.clone()].map(|path| format!("<p>{}</p>", path.display()));
+        for line in expected {
+            assert!(html.contains(&line), "no {line} in:\n{html}");
+        }
+    };
+
+    convert("", &[], "doc.html");
+    convert(":outfilesuffix: .htm\n", &[], "doc.htm");
+
+    let sub = dir.join("sub").join("..").join("named.html");
+    convert("", &["-o", sub.to_str().expect("UTF-8")], "named.html");
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

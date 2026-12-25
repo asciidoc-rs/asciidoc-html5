@@ -19,8 +19,8 @@ documented behavior is guaranteed.
 
 Each option is described in depth on the page for the task it serves:
 
-* xref:output-file.adoc[Specify an Output File] covers `-o` (`--output`) to name
-the output file, `-D` (`--destination-dir`) to set the output directory, and `-R`
+* xref:output-file.adoc[Specify an Output File] covers `-o` (`--out-file`) to
+name the output file, `-D` (`--destination-dir`) to set the output directory, and `-R`
 (`--source-dir`) to recreate the input's subdirectories under it.
 * xref:set-safe-mode.adoc[Set Safe Mode] covers `-S` (`--safe-mode`), `--safe`,
 and `-B` (`--base-dir`).
@@ -35,23 +35,49 @@ than one file in a single invocation.
 Setting document attributes from the command line with `-a` (`--attribute`) is
 shown in xref:index.adoc[Process AsciiDoc Using the CLI].
 
+You can shorten a long option to any unambiguous prefix, such as `--embed` for
+`--embedded`. When you repeat an option, or give it with its opposite, the last one
+wins, so a script can set defaults that its caller overrides. Only `-a`
+accumulates. For example, this command runs in the `unsafe` safe mode:
+
+ $ adoc -S secure -S unsafe document.adoc
+
 For compatibility with existing `asciidoctor` command lines, `adoc` also accepts
 `-b` (`--backend`). Because it produces only the HTML5 backend, the sole accepted
-value is `html5` — like `asciidoctor -b html5`, it is a no-op — while any other
-backend, such as `xhtml5` or `docbook5`, exits with an error instead of being
-silently ignored.
+value is `html5` (or its alias, `html`) — like `asciidoctor -b html5`, it is a no-op
+— while any other backend, such as `xhtml5` or `docbook5`, exits with an error
+instead of being silently ignored. The same goes for `-a backend=docbook5`.
 
 Likewise, `adoc` accepts `-d` (`--doctype`). Because it models only the `article`
 doctype, the sole accepted value is `article` — like `asciidoctor -d article`, it
 is a no-op — while the other doctypes Asciidoctor defines, `book`, `manpage`, and
-`inline`, exit with an error instead of being silently ignored.
+`inline`, exit with an error instead of being silently ignored. The same goes for
+`-a doctype=book`. A document that sets the `doctype` attribute to one of them
+converts as an `article`, with a warning.
 
 To auto-number section titles, pass `-n` (`--section-numbers`), the same shorthand
 `asciidoctor -n` provides for setting the `sectnums` document attribute. With it,
 each section heading is prefixed with its dotted section number (`1.`, `1.1.`, …);
-without it, headings are unnumbered. It is seeded before any `-a` option, so an
-explicit `-a sectnums!` on the same command line still leaves the headings
-unnumbered.
+without it, headings are unnumbered. If `-a` also names `sectnums`, the last option
+wins: `-n -a sectnums!` leaves the headings unnumbered.
+
+== Exit status
+
+`adoc` exits with status 0 on success, and with status 1 if:
+
+* an option is unknown, or its value is not supported,
+* an input cannot be read, or an output cannot be written,
+* a diagnostic reaches the xref:control-warnings.adoc[failure level],
+* `SOURCE_DATE_EPOCH` is not an integer, or
+* there is nothing to convert: no file is named, and standard input is a terminal.
+
+== Reproducible output
+
+Set the `SOURCE_DATE_EPOCH` environment variable to a number of seconds since the
+Unix epoch (UTC) to use that time in place of the current time and of the
+modification time of each input:
+
+ $ SOURCE_DATE_EPOCH=1700000000 adoc document.adoc
 
 [NOTE]
 .Known limitations
@@ -61,4 +87,14 @@ the full option catalog that `asciidoctor` documents in its man page, and it has
 no `asciidoctor(1)` man page of its own, so `adoc --help` is the authoritative
 list of the options it supports. Generating a man(1) page for `adoc` is tracked
 in https://github.com/asciidoc-rs/asciidoc-html5/issues/94[issue #94].
+
+These differences from `asciidoctor` are deliberate or not yet resolved:
+
+* `-T`, `-E`, `--eruby`, `-I`, and `-r` exit with an error, because they configure
+Ruby code or templates. `--trace` and `-w` are accepted and do nothing.
+* The values of `-S`, `-b`, and `-d` are not case-sensitive.
+* `-o` and `-D` can name a location outside the working directory in every safe mode.
+The safe mode limits what a document can do, not where you write its output.
+* The `outfile` and `outdir` attributes are not set.
+* If standard output is closed (`>&-`), the output is lost without an error.
 ====

@@ -124,10 +124,8 @@ Here's what the call looks like with these attributes configured:
     );
 
     // This crate's `<link>` resolves the local stylesheet against `stylesdir`
-    // the way it resolves every other stylesheet path — with the `./` prefix
-    // `normalize_web_path` always adds to a relative result. The page's
-    // `<link>` snippet below omits that prefix, so it stays non-normative.
-    assert!(html.contains("<link rel=\"stylesheet\" href=\"./css/font-awesome.css\">"));
+    // the way it resolves every other stylesheet path.
+    assert!(html.contains("<link rel=\"stylesheet\" href=\"css/font-awesome.css\">"));
 
     non_normative!(
         r#"
@@ -178,7 +176,7 @@ You then pass the modified basename of the stylesheet using the following call:
             .attribute("stylesdir", "css")
             .attribute("iconfont-name", "fa"),
     );
-    assert!(html.contains("<link rel=\"stylesheet\" href=\"./css/fa.css\">"));
+    assert!(html.contains("<link rel=\"stylesheet\" href=\"css/fa.css\">"));
 }
 
 non_normative!(

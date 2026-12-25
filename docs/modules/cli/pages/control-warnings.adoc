@@ -60,7 +60,7 @@ That block then reports:
 
  adoc: DEBUG: <stdin>: line 2: unknown style for listing block: plantuml
 
-`-q` and `-v` are opposites and cannot be combined.
+`-q` and `-v` are opposites. If you give both, the last one wins.
 
 == Fail the build with --failure-level
 
@@ -80,7 +80,8 @@ include file that is not found:
  $ printf 'include::no-such-file.adoc[]\n' | adoc --failure-level=ERROR -o -
 
 Diagnostics have the same levels as in Asciidoctor. The `DEBUG` diagnostics that
-`-v` shows never change the exit code.
+`-v` shows never change the exit code. An undefined cross reference counts towards
+`--failure-level=INFO` only under `-v`.
 
 The failure level is evaluated even under `-q`, so you can fail the build on a
 warning without printing anything:

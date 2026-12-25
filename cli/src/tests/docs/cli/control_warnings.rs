@@ -121,7 +121,7 @@ silenced:
 }
 
 // `-v`/`--verbose` reports the lower, info- and debug-level diagnostics that
-// are held back by default; `-q` and `-v` are mutually exclusive.
+// are held back by default; the last of `-q` and `-v` wins.
 #[test]
 fn v_shows_low_severity_diagnostics() {
     verifies!(
@@ -147,7 +147,7 @@ That block then reports:
 
  adoc: DEBUG: <stdin>: line 2: unknown style for listing block: plantuml
 
-`-q` and `-v` are opposites and cannot be combined.
+`-q` and `-v` are opposites. If you give both, the last one wins.
 
 "#
     );
@@ -171,9 +171,12 @@ That block then reports:
         assert!(stderr.is_empty(), "{stderr}");
     }
 
-    // `-q` and `-v` cannot be combined.
-    let conflict = Cli::try_parse_from(["adoc", "-q", "-v"]).expect_err("-q and -v conflict");
-    assert_eq!(conflict.kind(), clap::error::ErrorKind::ArgumentConflict);
+    // The last of `-q` and `-v` wins.
+    let source = "See <<no-such-id>>.\n";
+    let (_failed, _stdout, stderr) = run_piped(&["-q", "-v", "-o", "-"], source);
+    assert!(stderr.contains("INFO"), "{stderr}");
+    let (_failed, _stdout, stderr) = run_piped(&["-v", "-q", "-o", "-"], source);
+    assert!(stderr.is_empty(), "{stderr}");
 }
 
 // `--failure-level` turns diagnostics at or above the named level into a
@@ -201,7 +204,8 @@ include file that is not found:
  $ printf 'include::no-such-file.adoc[]\n' | adoc --failure-level=ERROR -o -
 
 Diagnostics have the same levels as in Asciidoctor. The `DEBUG` diagnostics that
-`-v` shows never change the exit code.
+`-v` shows never change the exit code. An undefined cross reference counts towards
+`--failure-level=INFO` only under `-v`.
 
 The failure level is evaluated even under `-q`, so you can fail the build on a
 warning without printing anything:
@@ -241,6 +245,13 @@ warning without printing anything:
         &["-v", "--failure-level=INFO", "-o", "-"],
         "[plantuml]\n----\na -> b\n----\n",
     );
+    assert!(!failed);
+
+    // An undefined cross reference is only looked for under `-v`.
+    let xref = "See <<no-such-id>>.\n";
+    let (failed, _stdout, _stderr) = run_piped(&["-v", "--failure-level=INFO", "-o", "-"], xref);
+    assert!(failed);
+    let (failed, _stdout, _stderr) = run_piped(&["--failure-level=INFO", "-o", "-"], xref);
     assert!(!failed);
 
     // Adding `-q` keeps the failure but silences the message.

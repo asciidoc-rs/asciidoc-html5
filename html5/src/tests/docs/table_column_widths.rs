@@ -269,9 +269,11 @@ non_normative!(
     r#"
 == Known limitations
 
-Column sizing is fully supported: proportional `cols` widths, a fixed table
-`width`, the `autowidth` option, and per-column `~` autowidth all match
-Asciidoctor's output. To set the columns themselves — their alignment and style —
+Proportional `cols` widths, a fixed table `width`, the `autowidth` option, and
+per-column `~` autowidth all match Asciidoctor's output, except that a width of
+zero counts as no width. With `[width=0]` the table keeps its default width where
+Asciidoctor writes `width: 0%;`, and a `0` in `cols` is read as `1` where
+Asciidoctor gives the column no width. To set the columns themselves — their alignment and style —
 see xref:table-cell-formatting.adoc[].
 "#
 );

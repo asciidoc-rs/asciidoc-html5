@@ -43,6 +43,20 @@ use crate::{
 const SILENT_API_ONLY: IntrinsicAttributeOptions =
     IntrinsicAttributeOptions::new(ModificationContext::ApiOnly).silent_when_locked(true);
 
+/// The attributes that Asciidoctor sets by default only in a standalone
+/// document.
+pub(crate) const STANDALONE_ATTRIBUTES: [&str; 4] =
+    ["copycss", "iconfont-remote", "stylesheet", "webfonts"];
+
+/// The attributes for which the parser replaces an empty value from the caller
+/// with a default, where Asciidoctor keeps it empty. An explicit empty string
+/// avoids the replacement.
+const EMPTY_WHEN_SET: [&str; 5] = ["asset-uri-scheme", "docinfo", "icons", "lang", "stem"];
+
+/// The date and time attributes that derive from other attributes.
+const COMPUTED_DATETIME_ATTRIBUTES: [&str; 4] =
+    ["docdatetime", "docyear", "localdatetime", "localyear"];
+
 /// The Asciidoctor release this crate targets for output parity, reported
 /// through the `asciidoctor-version` intrinsic attribute. It matches the
 /// version pinned in `ref/asciidoctor` and named as the parity oracle in
@@ -226,6 +240,15 @@ struct Directive {
     precedence: Precedence,
 }
 
+impl Directive {
+    /// Whether the document may override this. The parser takes a trailing `@`
+    /// in a value as the soft-set modifier.
+    fn is_soft(&self) -> bool {
+        matches!(self.precedence, Precedence::Default)
+            || matches!(&self.action, Action::Value(value) if value.ends_with('@'))
+    }
+}
+
 /// What a [`Directive`] does to its attribute.
 #[derive(Clone, Debug)]
 enum Action {
@@ -378,6 +401,12 @@ impl Options {
     /// [`convert_file_with`](crate::convert_file_with)) default to
     /// *standalone*. Setting this explicitly overrides that default for
     /// either kind of entry point.
+    ///
+    /// The mode also decides which attributes a document starts with, as in
+    /// Asciidoctor. `embedded` and `notitle` are set only for embedded output,
+    /// and `copycss`, `iconfont-remote`, `stylesheet` and `webfonts` only for a
+    /// standalone document. Neither the document nor the caller can change
+    /// `embedded`.
     ///
     /// # Examples
     ///
@@ -818,9 +847,25 @@ impl Options {
         let mode = self.safe_mode.unwrap_or(SafeMode::Secure);
         parser = parser.with_safe_mode(mode);
 
-        for directive in &self.attributes {
+        // Asciidoctor sets these only for a standalone document, while the
+        // parser sets them for any. The document or the caller may still set
+        // them in embedded output, so this comes before the directives.
+        if !self.is_standalone() {
+            let soft = Precedence::Default.intrinsic_options();
+            for name in STANDALONE_ATTRIBUTES {
+                parser = parser.with_intrinsic_attribute_bool(name, false, soft);
+            }
+
+            // The title of embedded output is hidden unless something shows it.
+            parser = parser.with_intrinsic_attribute_bool("notitle", true, soft);
+        }
+
+        for directive in self.effective_directives() {
             let context = directive.precedence.intrinsic_options();
             parser = match &directive.action {
+                Action::Set if EMPTY_WHEN_SET.contains(&&*directive.name) => {
+                    parser.with_intrinsic_attribute(&directive.name, "", context)
+                }
                 Action::Value(value) => {
                     parser.with_intrinsic_attribute(&directive.name, value, context)
                 }
@@ -829,6 +874,27 @@ impl Options {
                     parser.with_intrinsic_attribute_bool(&directive.name, false, context)
                 }
             };
+        }
+
+        // Asciidoctor keeps `embedded` in step with the output mode, and does
+        // not let the document or the caller change it.
+        parser = parser.with_intrinsic_attribute_bool(
+            "embedded",
+            !self.is_standalone(),
+            SILENT_API_ONLY,
+        );
+
+        // In embedded output, a hard unset of `showtitle` also locks `notitle`.
+        // The parser sets `notitle` in that case, but lets the document unset
+        // it.
+        if !self.is_standalone()
+            && self.title_directive().is_some_and(|directive| {
+                directive.name == "showtitle"
+                    && matches!(directive.action, Action::Unset)
+                    && !directive.is_soft()
+            })
+        {
+            parser = parser.with_intrinsic_attribute_bool("notitle", true, SILENT_API_ONLY);
         }
 
         // Matching Asciidoctor: in `Secure` (or greater), `linkcss` defaults on
@@ -882,7 +948,7 @@ impl Options {
                 Some(Action::Value(value)) => {
                     parser.with_intrinsic_attribute("docinfo", value, ctx)
                 }
-                Some(Action::Set) => parser.with_intrinsic_attribute_bool("docinfo", true, ctx),
+                Some(Action::Set) => parser.with_intrinsic_attribute("docinfo", "", ctx),
                 // An explicit API unset, or no API mention at all: docinfo off,
                 // locked against the document.
                 Some(Action::Unset) | None => {
@@ -943,7 +1009,7 @@ impl Options {
             let ctx = SILENT_API_ONLY;
             parser = match self.last_action("icons") {
                 Some(Action::Value(value)) => parser.with_intrinsic_attribute("icons", value, ctx),
-                Some(Action::Set) => parser.with_intrinsic_attribute_bool("icons", true, ctx),
+                Some(Action::Set) => parser.with_intrinsic_attribute("icons", "", ctx),
                 // An explicit API unset, or no API mention at all: no icons,
                 // locked against the document.
                 Some(Action::Unset) | None => {
@@ -981,16 +1047,16 @@ impl Options {
         // directive loop raises no lock warning.
         let conceal = mode >= SafeMode::Server;
 
-        // The source document's path: a caller-supplied `docfile` value or,
-        // failing that, the primary file (made absolute). Absent both — a plain
-        // source string with no file — nothing names the document, so none of
-        // the four file intrinsics are seeded, matching Asciidoctor (a string
-        // carries no `docfile`/`docname`).
-        let docfile_source = self.last_value("docfile").map(str::to_owned).or_else(|| {
-            self.primary_file
-                .as_deref()
-                .map(|path| absolute(path).to_string_lossy().into_owned())
-        });
+        // The source document's path: the primary file (made absolute) or,
+        // failing that, a caller-supplied `docfile` value. As in Asciidoctor,
+        // an input file decides all four attributes, whatever the caller gives
+        // for them. Absent both — a plain source string with no file — nothing
+        // names the document, so none of the four file intrinsics are seeded,
+        // matching Asciidoctor (a string carries no `docfile`/`docname`).
+        let docfile_source = match self.primary_file.as_deref() {
+            Some(path) => Some(absolute(path).to_string_lossy().into_owned()),
+            None => self.last_value("docfile").map(str::to_owned),
+        };
         if let Some(source) = &docfile_source {
             // `docfile` names the source document; `Server` and above trim it
             // to its basename to conceal the host location.
@@ -1005,15 +1071,15 @@ impl Options {
             // empty when the name has none) and `docname` the
             // basename with that suffix removed — Asciidoctor's
             // `Helpers.extname`/`Helpers.basename`.
-            // A caller-supplied value wins over the derived one.
-            let docfilesuffix = self
-                .last_value("docfilesuffix")
-                .map(str::to_owned)
-                .unwrap_or_else(|| file_extension(source));
-            let docname = self
-                .last_value("docname")
-                .map(str::to_owned)
-                .unwrap_or_else(|| document_name(source, &docfilesuffix));
+            // Without an input file, a caller-supplied value wins over the
+            // derived one.
+            let given = |name| {
+                self.last_value(name)
+                    .filter(|_| self.primary_file.is_none())
+                    .map(str::to_owned)
+            };
+            let docfilesuffix = given("docfilesuffix").unwrap_or_else(|| file_extension(source));
+            let docname = given("docname").unwrap_or_else(|| document_name(source, &docfilesuffix));
             parser =
                 parser.with_intrinsic_attribute("docfilesuffix", docfilesuffix, SILENT_API_ONLY);
             parser = parser.with_intrinsic_attribute("docname", docname, SILENT_API_ONLY);
@@ -1171,6 +1237,24 @@ impl Options {
             parser = parser.with_input_mtime(input_mtime.clone());
         }
 
+        // Asciidoctor computes these once, before it reads the document, so
+        // that a document that sets `docdate` does not change `docdatetime`.
+        // The parser computes them when they are read.
+        for name in COMPUTED_DATETIME_ATTRIBUTES {
+            if self.mentions(name) {
+                continue;
+            }
+
+            let value = parser
+                .attribute_value(name)
+                .as_str()
+                .map(ToString::to_string);
+            if let Some(value) = value {
+                let soft = Precedence::Default.intrinsic_options();
+                parser = parser.with_intrinsic_attribute(name, value, soft);
+            }
+        }
+
         // Asciidoctor's `catalog_assets` option; the parser's own default
         // (disabled) already matches this crate's unset default, so there is
         // nothing to seed when the caller left it unset.
@@ -1246,25 +1330,84 @@ impl Options {
         self.attributes.iter().any(|d| d.name == name)
     }
 
+    /// The recorded directives that apply to a document.
+    ///
+    /// Asciidoctor lets an API `showtitle` control the title of embedded output
+    /// only. The parser treats it as the inverse of `notitle`, so unsetting it
+    /// would hide the title of a standalone document too; this leaves such a
+    /// directive out.
+    fn effective_directives(&self) -> impl Iterator<Item = &Directive> {
+        let standalone = self.is_standalone();
+        self.attributes.iter().filter(move |directive| {
+            !(standalone
+                && directive.name == "showtitle"
+                && matches!(directive.action, Action::Unset))
+        })
+    }
+
     /// The names of the attributes that the directives lock against the
     /// document. The last directive for a name decides.
     pub(crate) fn locked_names(&self) -> HashSet<String> {
         let mut names = HashSet::new();
-        for directive in &self.attributes {
-            // The parser takes a trailing `@` as the soft-set modifier.
-            let soft = match &directive.action {
-                Action::Value(value) => value.ends_with('@'),
-                Action::Set | Action::Unset => false,
-            };
-
+        for directive in self.effective_directives() {
             let name = resolve_alias(&directive.name);
-            if matches!(directive.precedence, Precedence::Override) && !soft {
+            if !directive.is_soft() {
                 names.insert(name.to_string());
             } else {
                 names.remove(name);
             }
         }
         names
+    }
+
+    /// Whether a directive or the safe mode decides `name`, so that the default
+    /// of a standalone document does not apply.
+    pub(crate) fn controls(&self, name: &str) -> bool {
+        self.mentions(name)
+            || (name == "copycss" && self.safe_mode_or_default() >= SafeMode::Server)
+    }
+
+    /// Whether the caller sets `name` to an empty value.
+    pub(crate) fn sets_empty(&self, name: &str) -> bool {
+        match self.last_action(name) {
+            Some(Action::Set) => true,
+            Some(Action::Value(value)) => matches!(value.as_str(), "" | "@"),
+            Some(Action::Unset) | None => false,
+        }
+    }
+
+    /// Whether there is anything to read docinfo files with.
+    pub(crate) fn resolves_docinfo(&self) -> bool {
+        self.docinfo_file_handler.is_some() || self.effective_base_dir().is_some()
+    }
+
+    /// The directive that decides whether the title of embedded output shows:
+    /// the last one for `showtitle` or `notitle`.
+    fn title_directive(&self) -> Option<&Directive> {
+        self.attributes
+            .iter()
+            .rfind(|directive| matches!(&*directive.name, "showtitle" | "notitle"))
+    }
+
+    /// Whether `notitle` is set before the header is read, and whether it is
+    /// locked against the document.
+    ///
+    /// Asciidoctor pairs `showtitle` with `notitle` only in embedded output. In
+    /// a standalone document, the caller's `showtitle` has no effect.
+    pub(crate) fn initial_notitle(&self) -> (bool, bool) {
+        let directive = if self.is_standalone() {
+            self.attributes.iter().rfind(|d| d.name == "notitle")
+        } else {
+            self.title_directive()
+        };
+
+        match directive {
+            Some(directive) => {
+                let set = !matches!(directive.action, Action::Unset);
+                (set == (directive.name == "notitle"), !directive.is_soft())
+            }
+            None => (!self.is_standalone(), false),
+        }
     }
 
     /// The CSS to embed for a custom stylesheet, if the caller supplied any.

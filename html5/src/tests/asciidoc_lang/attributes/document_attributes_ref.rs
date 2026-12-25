@@ -315,11 +315,11 @@ Only one such attribute is set at time.
     );
     let _ = std::fs::remove_dir_all(&dir);
 
-    // `embedded` is only ever set when converting an embedded document, so it
-    // is unset for this standalone conversion and the reference is left
-    // untouched. (This renderer does not populate the attribute even in
-    // embedded mode, so only the unset case is checked.)
-    assert_eq!(para("Unset: [{embedded}]"), "Unset: [{embedded}]");
+    // `embedded` is only ever set when converting an embedded document, so the
+    // reference is left untouched in a standalone one.
+    assert_eq!(para("x[{embedded}]"), "x[]");
+    let html = convert_with("x[{embedded}]", &Options::new().standalone(true));
+    assert!(html.contains("<p>x[{embedded}]</p>"));
 }
 
 #[test]
@@ -620,12 +620,10 @@ Alternately, you can use the SOURCE_DATE_EPOCH environment variable, which sets 
 "#
     );
 
-    // `reproducible` prevents the last-updated date — and the equally
-    // build-volatile `generator` meta — from being added to the HTML output. A
-    // pinned reference time keeps the comparison deterministic and standalone
-    // output exposes the head and footer: without the attribute the footer
-    // stamps "Last updated …" and the head carries the `generator` meta;
-    // setting it removes both.
+    // `reproducible` prevents the last-updated date from being added to the
+    // HTML output. A pinned reference time keeps the comparison deterministic
+    // and standalone output exposes the head and footer. As in Asciidoctor, the
+    // `generator` meta stays.
     let standalone = || {
         Options::new()
             .standalone(true)
@@ -638,7 +636,7 @@ Alternately, you can use the SOURCE_DATE_EPOCH environment variable, which sets 
 
     let reproducible_html = convert_with("= Doc\n:reproducible:\n\nBody.", &standalone());
     assert!(!reproducible_html.contains("Last updated"));
-    assert!(!reproducible_html.contains("name=\"generator\""));
+    assert!(reproducible_html.contains("name=\"generator\""));
 
     // `skip-front-matter` (an API/CLI-only attribute) consumes a `---`-fenced
     // YAML-style block at the very top of the document. With it set, the block
@@ -2225,7 +2223,7 @@ An empty value tells the converter to use the default stylesheet.
         "= T\n:linkcss:\n:stylesdir: css\n:stylesheet: custom.css\n\nbody",
         &Options::new().standalone(true),
     );
-    assert!(custom.contains(r#"<link rel="stylesheet" href="./css/custom.css">"#));
+    assert!(custom.contains(r#"<link rel="stylesheet" href="css/custom.css">"#));
 
     // `toc-class` sets the CSS class on the table-of-contents container.
     assert!(convert_with(

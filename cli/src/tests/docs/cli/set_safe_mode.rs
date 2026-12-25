@@ -154,8 +154,8 @@ fn the_safe_shorthand_selects_safe() {
     verifies!(
         r#"
 `--safe`::
-Shorthand that sets the safe mode to `safe`. Cannot be combined with
-`--safe-mode`.
+Shorthand that sets the safe mode to `safe`. If you also give `--safe-mode`, the last
+one wins.
 
 "#
     );

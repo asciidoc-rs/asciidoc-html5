@@ -25,6 +25,8 @@ fn recognizes_the_syntax_topic_in_every_form() {
         ["adoc", "-h", "syntax"].as_slice(),
         ["adoc", "--help=syntax"].as_slice(),
         ["adoc", "-h=syntax"].as_slice(),
+        ["adoc", "-hsyntax"].as_slice(),
+        ["adoc", "-hsyntax", "--", "document.adoc"].as_slice(),
     ] {
         assert!(
             syntax_help_topic(&args(argv)),
@@ -44,6 +46,8 @@ fn leaves_other_invocations_to_clap() {
         ["adoc", "--help", "manpage"].as_slice(),
         ["adoc", "syntax"].as_slice(),
         ["adoc", "document.adoc"].as_slice(),
+        ["adoc", "-o", "-", "--", "-hsyntax"].as_slice(),
+        ["adoc", "--", "-h", "syntax"].as_slice(),
         ["adoc"].as_slice(),
     ] {
         assert!(

@@ -97,6 +97,7 @@ document attribute (`:table-caption!:`) in the header instead.
 
 == Known limitations
 
-Table titles and captions are fully supported: the automatic `Table N.` label, a
-custom `caption` value, and turning the label off (per table or document-wide)
-all match Asciidoctor's output.
+The automatic `Table N.` label, a custom `caption` value, and turning the label
+off (per table or document-wide) all match Asciidoctor's output. An empty
+`table-caption` value also turns the label off, where Asciidoctor still writes the
+number.

@@ -22,7 +22,10 @@ use asciidoc_parser::{
     SafeMode,
 };
 
-use crate::include_handler::{read_confined, resolve, ReadOutcome};
+use crate::{
+    include_handler::{read_confined, resolve, ReadOutcome},
+    svg_file_handler::normalize_source,
+};
 
 /// Reads docinfo files from the filesystem, anchored at a base directory and
 /// honoring the safe mode's jail (the same one [`FsIncludeFileHandler`]
@@ -81,24 +84,16 @@ impl FsDocinfoFileHandler {
 
         let path = resolve(&self.base_dir, self.safe, None, &target);
 
-        // Asciidoctor normalizes docinfo content, dropping a single trailing
-        // newline so the injected fragment sits flush against the element that
-        // follows it in the output. Docinfo does not distinguish a missing file
-        // from an unreadable or non-UTF-8 one, so every failure reason
-        // collapses to `None`.
+        // Asciidoctor normalizes docinfo content: it drops a byte order mark,
+        // trailing whitespace on each line (which includes the `\r` of a CRLF
+        // line ending) and the trailing newline. Docinfo does not distinguish a
+        // missing file from an unreadable or non-UTF-8 one, so every failure
+        // reason collapses to `None`.
         match read_confined(&self.base_dir, self.safe, &path) {
-            ReadOutcome::Read(content) => Some(chomp_trailing_newline(&content)),
+            ReadOutcome::Read(content) => Some(normalize_source(&content)),
             ReadOutcome::NotFound | ReadOutcome::NotReadable | ReadOutcome::NotDecodable => None,
         }
     }
-}
-
-/// Removes a single trailing line ending (`\n` or `\r\n`) from `s`, if present.
-fn chomp_trailing_newline(s: &str) -> String {
-    s.strip_suffix('\n')
-        .map(|s| s.strip_suffix('\r').unwrap_or(s))
-        .unwrap_or(s)
-        .to_string()
 }
 
 #[cfg(test)]

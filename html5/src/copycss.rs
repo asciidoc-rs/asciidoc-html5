@@ -30,8 +30,8 @@ use crate::{
     include_handler,
     options::Options,
     renderer::{
-        attribute_str, custom_stylesheet_value, links_stylesheet, looks_like_uri,
-        normalize_web_path, stylesheet_disabled, DEFAULT_STYLESHEET, DEFAULT_STYLESHEET_NAME,
+        attribute_str, custom_stylesheet_value, links_stylesheet, looks_like_uri, resolve_web_path,
+        stylesheet_disabled, DEFAULT_STYLESHEET, DEFAULT_STYLESHEET_NAME,
     },
 };
 
@@ -176,8 +176,8 @@ fn read_source(options: &Options, target: &str) -> Option<String> {
     }
 }
 
-/// Where to copy `stylesheet`: the same normalized web path the head links to,
-/// interpreted relative to the output directory.
+/// Where to copy `stylesheet`: the path the head links to, relative to the
+/// output directory.
 ///
 /// Returns `None` when the stylesheet is remote, or when its path is absolute
 /// or climbs out of the output directory and the safe mode confines writes to
@@ -189,7 +189,7 @@ fn stylesheet_dest(options: &Options, stylesheet: &str, stylesdir: &str) -> Opti
         return None;
     }
 
-    match classify_web_path(&normalize_web_path(stylesheet, stylesdir))? {
+    match classify_path(stylesheet, stylesdir)? {
         StylesheetDest::Outside(_) if include_handler::jailed(options.safe_mode_or_default()) => {
             None
         }
@@ -197,23 +197,35 @@ fn stylesheet_dest(options: &Options, stylesheet: &str, stylesdir: &str) -> Opti
     }
 }
 
-/// Classifies a normalized, non-URI web path by whether it stays within the
-/// output directory, or returns `None` when it is empty.
+/// Classifies `stylesheet` in the directory `stylesdir` by whether it stays
+/// within the output directory, or returns `None` when the path is empty.
 ///
-/// [`normalize_web_path`] prefixes a contained relative path with `./` and
-/// leaves absolute paths and paths that climb out (`../…`) without one. A
-/// Windows drive path (`C:/…`) looks relative to it, so that is checked for
-/// separately.
-fn classify_web_path(web_path: &str) -> Option<StylesheetDest> {
-    let Some(relative) = web_path.strip_prefix("./") else {
-        return Some(StylesheetDest::Outside(PathBuf::from(web_path)));
+/// This is the path the head links to, except that the link encodes spaces and
+/// keeps repeated slashes. A Windows drive path (`C:/…`) looks relative, so
+/// that is checked for separately.
+fn classify_path(stylesheet: &str, stylesdir: &str) -> Option<StylesheetDest> {
+    let resolved = resolve_web_path(stylesheet, stylesdir);
+
+    // A leading `//` names a host (in a UNC path).
+    let (root, rest) = if let Some(rest) = resolved.strip_prefix("//") {
+        ("//", rest)
+    } else if let Some(rest) = resolved.strip_prefix('/') {
+        ("/", rest)
+    } else {
+        ("", resolved.strip_prefix("./").unwrap_or(&resolved))
     };
 
-    if relative.is_empty() {
+    let segments: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
+
+    let path = PathBuf::from(format!("{root}{}", segments.join("/")));
+    if !root.is_empty() || segments.first() == Some(&"..") {
+        return Some(StylesheetDest::Outside(path));
+    }
+
+    if segments.is_empty() {
         return None;
     }
 
-    let path = PathBuf::from(relative);
     Some(if has_drive_prefix(&path) {
         StylesheetDest::Outside(path)
     } else {
@@ -243,6 +255,8 @@ mod tests {
     /// `(dest-with-forward-slashes, content)`, so expectations read the same on
     /// every platform.
     fn plan(source: &str, options: &Options) -> Option<(String, String)> {
+        // Only a standalone document has a stylesheet by default.
+        let options = &options.clone().standalone(true);
         let mut parser = options.apply(asciidoc_parser::Parser::default());
         let document = parser.parse(source);
         stylesheet_copy(&Attributes::of(&document), options).map(|copy| {
@@ -463,35 +477,56 @@ mod tests {
         assert!(plan("= Doc\n\nBody.", &options).is_none());
     }
 
-    // `classify_web_path` strips the `./` a contained path carries, and reports
-    // an absolute or climbing path as outside the output directory.
+    // `classify_path` reports an absolute or climbing path as outside the
+    // output directory.
     #[test]
-    fn classify_web_path_separates_contained_targets() {
-        use super::classify_web_path;
+    fn classify_path_separates_contained_targets() {
+        use super::classify_path;
+
+        let inside = |path| Some(StylesheetDest::Inside(PathBuf::from(path)));
+        let outside = |path| Some(StylesheetDest::Outside(PathBuf::from(path)));
 
         assert_eq!(
-            classify_web_path("./css/theme.css"),
-            Some(StylesheetDest::Inside(PathBuf::from("css/theme.css")))
-        );
-        assert_eq!(classify_web_path("./"), None);
-        assert_eq!(
-            classify_web_path("../up.css"),
-            Some(StylesheetDest::Outside(PathBuf::from("../up.css")))
+            classify_path("theme.css", "./css/"),
+            inside("css/theme.css")
         );
         assert_eq!(
-            classify_web_path("/abs.css"),
-            Some(StylesheetDest::Outside(PathBuf::from("/abs.css")))
+            classify_path("../my theme.css", "a//b"),
+            inside("a/my theme.css")
+        );
+        assert_eq!(
+            classify_path("theme.css", "css//.."),
+            inside("css/theme.css")
+        );
+        assert_eq!(classify_path("theme.css", ".//"), inside("theme.css"));
+        assert_eq!(
+            classify_path("theme.css", "css/..//x"),
+            outside("/x/theme.css")
+        );
+        assert_eq!(classify_path("..", "css"), None);
+        assert_eq!(classify_path("../up.css", "."), outside("../up.css"));
+        assert_eq!(
+            classify_path("../../up.css", ".."),
+            outside("../../../up.css")
+        );
+        assert_eq!(
+            classify_path("/x/../../abs.css", "css"),
+            outside("/abs.css")
+        );
+        assert_eq!(
+            classify_path("//host/a.css", "css"),
+            outside("//host/a.css")
         );
     }
 
     // A drive path is outside the output directory on Windows.
     #[cfg(windows)]
     #[test]
-    fn classify_web_path_recognizes_a_drive_path() {
-        use super::classify_web_path;
+    fn classify_path_recognizes_a_drive_path() {
+        use super::classify_path;
 
         assert_eq!(
-            classify_web_path("./C:/css/theme.css"),
+            classify_path("C:/css/theme.css", ""),
             Some(StylesheetDest::Outside(PathBuf::from("C:/css/theme.css")))
         );
     }
