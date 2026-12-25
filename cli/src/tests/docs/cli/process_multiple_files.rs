@@ -179,9 +179,6 @@ will not expand for you:
 
  $ adoc '**/*.adoc'
 
-We always recommend quoting a glob pattern, so `adoc` expands it the same way
-everywhere.
-
 "#
     );
 
@@ -205,6 +202,52 @@ everywhere.
     assert_eq!(resolve(&[&project.pattern("**/*.adoc")]), vec![a, b, c, d]);
 }
 
+// Hidden files are left out unless the pattern names the dot, and brace
+// alternatives and `[^…]` classes work as they do in Ruby.
+#[test]
+fn patterns_follow_ruby_rules_for_dots_braces_and_classes() {
+    verifies!(
+        r#"
+A wildcard skips files and directories whose names start with a dot, unless the
+pattern spells out that dot. So `**/*.adoc` leaves out anything under
+[.path]_.git_ or [.path]_.cache_. Braces list alternatives, and `[^...]` matches
+any character that is not in the brackets:
+
+ $ adoc '{a,b}.adoc'
+
+ $ adoc '[^a].adoc'
+
+"#
+    );
+
+    let project = TempProject::new("ruby-rules");
+    let a = project.write("a.adoc", "= A\n");
+    let b = project.write("b.adoc", "= B\n");
+    let hidden = project.write(".hidden.adoc", "= Hidden\n");
+    let cached = project.write(".cache/c.adoc", "= Cached\n");
+
+    assert_eq!(
+        resolve(&[&project.pattern("**/*.adoc")]),
+        vec![a.clone(), b.clone()]
+    );
+    assert_eq!(resolve(&[&project.pattern(".*.adoc")]), vec![hidden]);
+    assert_eq!(resolve(&[&project.pattern(".cache/*.adoc")]), vec![cached]);
+
+    assert_eq!(
+        resolve(&[&project.pattern("{a,b}.adoc")]),
+        vec![a, b.clone()]
+    );
+    assert_eq!(resolve(&[&project.pattern("[^a].adoc")]), vec![b]);
+}
+
+non_normative!(
+    r#"
+We always recommend quoting a glob pattern, so `adoc` expands it the same way
+everywhere.
+
+"#
+);
+
 // `adoc` globs an argument only when it names no existing file; a pattern (or
 // name) that matches nothing is kept as-is and surfaces as a missing-file
 // error.
@@ -218,6 +261,9 @@ fn a_pattern_matching_nothing_is_a_missing_file() {
 An argument is treated as a glob pattern only when it does not name an existing
 file, mirroring Asciidoctor. A pattern that matches nothing is left as-is, so it
 surfaces as a missing-file error, exactly as a misspelled filename would.
+
+A directory that a pattern matches is skipped. Asciidoctor stops with an error
+instead.
 ====
 
 "#
@@ -229,17 +275,65 @@ surfaces as a missing-file error, exactly as a misspelled filename would.
     let real = project.write("real.adoc", "= Real\n");
     assert_eq!(resolve(&[real.to_str().expect("UTF-8")]), vec![real]);
 
-    // A pattern that matches nothing is kept verbatim...
-    let nomatch = project.pattern("no-such-*.adoc");
-    assert_eq!(resolve(&[&nomatch]), vec![PathBuf::from(&nomatch)]);
-
-    // ...and converting it fails, exactly as a missing plain filename would.
-    let cli = Cli::parse_from(["adoc", &nomatch]);
-    let mut stdout = Vec::new();
-    assert!(
-        run(&cli, &mut stdout).is_err(),
-        "adoc should fail on a pattern that matches no file"
+    // A directory that a pattern matches is skipped.
+    std::fs::create_dir(project.path("real.d")).expect("create directory");
+    assert_eq!(
+        resolve(&[&project.pattern("real.*")]),
+        vec![project.path("real.adoc")]
     );
+
+    // A pattern that matches nothing is kept verbatim and fails, exactly as a
+    // missing plain filename would.
+    let nomatch = project.pattern("no-such-*.adoc");
+    let cli = Cli::parse_from(["adoc", &nomatch]);
+    let err = run(&cli, &mut Vec::new()).expect_err("a pattern that matches no file fails");
+    assert_eq!(err.to_string(), format!("input file {nomatch} is missing"));
+}
+
+// Inputs are checked up front, so a missing one converts nothing; a failure to
+// write stops the run but keeps the outputs written before it.
+#[test]
+fn a_missing_input_converts_nothing_and_a_failed_write_stops_the_run() {
+    verifies!(
+        r#"
+== When a file cannot be converted
+
+`adoc` checks every input before it converts the first one. If a file is missing
+or cannot be read, `adoc` names it and converts nothing:
+
+ $ adoc a.adoc missing.adoc b.adoc
+
+An error that comes up later, such as an output file that cannot be written,
+stops the run at that file. The outputs already written are kept, and the
+remaining inputs are not converted.
+
+"#
+    );
+
+    let project = TempProject::new("errors");
+    let a = project.write("a.adoc", "= A\n");
+    let b = project.write("b.adoc", "= B\n");
+    let c = project.write("c.adoc", "= C\n");
+    let missing = project.path("missing.adoc");
+
+    let convert = |inputs: [&Path; 3]| {
+        let mut args = vec!["adoc"];
+        args.extend(inputs.map(|path| path.to_str().expect("path is UTF-8")));
+        run(&Cli::parse_from(args), &mut Vec::new())
+    };
+
+    let err = convert([&a, &missing, &b]).expect_err("a missing input fails the run");
+    assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+    assert!(err.to_string().contains("missing.adoc is missing"));
+    assert!(!project.path("a.html").exists());
+
+    // A directory in the way of `b.html` makes that write fail.
+    std::fs::create_dir(project.path("b.html")).expect("create directory");
+    let err = convert([&a, &b, &c]).expect_err("an unwritable output fails the run");
+    assert!(err.to_string().starts_with("cannot write "));
+    assert!(err.to_string().contains("b.html"));
+    assert!(project.path("a.html").exists());
+    assert!(!project.path("c.html").exists());
 }
 
 non_normative!(
