@@ -26,6 +26,7 @@ wildcards = "deny"
 # nothing needs it.
 skip = [
   { crate = "windows-link@0.2", reason = "required by windows-sys 0.61 and chrono" },
+  { crate = "syn@2", reason = "listed by iana-time-zone (via chrono) for Windows, where chrono does not use it, so it is never built" },
   { crate = "windows-sys@0.61", reason = "winapi-util does not accept newer versions yet" },
 ]
 
