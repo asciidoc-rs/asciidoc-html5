@@ -236,7 +236,32 @@ impl<'a> HeaderState<'a> {
     /// not set, whose value at the end of the header is the one from the
     /// options.
     pub(crate) fn new(document: &'a Document, options: &'a Options) -> Self {
-        Self::with_locks(document, options, |_| options.locked_names())
+        let mut state = Self::with_locks(document, options, |_| options.locked_names());
+        state.restore_empty_asset_uri_scheme();
+        state
+    }
+
+    /// Records that the header sets `asset-uri-scheme` without a value, which
+    /// Asciidoctor reads as an empty scheme.
+    ///
+    /// The parser reports the default, `https`, for such an entry, just as it
+    /// does when nothing sets the attribute. It also does so when the API locks
+    /// the attribute to `https`, so this needs the names that are locked.
+    fn restore_empty_asset_uri_scheme(&mut self) {
+        const NAME: &str = "asset-uri-scheme";
+
+        let last_entry = self
+            .document
+            .header()
+            .attributes()
+            .rfind(|entry| entry_name(entry) == NAME);
+
+        if last_entry.is_some_and(|entry| *entry.value() == InterpretedValue::Set)
+            && !self.attributes.is_locked(NAME)
+            && self.attributes.text(NAME).as_deref() == Some("https")
+        {
+            self.attributes.assign(NAME, InterpretedValue::Set);
+        }
     }
 
     /// Like [`new`](Self::new), for a `document` that comes without its options.
