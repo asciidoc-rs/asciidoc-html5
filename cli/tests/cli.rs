@@ -728,6 +728,56 @@ fn exit_status_matches_asciidoctor() {
     }
 }
 
+/// Dates and times are in the local time zone, with the offset in effect at
+/// that time, unless `SOURCE_DATE_EPOCH` is set.
+#[test]
+fn dates_are_in_the_local_time_zone() {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    // Use a new directory in Cargo's own `target` directory, which other users
+    // can't write to, rather than a predictable path in the shared one.
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("adoc-cli-zone-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir).expect("create a new directory");
+    let input = dir.join("input.adoc");
+    fs::write(&input, "= T\n\n{docdatetime}, {localtime}").expect("write temp input");
+
+    let run = |modified: u64, epoch: &str| {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&input)
+            .and_then(|file| file.set_modified(UNIX_EPOCH + Duration::from_secs(modified)))
+            .expect("set the modification time");
+        let output = Command::new(env!("CARGO_BIN_EXE_adoc"))
+            .args(["-o", "-"])
+            .arg(&input)
+            .env("TZ", "PST8PDT,M3.2.0,M11.1.0")
+            .env("SOURCE_DATE_EPOCH", epoch)
+            .output()
+            .expect("run the adoc binary");
+        String::from_utf8(output.stdout).expect("stdout is UTF-8")
+    };
+
+    // 2026-03-01 and 2026-07-01, both at 02:30:00 UTC.
+    let winter = run(1_772_332_200, "");
+    let summer = run(1_782_873_000, "");
+    let pinned = run(1_782_873_000, "1772332200");
+    let _ = fs::remove_dir_all(&dir);
+
+    assert!(
+        winter.contains("<p>2026-02-28 18:30:00 -0800, "),
+        "{winter}"
+    );
+    assert!(winter.contains("Last updated 2026-02-28 18:30:00 -0800"));
+    assert!(winter.contains(" -0800</p>") || winter.contains(" -0700</p>"));
+    assert!(
+        summer.contains("<p>2026-06-30 19:30:00 -0700, "),
+        "{summer}"
+    );
+    assert!(pinned.contains("<p>2026-03-01 02:30:00 UTC, 02:30:00 UTC</p>"));
+}
+
 /// A conversion succeeds even if its warnings cannot be printed, but not if its
 /// output cannot be.
 #[cfg(target_os = "linux")]

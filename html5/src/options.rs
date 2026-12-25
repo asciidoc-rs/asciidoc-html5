@@ -571,7 +571,11 @@ impl Options {
     /// Pinning it makes the computed attributes — and any output derived from
     /// them, such as the footer's "Last updated" line — reproducible, mirroring
     /// Asciidoctor's handling of the `SOURCE_DATE_EPOCH` environment variable.
-    /// See [`ReferenceTime`].
+    ///
+    /// Without it, the current time is read as UTC, because this crate has no
+    /// time zone data. (Asciidoctor uses the local time zone, as the `adoc`
+    /// command does.) To use another zone, build the time with
+    /// [`ReferenceTime::from_local`].
     pub fn reference_time(mut self, reference_time: ReferenceTime) -> Self {
         self.reference_time = Some(reference_time);
         self

@@ -266,17 +266,22 @@ non_normative!(
 "#
 );
 
-// `SOURCE_DATE_EPOCH` pins the clock. The variable is resolved from a value
+// `SOURCE_DATE_EPOCH` pins the clock. (The local time zone is covered end to
+// end in `tests/cli.rs`.) The variable is resolved from a value
 // here so that the test does not change the process environment.
 #[test]
 fn source_date_epoch_pins_the_time() {
     verifies!(
         r#"
-== Reproducible output
+== Dates and reproducible output
+
+Dates and times, such as the `localdatetime` and `docdatetime` attributes and the
+"Last updated" line in the footer, are in the local time zone. To
+select another one, set the `TZ` environment variable.
 
 Set the `SOURCE_DATE_EPOCH` environment variable to a number of seconds since the
 Unix epoch (UTC) to use that time in place of the current time and of the
-modification time of each input:
+modification time of each input. The output is then in UTC:
 
  $ SOURCE_DATE_EPOCH=1700000000 adoc document.adoc
 
@@ -287,8 +292,11 @@ modification time of each input:
         .expect("a valid value")
         .expect("a pinned time");
     let options = asciidoc_html5::Options::new().reference_time(time);
-    let html = asciidoc_html5::convert_with("{localdate} {docdate}", &options);
-    assert!(html.contains("2023-11-14 2023-11-14"), "{html}");
+    let html = asciidoc_html5::convert_with("{localdatetime}, {docdatetime}", &options);
+    assert!(
+        html.contains("2023-11-14 22:13:20 UTC, 2023-11-14 22:13:20 UTC"),
+        "{html}"
+    );
 }
 
 // The known-limitations note records the scope of `adoc`'s option coverage; it
