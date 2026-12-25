@@ -293,22 +293,28 @@ impl IncludeFileHandler for DynIncludeFileHandler {
 /// private docinfo of a document without a file. See the note above
 /// [`DynIncludeFileHandler`].
 #[derive(Clone, Debug)]
-struct DynDocinfoFileHandler(Arc<dyn DocinfoFileHandler + Send + Sync>);
+struct DynDocinfoFileHandler {
+    handler: Arc<dyn DocinfoFileHandler + Send + Sync>,
+
+    /// Whether the document is without a file, and so has no private docinfo.
+    unnamed: bool,
+}
 
 impl DocinfoFileHandler for DynDocinfoFileHandler {
     fn resolve_docinfo(&self, context: &DocinfoContext<'_>) -> Option<String> {
         // The parser derives the name of a private docinfo file from the name
-        // of the document. `<stdin>` is only a label, so a document without a
-        // file has no private docinfo.
-        if context
-            .file_name()
-            .strip_prefix(UNNAMED_DOCUMENT)
-            .is_some_and(|rest| rest.starts_with("-docinfo"))
+        // of the document. For a document without a file, `<stdin>` is only a
+        // label.
+        if self.unnamed
+            && context
+                .file_name()
+                .strip_prefix(UNNAMED_DOCUMENT)
+                .is_some_and(|rest| rest.starts_with("-docinfo"))
         {
             return None;
         }
 
-        self.0.resolve_docinfo(context)
+        self.handler.resolve_docinfo(context)
     }
 }
 
@@ -1127,15 +1133,20 @@ impl Options {
             }
             (None, None) => {}
         }
-        match (&self.docinfo_file_handler, &base_dir) {
-            (Some(handler), _) => {
-                parser = parser.with_docinfo_file_handler(DynDocinfoFileHandler(handler.clone()));
-            }
+        let docinfo_file_handler = match (&self.docinfo_file_handler, &base_dir) {
+            (Some(handler), _) => Some(handler.clone()),
             (None, Some(base)) => {
-                let handler = Arc::new(FsDocinfoFileHandler::new(base.clone(), mode));
-                parser = parser.with_docinfo_file_handler(DynDocinfoFileHandler(handler));
+                let handler: Arc<dyn DocinfoFileHandler + Send + Sync> =
+                    Arc::new(FsDocinfoFileHandler::new(base.clone(), mode));
+                Some(handler)
             }
-            (None, None) => {}
+            (None, None) => None,
+        };
+        if let Some(handler) = docinfo_file_handler {
+            parser = parser.with_docinfo_file_handler(DynDocinfoFileHandler {
+                handler,
+                unnamed: docfile_source.is_none(),
+            });
         }
         match (&self.svg_file_handler, base_dir) {
             (Some(handler), _) => {
@@ -1355,6 +1366,10 @@ fn document_name(path: &str, suffix: &str) -> String {
 /// Makes `path` absolute against the current directory and folds its `.` and
 /// `..` components, without resolving symbolic links — Ruby's
 /// `File.absolute_path`, which Asciidoctor applies to the input file.
+///
+/// Since `..` is folded by name, `link/../doc.adoc` becomes `doc.adoc` beside
+/// the link, even though opening the original path finds the file beside the
+/// link's target. Asciidoctor reads and names such an input in the same way.
 ///
 /// The path need not exist. It is returned as given only when it cannot be made
 /// absolute, because it is empty or the current directory is unavailable.
@@ -2161,8 +2176,14 @@ mod tests {
         assert!(!html.contains("stdin"), "{html}");
         assert!(html.contains("<p>{docname}</p>"), "{html}");
 
-        let html = convert_with(source, &options.input_file("guide.adoc"));
-        assert!(html.contains("asked for guide-docinfo.html"), "{html}");
+        for name in ["guide", "<stdin>"] {
+            let options = options.clone().input_file(format!("{name}.adoc"));
+            let html = convert_with(source, &options);
+            assert!(
+                html.contains(&format!("asked for {name}-docinfo.html")),
+                "{html}"
+            );
+        }
     }
 
     // A symbolic link given as the input file is a document in its own right:
@@ -2243,6 +2264,38 @@ mod tests {
         // Without a jail, `..` leads to the directory that holds the link.
         let html = convert(SafeMode::Unsafe);
         assert!(html.contains("<p>beside the link</p>"), "{html}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // For `link/../doc.adoc`, Asciidoctor reads the file that the path opens,
+    // but names it and resolves its includes beside the link.
+    #[cfg(unix)]
+    #[test]
+    fn a_parent_segment_after_a_link_is_folded_by_name() {
+        let (dir, _) = docpath_scratch("link-parent");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("other/sub")).expect("create dir");
+        std::fs::create_dir_all(dir.join("work")).expect("create dir");
+        std::os::unix::fs::symlink("../other/sub", dir.join("work/link")).expect("create symlink");
+        std::fs::write(
+            dir.join("other/doc.adoc"),
+            "{docfile}\n\ninclude::part.adoc[]\n",
+        )
+        .expect("write doc");
+        std::fs::write(dir.join("other/part.adoc"), "from other").expect("write part");
+        std::fs::write(dir.join("work/part.adoc"), "from work").expect("write part");
+
+        let html = crate::convert_file_with(
+            dir.join("work/link/../doc.adoc"),
+            &Options::new().safe_mode(SafeMode::Safe),
+        )
+        .expect("convert file");
+        let docfile = dir.join("work/doc.adoc");
+        assert!(
+            html.contains(&format!("<p>{}</p>", docfile.display())),
+            "{html}"
+        );
+        assert!(html.contains("<p>from work</p>"), "{html}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
