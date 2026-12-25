@@ -19,6 +19,7 @@
 ** xref:generate-html:custom-stylesheet.adoc[Custom Stylesheet]
 * xref:safe-modes.adoc[Safe Modes]
 ** xref:reference-safe-mode.adoc[Safe Mode Specific Content]
+* xref:differences.adoc[Differences from Asciidoctor]
 * xref:cli:index.adoc[Use the CLI]
 ** xref:cli:options.adoc[CLI Options]
 ** xref:cli:set-safe-mode.adoc[Set Safe Mode]

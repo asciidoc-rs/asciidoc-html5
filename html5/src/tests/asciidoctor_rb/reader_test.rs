@@ -61,8 +61,9 @@ track_file!("ref/asciidoctor/test/reader_test.rb");
 /// suite's `DIRNAME`-relative include paths.
 fn fixtures_base_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("ref/asciidoctor/test")
+        .with_file_name("ref")
+        .join("asciidoctor")
+        .join("test")
 }
 
 /// Converts `src` (embedded) under the `Safe` safe mode with `base_dir`
@@ -1574,12 +1575,14 @@ mod preprocessor_reader {
             );
 
             // A required include of a missing file is replaced with an
-            // "Unresolved directive" message (this crate names the
-            // origin "(root file)" rather than Asciidoctor's
-            // "<stdin>"), and an include-file-not-found warning is raised.
+            // "Unresolved directive" message, and an include-file-not-found
+            // warning is raised.
             let src = "include::fixtures/no-such-file.adoc[]\n\ntrailing content";
             let html = convert_safe_with_fixtures(src);
-            assert!(html.contains("Unresolved directive"), "{html}");
+            assert!(
+                html.contains("Unresolved directive in &lt;stdin&gt; - "),
+                "{html}"
+            );
             assert!(
                 html.contains("include::fixtures/no-such-file.adoc[]"),
                 "{html}"
@@ -1718,18 +1721,11 @@ mod preprocessor_reader {
             );
 
             // The absolute include target points at `fixtures/chapter-a.adoc`
-            // inside the canonicalized fixtures tree, so it lies within the
-            // jail. Build it from the canonical base so its lexical
-            // prefix matches the handler's canonicalized
-            // `base_dir`. `:showtitle:` surfaces the included `=
-            // Chapter A` level-0 title as an `<h1>` in embedded output
-            // (the doctitle counterpart), the way
-            // `should_strip_bom_from_include_file` does.
-            let canonical_base = fixtures_base_dir()
-                .canonicalize()
-                .expect("canonicalize fixtures base dir");
-
-            let include_path = canonical_base.join("fixtures").join("chapter-a.adoc");
+            // inside the fixtures tree, so it lies within the jail.
+            // `:showtitle:` surfaces the included `= Chapter A` level-0 title
+            // as an `<h1>` in embedded output (the doctitle counterpart), the
+            // way `should_strip_bom_from_include_file` does.
+            let include_path = fixtures_base_dir().join("fixtures").join("chapter-a.adoc");
             let src = format!(":showtitle:\ninclude::{}[]", include_path.display());
 
             // Under `safe`, the base directory is the fixtures tree, so the

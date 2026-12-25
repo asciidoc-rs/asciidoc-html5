@@ -240,6 +240,17 @@ embedded under `-e`/`--embedded` — matching Asciidoctor's command, which is
 standalone even when piping. Embedded output emits no stylesheet, so the
 `copycss` file copy is suppressed in that mode.
 
+The mode also decides which attributes a document starts with, so
+`Options::apply` seeds them at parse time: `embedded` (locked) and `notitle` for
+embedded output, and `copycss`, `iconfont-remote`, `stylesheet` and `webfonts` for
+a standalone document. `HeaderState` puts the last four back when a document that
+was loaded for embedded output is rendered as a standalone one.
+
+`HeaderState::show_title` works out whether the title shows by replaying the
+`showtitle` and `notitle` entries in the header over what the `Options` say. The
+parser always treats the two as opposites, while Asciidoctor pairs those from the
+API only for embedded output.
+
 ## Content models, ids, roles, titles
 
 - **Content models.** [`ContentModel`] tells us *how* a block carries content:
@@ -290,9 +301,8 @@ self-contained. The baseline reads `lang` and `doctype` from those accessors
 (defaulting to Asciidoctor's `en` / `article`) and gates the header, the doctitle
 `<h1>`, and the footer on `noheader` / `notitle` / `nofooter` in standalone
 output. In embedded output the doctitle `<h1>` is instead gated on `showtitle`
-(see [Standalone vs. embedded output](#standalone-vs-embedded-output)). Two
-skeleton detail remains deliberately deferred: the footer's "Last updated" text
-needs a caller-supplied `docdatetime`. The `<body class>` now carries the TOC
+(see [Standalone vs. embedded output](#standalone-vs-embedded-output)). The
+`<body class>` now carries the TOC
 classes Asciidoctor appends for a side-column TOC (`toc2 toc-left` /
 `toc2 toc-right`).
 

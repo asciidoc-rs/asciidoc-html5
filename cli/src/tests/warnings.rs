@@ -116,6 +116,53 @@ fn run_file(args: &[&str]) -> (bool, String) {
     (failed, String::from_utf8(stderr).expect("stderr is UTF-8"))
 }
 
+// Both the diagnostic and the text that replaces an unresolved include name the
+// input by its base name, or `<stdin>`, whatever directory it is in (#402).
+#[test]
+fn an_unresolved_include_names_the_input_by_its_base_name() {
+    let dir = std::env::temp_dir().join(format!("adoc-cli-unresolved-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let path = dir.join("inc.adoc");
+    let source = "include::nope.adoc[]\n";
+    std::fs::write(&path, source).expect("write source");
+
+    let run = |input: &str| {
+        let cli = Cli::parse_from(["adoc", "-e", "-o", "-", input]);
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        run_with_streams(
+            &cli,
+            TEST_STDIN_NOT_A_TERMINAL,
+            &mut source.as_bytes(),
+            &mut stdout,
+            &mut stderr,
+        )
+        .expect("adoc converts");
+        (
+            String::from_utf8(stdout).expect("stdout is UTF-8"),
+            String::from_utf8(stderr).expect("stderr is UTF-8"),
+        )
+    };
+    let from_file = run(path.to_str().expect("UTF-8 path"));
+    let from_stdin = run("-");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    for ((html, stderr), name, escaped) in [
+        (from_file, "inc.adoc", "inc.adoc"),
+        (from_stdin, "<stdin>", "&lt;stdin&gt;"),
+    ] {
+        assert!(
+            html.contains(&format!(
+                "<p>Unresolved directive in {escaped} - include::nope.adoc[]</p>"
+            )),
+            "{html}"
+        );
+        assert_eq!(
+            stderr,
+            format!("adoc: ERROR: {name}: line 1: include file not found: nope.adoc\n")
+        );
+    }
+}
+
 // A directive buried in an include-expanded AsciiDoc table cell carries its own
 // pre-resolved origin, so its warning is attributed to the file and line the
 // directive actually lives in — not the cell's line in the primary document.

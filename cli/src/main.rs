@@ -22,8 +22,10 @@ use std::{
 
 use asciidoc_html5::{AssetWriter, DirAssetWriter, Document, Options, ReferenceTime, SafeMode};
 use asciidoc_parser::{
+    document::Attribute,
     parser::SourceLine,
     warnings::{Warning, WarningKind, WarningSeverity},
+    HasSpan, Span,
 };
 use clap::{
     builder::{OsStringValueParser, TypedValueParser},
@@ -179,10 +181,12 @@ values that -b and -d do."
         value_name = "DIR",
         value_parser = directory_value_parser(),
         long_help = "Set the base directory, the way Asciidoctor's -B option does.\n\n\
-The base directory is where filesystem-relative resources are resolved from. \
-Today that means `include::` targets: a relative include resolves against the \
-including file's directory, and under the `safe` and `server` safe modes reads \
-may not climb above the base directory (a target that tries is recovered back \
+The base directory is where filesystem-relative resources are resolved from: \
+`include::` targets, a custom stylesheet, docinfo files, inline SVGs, and data-URI \
+images. An `include::` target in the input file resolves against the base directory \
+even if the file is in another directory; a target in an included file resolves \
+against that file's directory. Under the `safe` and `server` safe modes reads may \
+not climb above the base directory (a target that tries is recovered back \
 inside). Under `unsafe` there is no such restriction; under `secure` includes \
 become links and are never read.\n\n\
 When omitted, the base directory is the directory containing the input file, or \
@@ -910,15 +914,29 @@ fn convert_source(
     // render that same parse — rather than parsing a second time — to `stdout`
     // or the output file. The reporter both prints the warnings (subject to
     // `-q`/`-v`) and reports whether any reached the failure level.
-    let document = asciidoc_html5::load_with(&source_text, &options);
+    //
+    // The document can refer to the output file, whose name can in turn depend
+    // on the document: its header may set `outfilesuffix`. So assume that it
+    // does not, and load the document again if it does.
+    let assumed = output_target_for(cli, source, &assumed_output_suffix(cli)).ok();
+    let mut load_options = with_output_attributes(&options, assumed.as_ref());
+    let mut document = asciidoc_html5::load_with(&source_text, &load_options);
+
+    let target = output_target_for(cli, source, &output_suffix(cli, &document));
+    if let Ok(target) = &target {
+        if assumed.as_ref() != Some(target) {
+            load_options = with_output_attributes(&options, Some(target));
+            document = asciidoc_html5::load_with(&source_text, &load_options);
+        }
+    }
+    let options = load_options;
     let read_parse = read_parse_start.elapsed();
 
-    let failure_reached = reporter.report(&document, warning_document_name(input), stderr)?;
+    let doc_name = warning_document_name(input);
+    let mut failure_reached = reporter.report_doctype(cli, &document, &doc_name, stderr)?;
+    failure_reached |= reporter.report(&document, doc_name, stderr)?;
 
-    // The output name can depend on the document, whose header may set
-    // `outfilesuffix`, so it is chosen only now that the document is loaded.
-    let suffix = output_suffix(cli, &document);
-    let target = output_target_for(cli, source, &suffix)?;
+    let target = target?;
 
     // Refuse to write the output onto any input file in this invocation,
     // matching Asciidoctor's refusal to convert a file onto itself — and
@@ -1016,6 +1034,24 @@ fn convert_source(
     Ok(failure_reached)
 }
 
+/// Adds the `outfile` and `outdir` attributes to `options`, which hold the
+/// absolute path of the output file and of its directory. As in Asciidoctor,
+/// they replace any value from `-a`, and are not set for standard output.
+///
+/// Asciidoctor sets them only once it has parsed the document, so there the
+/// header and conditional directives do not see them.
+fn with_output_attributes(options: &Options, target: Option<&OutputTarget>) -> Options {
+    let options = options.clone();
+    let Some(OutputTarget::File(path)) = target else {
+        return options;
+    };
+
+    let path = normalize_lexically(path).unwrap_or_else(|| path.clone());
+    options
+        .attribute("outdir", output_dir(&path).to_string_lossy())
+        .attribute("outfile", path.to_string_lossy())
+}
+
 /// Adds `context` — the operation that failed and the file involved — in front
 /// of `err`'s message, keeping its [`io::ErrorKind`].
 fn with_context(err: io::Error, context: impl std::fmt::Display) -> io::Error {
@@ -1034,11 +1070,16 @@ fn same_file_error(path: &Path) -> io::Error {
 }
 
 /// The document name to attach to a warning's location line: the input file's
-/// path, or the conventional `<stdin>` when the document was read from standard
-/// input — matching how Asciidoctor labels the source of a diagnostic.
+/// base name, or the conventional `<stdin>` when the document was read from
+/// standard input — matching how Asciidoctor labels the source of a diagnostic.
 fn warning_document_name(input: Option<&Path>) -> String {
     match input {
-        Some(path) => path.display().to_string(),
+        Some(path) => path
+            .file_name()
+            .map(Path::new)
+            .unwrap_or(path)
+            .display()
+            .to_string(),
         None => "<stdin>".to_string(),
     }
 }
@@ -1735,8 +1776,8 @@ fn output_dir(path: &Path) -> PathBuf {
 /// input fallback yields to an explicit `-a docdir=…`, which Asciidoctor treats
 /// as a second way to anchor a piped document's relative includes and which the
 /// library honors on its own; forcing the current directory here would mask it.
-/// In every case the input file (when there is one) is recorded so its
-/// top-level `include::` directives resolve against its own directory.
+/// In every case the input file (when there is one) is recorded, which names
+/// the document.
 ///
 /// # Errors
 ///
@@ -2009,9 +2050,14 @@ fn check_doctype(cli: &Cli) -> io::Result<()> {
         "article" => Ok(()),
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("unsupported doctype '{name}': adoc only produces the article doctype"),
+            unsupported_doctype(&name),
         )),
     }
+}
+
+/// The message for a doctype that `adoc` does not produce.
+fn unsupported_doctype(name: &str) -> String {
+    format!("unsupported doctype '{name}': adoc only produces the article doctype")
 }
 
 /// Resolves the [`SafeMode`] to convert under from the CLI's safe-mode options.
@@ -2205,6 +2251,43 @@ impl WarningReporter {
         })
     }
 
+    /// Warns if the header of `document` asks for a doctype other than
+    /// `article`, which has no effect. Returns whether that reached the failure
+    /// level. ([`check_doctype`] rejects one from the command line.)
+    ///
+    /// # Errors
+    ///
+    /// Returns any [`io::Error`] raised while writing to `stderr`.
+    fn report_doctype(
+        &self,
+        cli: &Cli,
+        document: &Document,
+        doc_name: &str,
+        stderr: &mut dyn Write,
+    ) -> io::Result<bool> {
+        let locked = cli.doctype.is_some()
+            || attribute_from_cli(cli, "doctype").is_some_and(|(_, locked)| locked);
+        let Some(entry) = last_header_entry(document, "doctype").filter(|_| !locked) else {
+            return Ok(false);
+        };
+
+        let name = entry.value().as_str().unwrap_or_default();
+        if matches!(name, "" | "article") {
+            return Ok(false);
+        }
+
+        if !self.quiet && LogLevel::Warn >= self.display_level {
+            let (file, line) = span_location(document, entry.span(), doc_name);
+            writeln!(
+                stderr,
+                "adoc: {label}: {file}: line {line}: {message}",
+                label = LogLevel::Warn.label(),
+                message = unsupported_doctype(name),
+            )?;
+        }
+        Ok(LogLevel::Warn >= self.failure_level)
+    }
+
     /// Prints `document`'s warnings — those at or above the display level,
     /// unless silenced by `-q` — to `stderr`, labeling each with `doc_name` and
     /// its origin line. Returns whether any warning (printed or not) reached
@@ -2260,15 +2343,20 @@ impl WarningReporter {
 /// inside include-expanded content that never appears in the document source —
 /// names its file and line directly. Otherwise the warning's source span is
 /// resolved through the document's source map: an `include::`d file reports
-/// that file's name, and the root document (which the map leaves unnamed)
-/// reports `doc_name` — the input path, or `<stdin>`.
+/// that file's name, and the root document reports its base name, or
+/// `<stdin>`. `doc_name` stands in for a location the map leaves unnamed.
 fn warning_location(document: &Document, warning: &Warning<'_>, doc_name: &str) -> (String, usize) {
     if let Some(SourceLine { file, line, .. }) = &warning.origin {
         let file = file.clone().unwrap_or_else(|| doc_name.to_string());
         return (file, *line);
     }
 
-    let origin = document.origin_of(warning.location);
+    span_location(document, warning.location, doc_name)
+}
+
+/// Resolves the `(file, line)` that `span` starts at.
+fn span_location(document: &Document, span: Span<'_>, doc_name: &str) -> (String, usize) {
+    let origin = document.origin_of(span);
     let file = origin
         .file
         .map(str::to_string)
@@ -2422,6 +2510,7 @@ impl<'a> AttributeSpec<'a> {
 }
 
 /// Where the rendered HTML5 should be written.
+#[derive(PartialEq)]
 enum OutputTarget {
     /// A file on disk.
     File(PathBuf),
@@ -2595,30 +2684,47 @@ const DEFAULT_OUTPUT_SUFFIX: &str = ".html";
 /// [`Document::attribute_value`] reports the state at the end of the document,
 /// which an entry in the body can have changed.
 fn output_suffix(cli: &Cli, document: &Document) -> String {
-    let mut suffix = String::from(DEFAULT_OUTPUT_SUFFIX);
-    let mut locked = false;
-    for spec in cli.attribute.iter().filter_map(|s| AttributeSpec::parse(s)) {
-        if spec.name.eq_ignore_ascii_case("outfilesuffix") {
-            suffix = match spec.assignment {
-                Assignment::Unset => DEFAULT_OUTPUT_SUFFIX.to_string(),
-                Assignment::Set => String::new(),
-                Assignment::Value(value) => value.to_string(),
-            };
-            locked = !spec.soft;
+    if !attribute_from_cli(cli, "outfilesuffix").is_some_and(|(_, locked)| locked) {
+        if let Some(entry) = last_header_entry(document, "outfilesuffix") {
+            return entry.value().as_str().unwrap_or_default().to_string();
         }
     }
 
-    if !locked {
-        let entry = document
-            .header()
-            .attributes()
-            .rfind(|entry| entry.name().data().eq_ignore_ascii_case("outfilesuffix"));
-        if let Some(entry) = entry {
-            suffix = entry.value().as_str().unwrap_or_default().to_string();
-        }
-    }
+    assumed_output_suffix(cli)
+}
 
-    suffix
+/// The suffix that [`output_suffix`] gives for a document that does not set
+/// `outfilesuffix`.
+fn assumed_output_suffix(cli: &Cli) -> String {
+    attribute_from_cli(cli, "outfilesuffix")
+        .and_then(|(value, _)| value)
+        .unwrap_or_else(|| DEFAULT_OUTPUT_SUFFIX.to_string())
+}
+
+/// What the last `-a` spec for the attribute `name` gives it: its value, which
+/// is `None` if the spec unsets it, and whether the spec locks it against the
+/// document.
+fn attribute_from_cli(cli: &Cli, name: &str) -> Option<(Option<String>, bool)> {
+    let spec = cli
+        .attribute
+        .iter()
+        .filter_map(|spec| AttributeSpec::parse(spec))
+        .rfind(|spec| spec.name.eq_ignore_ascii_case(name))?;
+
+    let value = match spec.assignment {
+        Assignment::Unset => None,
+        Assignment::Set => Some(String::new()),
+        Assignment::Value(value) => Some(value.to_string()),
+    };
+    Some((value, !spec.soft))
+}
+
+/// The last entry for the attribute `name` in the header of `document`.
+fn last_header_entry<'a>(document: &'a Document, name: &str) -> Option<&'a Attribute<'a>> {
+    document
+        .header()
+        .attributes()
+        .rfind(|entry| entry.name().data().eq_ignore_ascii_case(name))
 }
 
 /// Resolves an explicit `-o` output `file` against the `-D` destination `dir`:

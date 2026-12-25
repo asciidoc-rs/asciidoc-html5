@@ -102,17 +102,15 @@ pub(crate) fn render_outline_blocks<'src>(
     toclevels: usize,
     sectnumlevels: usize,
 ) -> String {
-    outline_level(blocks, 0, toclevels, sectnumlevels).unwrap_or_default()
+    outline_level(blocks, toclevels, sectnumlevels).unwrap_or_default()
 }
 
 /// Emits one `<ul class="sectlevelN">` list for the sections among `blocks`,
-/// recursing into each section's own subsections. `parent_level` is the level
-/// of the node whose children these are (0 for the document), so the list class
-/// is `sectlevel{parent_level + 1}`. Returns `None` when `blocks` holds no
+/// recursing into each section's own subsections. As in Asciidoctor, the first
+/// section gives the level of the list. Returns `None` when `blocks` holds no
 /// sections, which is what lets a leaf section render without a nested list.
 fn outline_level<'src>(
     blocks: impl Iterator<Item = &'src Block<'src>>,
-    parent_level: usize,
     toclevels: usize,
     sectnumlevels: usize,
 ) -> Option<String> {
@@ -127,11 +125,8 @@ fn outline_level<'src>(
         })
         .collect();
 
-    if sections.is_empty() {
-        return None;
-    }
-
-    let mut lines = vec![format!("<ul class=\"sectlevel{}\">", parent_level + 1)];
+    let (_, first) = sections.first()?;
+    let mut lines = vec![format!("<ul class=\"sectlevel{}\">", first.level())];
 
     for (block, section) in sections {
         let level = section.level();
@@ -142,7 +137,7 @@ fn outline_level<'src>(
         // the recursion returns `None` when it has no subsections, which drops
         // the section to the leaf form.
         let child = if level < toclevels {
-            outline_level(block.child_blocks(), level, toclevels, sectnumlevels)
+            outline_level(block.child_blocks(), toclevels, sectnumlevels)
         } else {
             None
         };

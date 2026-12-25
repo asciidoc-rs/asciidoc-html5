@@ -27,10 +27,12 @@
 //!
 //! The base directory is the anchor for relative include targets and, under a
 //! jailed safe mode, the boundary reads may not cross. It is Asciidoctor's
-//! `-B`/`--base-dir` (and the `base_dir` API option). When the including
-//! file's own directory sits inside the base directory, targets resolve
-//! relative to that directory; otherwise resolution falls back to the base
-//! directory itself, matching Asciidoctor's recovery behavior.
+//! `-B`/`--base-dir` (and the `base_dir` API option), and defaults to the
+//! directory of the primary document. The primary document's targets resolve
+//! against it, wherever that document is. An included file's targets resolve
+//! relative to the directory of that file; if that is outside the jail, they
+//! resolve against the base directory, matching Asciidoctor's recovery
+//! behavior.
 //!
 //! # Encoding
 //!
@@ -77,72 +79,32 @@ use asciidoc_parser::{
 #[derive(Debug)]
 pub(crate) struct FsIncludeFileHandler {
     /// The base directory: the anchor for relative targets and, when jailed,
-    /// the boundary reads may not cross. Expected to be absolute and
-    /// canonical, so the jailed symlink-containment check (which compares a
-    /// canonicalized path against it) is sound.
+    /// the boundary reads may not cross. Expected to be absolute. It may
+    /// contain symbolic links, which [`confined_target`] resolves for its
+    /// containment check.
     base_dir: PathBuf,
 
     /// The safe mode in force, which decides whether resolution is jailed.
     safe: SafeMode,
-
-    /// The directory that the parser's names of included files are relative to:
-    /// that of the primary document, or the base directory if there is none.
-    document_dir: PathBuf,
 }
 
 impl FsIncludeFileHandler {
     /// Creates a handler anchored at `base_dir` and confined according to
     /// `safe`.
     pub(crate) fn new(base_dir: PathBuf, safe: SafeMode) -> Self {
-        Self {
-            document_dir: base_dir.clone(),
-            base_dir,
-            safe,
-        }
-    }
-
-    /// Sets the directory of the primary document, which need not be the base
-    /// directory. Expected to be absolute and canonical, like the base
-    /// directory.
-    ///
-    /// A directory outside the jail is ignored, because the includes in the
-    /// primary document itself then resolve against the base directory.
-    pub(crate) fn with_document_dir(mut self, dir: &Path) -> Self {
-        if !jailed(self.safe) || dir.starts_with(&self.base_dir) {
-            self.document_dir = dir.to_path_buf();
-        }
-        self
+        Self { base_dir, safe }
     }
 
     /// Resolves the include `target` — as written in the directive of the file
     /// named by `source` — to a filesystem path.
     ///
-    /// `source` is the path of the including file: the primary document's path
-    /// for a top-level include, or an included file's path relative to the
-    /// primary document for a nested one. Its directory is the starting point
-    /// for a relative `target`; when `source` is `None` the base directory is
-    /// used.
+    /// `source` is the path of the including file: the primary document's name
+    /// for a top-level include, or an included file's path relative to the base
+    /// directory for a nested one. Its directory is the starting point for a
+    /// relative `target`. A top-level include therefore starts at the base
+    /// directory, as in Asciidoctor, wherever the primary document is.
     fn resolve(&self, source: Option<&str>, target: &str) -> PathBuf {
-        let Some(nested) = source.filter(|source| !is_absolute(source)) else {
-            return resolve(&self.base_dir, self.safe, source, target);
-        };
-
-        // Without a jail, anchor directly at the document directory, so that a
-        // directory name that is not valid UTF-8 keeps its exact bytes.
-        if !jailed(self.safe) {
-            return resolve_free(&self.document_dir, directory_of(nested), target);
-        }
-
-        // In the jail, the source is only used to find the segments below the
-        // base directory, which are then joined onto the base directory itself.
-        let nested = join_segments(&self.document_dir, nested);
-
-        resolve(
-            &self.base_dir,
-            self.safe,
-            Some(&nested.to_string_lossy()),
-            target,
-        )
+        resolve(&self.base_dir, self.safe, source, target)
     }
 }
 
@@ -347,9 +309,9 @@ pub(crate) fn read_confined_bytes(
 /// `None` when the jail forbids it.
 ///
 /// Under a jailed safe mode (`safe`/`server`) the real path is canonicalized
-/// (following symlinks) and must remain within `base_dir`; a path that does not
-/// resolve or escapes the jail yields `None`, which callers report as a
-/// "not found" outcome. Under `unsafe` there is no jail and `path` is used
+/// (following symlinks) and must remain within the real `base_dir`; a path that
+/// does not resolve or escapes the jail yields `None`, which callers report as
+/// a "not found" outcome. Under `unsafe` there is no jail and `path` is used
 /// as-is. Shared by the UTF-8 ([`read_confined`]) and raw-byte
 /// ([`read_confined_bytes`]) reads.
 fn confined_target(base_dir: &Path, safe: SafeMode, path: &Path) -> Option<PathBuf> {
@@ -366,7 +328,8 @@ fn confined_target(base_dir: &Path, safe: SafeMode, path: &Path) -> Option<PathB
     // exist. Either way the resource is unavailable, which reads as "not
     // found".
     let real = path.canonicalize().ok()?;
-    real.starts_with(base_dir).then_some(real)
+    let real_base = base_dir.canonicalize().ok()?;
+    real.starts_with(real_base).then_some(real)
 }
 
 /// Reads `path` as UTF-8 text, classifying failure the way Asciidoctor does: a
@@ -800,39 +763,6 @@ mod tests {
     fn free_relative_target_anchors_at_source_directory() {
         assert_eq!(
             resolve(SafeMode::Unsafe, Some("parts/intro.adoc"), "detail.adoc"),
-            "/home/user/project/parts/detail.adoc"
-        );
-    }
-
-    // The path of an included file is relative to the primary document, so a
-    // nested target anchors at its directory below the document's one.
-    #[test]
-    fn nested_target_anchors_below_the_document_directory() {
-        for safe in [SafeMode::Unsafe, SafeMode::Safe] {
-            let handler = handler(safe).with_document_dir(&Path::new(BASE).join("docs"));
-            let resolve = |source, target| {
-                let path = handler.resolve(Some(source), target);
-                path.to_string_lossy().replace('\\', "/")
-            };
-            assert_eq!(
-                resolve("parts/intro.adoc", "detail.adoc"),
-                "/home/user/project/docs/parts/detail.adoc"
-            );
-            assert_eq!(
-                resolve("../shared/intro.adoc", "detail.adoc"),
-                "/home/user/project/shared/detail.adoc"
-            );
-        }
-    }
-
-    // Outside the jail, the primary document's directory is not an anchor, for
-    // nested includes as well as for its own ones.
-    #[test]
-    fn jailed_nested_target_ignores_a_document_directory_outside_the_base() {
-        let handler = handler(SafeMode::Safe).with_document_dir(Path::new("/elsewhere"));
-        let path = handler.resolve(Some("parts/intro.adoc"), "detail.adoc");
-        assert_eq!(
-            path.to_string_lossy().replace('\\', "/"),
             "/home/user/project/parts/detail.adoc"
         );
     }
@@ -1372,32 +1302,42 @@ mod tests {
             assert!(!html.contains("include::"));
         }
 
-        // A nested include is resolved relative to the file that contains it,
-        // also when the base directory is not the primary document's directory.
-        // A file with the same path relative to the base directory is not
-        // mistaken for it.
+        // An explicit base directory is where the primary document's includes
+        // resolve, even if the document is elsewhere (#407). A nested include
+        // is resolved relative to the file that contains it.
         #[test]
-        fn nested_include_is_resolved_below_another_base_directory() {
-            let main = project("nested");
+        fn top_level_include_is_resolved_against_another_base_directory() {
+            let main = project("other-base");
             let dir = main.parent().expect("document dir");
-            let base = dir.parent().expect("base dir");
+            let other = dir.parent().expect("root dir").join("other");
 
-            fs::create_dir_all(dir.join("sub")).expect("create sub dir");
             fs::write(&main, "= Main\n\ninclude::sub/outer.adoc[]\n").expect("rewrite main");
-            fs::write(
-                dir.join("sub/outer.adoc"),
-                "include::inner.adoc[]\n\ninclude::../part.adoc[]\n",
-            )
-            .expect("write outer");
-            fs::write(dir.join("sub/inner.adoc"), "Included from inner.\n").expect("write inner");
-            fs::write(base.join("part.adoc"), "Wrong file.\n").expect("write other part");
+            for (dir, name) in [(dir, "document"), (&other, "base")] {
+                fs::create_dir_all(dir.join("sub")).expect("create sub dir");
+                fs::write(
+                    dir.join("sub/outer.adoc"),
+                    "include::inner.adoc[]\n\ninclude::../part.adoc[]\n",
+                )
+                .expect("write outer");
+                fs::write(dir.join("sub/inner.adoc"), format!("inner from {name}\n"))
+                    .expect("write inner");
+                fs::write(dir.join("part.adoc"), format!("part from {name}\n"))
+                    .expect("write part");
+            }
 
             for safe in [SafeMode::Unsafe, SafeMode::Safe] {
-                let options = Options::new().safe_mode(safe).base_dir(base);
-                let html = convert_file_with(&main, &options).unwrap();
-                assert!(html.contains("Included from inner."), "{html}");
-                assert!(html.contains("Included from part."), "{html}");
-                assert!(!html.contains("Wrong file."), "{html}");
+                let options = Options::new().safe_mode(safe);
+                for (options, name) in [
+                    (options.clone(), "document"),
+                    (options.base_dir(&other), "base"),
+                ] {
+                    let html = convert_file_with(&main, &options).unwrap();
+                    assert!(
+                        html.contains(&format!("<p>inner from {name}</p>")),
+                        "{html}"
+                    );
+                    assert!(html.contains(&format!("<p>part from {name}</p>")), "{html}");
+                }
             }
         }
 

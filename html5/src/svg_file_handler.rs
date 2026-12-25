@@ -106,15 +106,15 @@ pub(crate) fn read_svg_file(base_dir: &Path, safe: SafeMode, target: &str) -> Op
     }
 }
 
-/// Normalizes SVG file `content` the way Asciidoctor's `read_contents` with
-/// `normalize: true` does: strip a leading UTF-8 BOM, drop trailing whitespace
-/// from every line (Ruby's `rstrip`, which also folds `\r\n` to `\n`), and join
-/// the lines with `\n` — leaving no trailing newline.
+/// Normalizes the `content` of an SVG or docinfo file the way Asciidoctor's
+/// `read_contents` with `normalize: true` does: strip a leading UTF-8 BOM, drop
+/// trailing whitespace from every line (Ruby's `rstrip`, which also folds
+/// `\r\n` to `\n`), and join the lines with `\n` — leaving no trailing newline.
 ///
 /// This keeps the embedded `<svg>` free of the trailing newline a real file
 /// carries (which the parser and [`prepare_inline_svg`] do not strip on their
 /// own), so the output matches Asciidoctor for both inline and block images.
-fn normalize_source(content: &str) -> String {
+pub(crate) fn normalize_source(content: &str) -> String {
     let content = content.strip_prefix('\u{feff}').unwrap_or(content);
     content
         .lines()

@@ -27,16 +27,16 @@
 //! coverage gaps are obvious. Adding a construct means adding one arm and one
 //! `render_*` method.
 
-use std::{borrow::Cow, collections::HashSet, path::PathBuf};
+use std::{borrow::Cow, collections::HashSet, ops::Range, path::PathBuf};
 
 use asciidoc_parser::{
     attributes::{Attrlist, ElementAttribute},
     blocks::{
         AdmonitionBlock, Block, Break, BreakType, ColumnStyle, CompoundDelimitedContext,
-        ContentModel, FindBlocks, Frame, Grid, HorizontalAlignment, IsBlock, ListBlock, ListItem,
+        ContentModel, FindBlocks, HorizontalAlignment, IsBlock, ListBlock, ListItem,
         ListItemMarker, ListType, MediaBlock, MediaType, QuoteBlock, QuoteBlockType, SectionBlock,
-        SectionType, SimpleBlockStyle, Stripes, TableBlock, TableCell, TableCellContent,
-        TableColumn, TableRow, TocBlock, VerticalAlignment,
+        SectionType, SimpleBlockStyle, TableBlock, TableCell, TableCellContent, TableColumn,
+        TableRow, TocBlock, VerticalAlignment,
     },
     content::{SubstitutionGroup, SubstitutionStep},
     document::{Attribute, DocinfoLocation, FootnoteEntry, Header, InterpretedValue, TocMode},
@@ -356,6 +356,27 @@ fn is_unsubstituted_author_entry(header: &Header<'_>) -> bool {
         .is_some_and(|rest| rest.is_empty() || (rest.starts_with('<') && rest.ends_with('>')))
 }
 
+/// The content of the `<title>` element for a document without a title: that of
+/// its first section or, failing that, the value of `untitled-label`.
+fn fallback_title(document: &Document, attributes: &Attributes<'_>) -> String {
+    let section = document.child_blocks().find_map(|block| match block {
+        Block::Section(section) if section.section_type() != SectionType::Discrete => {
+            Some(section.section_title())
+        }
+        _ => None,
+    });
+
+    match section {
+        Some(title) if title.contains('<') => strip_tags(title)
+            .split(' ')
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>()
+            .join(" "),
+        Some(title) => title.to_string(),
+        None => attribute_str(attributes, "untitled-label").unwrap_or_default(),
+    }
+}
+
 /// Reads a document attribute as an explicit string value, if it has one.
 /// `Set`/`Unset`/absent all yield `None` (use [`Attributes::is_set`] for
 /// booleans).
@@ -590,96 +611,74 @@ pub(crate) fn stylesheet_disabled(attributes: &Attributes<'_>) -> bool {
 }
 
 /// Computes the web path Asciidoctor's `html5` backend uses when linking to a
-/// custom stylesheet — a minimal port of its `normalize_web_path(stylesheet,
+/// custom stylesheet: a port of its `normalize_web_path(stylesheet,
 /// stylesdir)`.
 ///
-/// A URI (`file:///…`, `https://…`, `data:…`, …), an absolute path, or a
-/// protocol-relative `//host/…` reference is complete already and is returned
-/// unchanged. Otherwise the stylesheet is treated as relative to `stylesdir`:
-/// the two are joined, `.` and `..` segments are collapsed, and a relative
-/// result is prefixed with `./`, so a bare `custom.css` becomes `./custom.css`
-/// and `custom.css` under `stylesdir=css` becomes `./css/custom.css`.
+/// A URI (`file:///…`, `https://…`, `data:…`, …) is complete already, so only
+/// its spaces are encoded. Anything else resolves as [`web_path`] does.
 pub(crate) fn normalize_web_path(stylesheet: &str, stylesdir: &str) -> String {
-    // A URI is emitted verbatim (Asciidoctor's `preserve_uri_target`).
     if looks_like_uri(stylesheet) {
-        return stylesheet.to_string();
+        return stylesheet.replace(' ', "%20");
     }
 
-    // Posixify (Asciidoctor works in forward-slash web paths) and join with the
-    // styles directory, unless the stylesheet is itself an absolute path —
-    // which ignores `stylesdir`, matching Asciidoctor's web-root check. A
-    // trailing separator on `stylesdir` is dropped so the join never
-    // doubles the `/`.
-    let sheet = stylesheet.replace('\\', "/");
-    let dir = stylesdir.replace('\\', "/");
-
-    // A URI styles directory joins into a URI href
-    // (`https://cdn/css` + `asciidoctor.css` -> `https://cdn/css/asciidoctor.css`)
-    // and is returned as-is rather than run through `web_normalize`, which
-    // would collapse the `//` in the scheme into `./https:/…`. This mirrors
-    // Asciidoctor's `web_path`, which lifts the URI prefix off before
-    // normalizing and restores it after. The resulting non-`./` path is also
-    // what makes `copycss` skip it — a URI stylesheet has no local file to
-    // copy, matching Asciidoctor's URI-`stylesdir` gate. A relative
-    // `stylesheet` joins under the URI; an absolute one still ignores
-    // `stylesdir` (handled below).
-    if !dir.is_empty() && !sheet.starts_with('/') && looks_like_uri(&dir) {
-        return format!("{}/{sheet}", dir.trim_end_matches('/'));
-    }
-
-    let joined = if dir.is_empty() || sheet.starts_with('/') {
-        sheet
-    } else {
-        format!("{}/{}", dir.trim_end_matches('/'), sheet)
-    };
-
-    web_normalize(&joined)
+    web_path(stylesheet, stylesdir)
 }
 
-/// Collapses `.`/`..` segments in a posix `path` and prefixes a plain relative
-/// result with `./`, following Asciidoctor's `PathResolver#web_path`.
-fn web_normalize(path: &str) -> String {
-    let (root, rest) = if let Some(rest) = path.strip_prefix("//") {
-        // A leading `//` is a protocol-relative (or UNC) authority; Asciidoctor
-        // preserves it rather than collapsing it to a single `/`.
-        ("//", rest)
-    } else if let Some(rest) = path.strip_prefix('/') {
+/// A port of Asciidoctor's `PathResolver#web_path`: `target` relative to the
+/// directory `start`.
+///
+/// A `target` that starts with a slash ignores `start`. `.` segments are
+/// dropped, `..` segments are resolved as far as possible, and spaces are
+/// encoded. A result has a leading `./` only if the joined path has one, which
+/// it does for the default `stylesdir` of `.`. Repeated slashes stay, so a
+/// protocol-relative `//host/…` does too.
+///
+/// Backslashes count as slashes on every platform (in Asciidoctor, only on
+/// Windows), so that the result does not depend on it.
+fn web_path(target: &str, start: &str) -> String {
+    resolve_web_path(target, start).replace(' ', "%20")
+}
+
+/// The path that [`web_path`] gives, before it encodes spaces.
+pub(crate) fn resolve_web_path(target: &str, start: &str) -> String {
+    let target = target.replace('\\', "/");
+    let start = start.replace('\\', "/");
+
+    let joined = if start.is_empty() || target.starts_with('/') {
+        target
+    } else if start.ends_with('/') {
+        format!("{start}{target}")
+    } else {
+        format!("{start}/{target}")
+    };
+
+    // The scheme of a URI, with the slashes after it, is not part of the path.
+    // A `target` that is absolute by itself has none, as it starts with a
+    // slash.
+    let (uri_prefix, path) = joined.split_at(uri_prefix_len(&joined));
+
+    let (root, rest) = if let Some(rest) = path.strip_prefix('/') {
         ("/", rest)
     } else if let Some(rest) = path.strip_prefix("./") {
         ("./", rest)
     } else {
-        ("./", path)
+        ("", path)
     };
 
     let mut segments: Vec<&str> = Vec::new();
-    for segment in rest.split('/') {
-        match segment {
-            "" | "." => {}
-            ".." => match segments.last() {
-                // Pop the previous real segment.
-                Some(&last) if last != ".." => {
-                    segments.pop();
-                }
-
-                // A leading `..` at the web root has nowhere to go; drop it.
-                // Below the root, it is kept as a relative step.
-                _ if root == "/" => {}
-                _ => segments.push(".."),
-            },
-            other => segments.push(other),
+    for segment in rest.trim_end_matches('/').split('/') {
+        match (segment, segments.last()) {
+            (".", _) => {}
+            ("..", None) if root == "/" => {}
+            ("..", None | Some(&"..")) => segments.push(segment),
+            ("..", Some(_)) => {
+                segments.pop();
+            }
+            _ => segments.push(segment),
         }
     }
 
-    // The `./` prefix marks a path that stays at or below the current
-    // directory. A relative result that already climbs (`../…`) is a
-    // complete reference on its own, so it keeps no `./`, matching
-    // Asciidoctor.
-    let prefix = if root == "./" && segments.first() == Some(&"..") {
-        ""
-    } else {
-        root
-    };
-    format!("{prefix}{}", segments.join("/"))
+    format!("{uri_prefix}{root}{}", segments.join("/"))
 }
 
 /// Whether `value` looks like a URI, mirroring Asciidoctor's `UriSniffRx`: a
@@ -706,8 +705,7 @@ pub(crate) fn looks_like_uri(value: &str) -> bool {
 /// a web path relative to `imagesdir` — a direct port of
 /// `PathResolver#web_path`: the target is joined onto a non-empty `imagesdir`
 /// (unless it is web-absolute, `/…`), its `.`/`..` segments are collapsed, and
-/// any spaces are percent-encoded. Unlike [`normalize_web_path`], a bare
-/// relative result is *not* prefixed with `./`, matching `web_path`.
+/// any spaces are percent-encoded.
 ///
 /// As with this crate's other web-path helpers, backslashes are posixified
 /// unconditionally (Asciidoctor's `posixify` only does so on Windows), keeping
@@ -720,59 +718,7 @@ fn media_uri(target: &str, imagesdir: &str) -> String {
         return target.replace(' ', "%20");
     }
 
-    // Posixify both (Asciidoctor works in forward-slash web paths), then join
-    // the target onto `imagesdir` unless the target is itself web-absolute
-    // (`/…`), which ignores the asset directory.
-    let target = target.replace('\\', "/");
-    let dir = imagesdir.replace('\\', "/");
-
-    let joined = if dir.is_empty() || target.starts_with('/') {
-        target
-    } else if dir.ends_with('/') {
-        format!("{dir}{target}")
-    } else {
-        format!("{dir}/{target}")
-    };
-
-    // A URI asset directory (e.g. an `imagesdir` set to `https://cdn/images`)
-    // makes the joined path a URI. Its prefix is lifted off before the segments
-    // are resolved and restored after, the way `web_path` does it.
-    let (uri_prefix, path) = joined.split_at(uri_prefix_len(&joined));
-
-    // Partition off the root the way `web_path` does: `/…` (web root) and `./…`
-    // keep their prefix, and every other relative path has *no* root prefix.
-    let (root, rest) = if let Some(rest) = path.strip_prefix('/') {
-        ("/", rest)
-    } else if let Some(rest) = path.strip_prefix("./") {
-        ("./", rest)
-    } else {
-        ("", path)
-    };
-
-    // Empty segments are kept, so `//host/path` and `sub//a.png` survive. Only
-    // trailing ones are dropped, as Ruby's `String#split` does.
-    let mut segments: Vec<&str> = Vec::new();
-    for segment in rest.trim_end_matches('/').split('/') {
-        match segment {
-            "." => {}
-            ".." => match segments.last() {
-                // Pop the previous segment.
-                Some(&last) if last != ".." => {
-                    segments.pop();
-                }
-
-                // A leading `..` at the web root has nowhere to go; drop it.
-                // Below the root, it is kept as a relative step.
-                None if root == "/" => {}
-                _ => segments.push(".."),
-            },
-            other => segments.push(other),
-        }
-    }
-
-    // Spaces in the resolved path are percent-encoded, matching `web_path`.
-    let resolved = format!("{root}{}", segments.join("/")).replace(' ', "%20");
-    format!("{uri_prefix}{resolved}")
+    web_path(target, imagesdir)
 }
 
 /// The length of the URI prefix that `value` starts with (its scheme, colon,
@@ -1038,9 +984,10 @@ fn dlist_entries<'src>(list: &'src ListBlock<'src>) -> Vec<DlistEntry<'src>> {
     for list_item in list.child_blocks().filter_map(as_list_item) {
         pending_terms.extend(dlist_term_text(list_item));
 
-        // A described item (one with child blocks) closes the entry, taking the
-        // terms accumulated so far with it.
-        if list_item.child_blocks().next().is_some() {
+        // A described item (one with child blocks, or with a description that
+        // renders empty) closes the entry, taking the terms accumulated so far
+        // with it.
+        if list_item.has_empty_principal_text() || list_item.child_blocks().next().is_some() {
             entries.push((std::mem::take(&mut pending_terms), Some(list_item)));
         }
     }
@@ -1239,32 +1186,34 @@ fn common_leading_indent(lines: &[&str]) -> Option<usize> {
 /// the principal's first source line coincides with the marker line (a flush-
 /// left folded first line is otherwise indistinguishable from inline text).
 ///
-/// The content lines are the trailing `lines.len()` lines of the span, once the
-/// interior line comments the parser dropped are filtered out (see
-/// [`is_line_comment`]) and any leading `.title`/`[[anchor]]`/`[attrlist]`
-/// metadata is skipped; inline substitutions otherwise never add, drop, or
-/// reindent lines, so the two align line for line. A raw span that, so aligned,
-/// has fewer lines than `lines` (which should not happen) leaves them
-/// untouched.
-fn restore_list_principal_indent(lines: &mut [String], raw_span: &str, has_inline_text: bool) {
-    // `split_terminator` (not `split`) so a raw span ending in a newline does
-    // not yield a phantom trailing element: the content lines align as a
-    // *suffix*, so an extra entry would shift every pairing by one. Line
-    // comments the parser stripped from the rendered content are dropped here
-    // too, keeping the pairing aligned.
-    let raw_lines: Vec<&str> = raw_span
-        .split_terminator('\n')
-        .filter(|line| !is_line_comment(line))
+/// The content lines are the lines of the span, once the interior line comments
+/// the parser dropped are filtered out (see [`is_line_comment`]). Inline
+/// substitutions otherwise never add or reindent lines, so the two align line
+/// for line. If they do not, `lines` is left untouched.
+///
+/// `is_kept` says whether the line at a byte range of the span made it into the
+/// rendered content. It is asked only when the span has more lines than the
+/// content, which is when the parser dropped some for a missing attribute
+/// reference (see [`is_line_kept`]). The dropped lines still count towards the
+/// common indent, because Asciidoctor removes the indent before it drops them.
+fn restore_list_principal_indent(
+    lines: &mut [String],
+    raw_span: &str,
+    has_inline_text: bool,
+    is_kept: impl Fn(Range<usize>) -> bool,
+) {
+    let mut offset = 0;
+    let raw: Vec<(Range<usize>, &str)> = raw_span
+        .split_inclusive('\n')
+        .map(|line| {
+            let range = offset..offset + line.len();
+            offset = range.end;
+            (range, line.strip_suffix('\n').unwrap_or(line))
+        })
+        // Line comments the parser stripped from the rendered content are
+        // dropped here too, keeping the pairing aligned.
+        .filter(|(_, line)| !is_line_comment(line))
         .collect();
-
-    if raw_lines.len() < lines.len() {
-        return;
-    }
-
-    // Only the trailing lines of the raw span are content; skip any leading
-    // metadata lines.
-    let offset = raw_lines.len() - lines.len();
-    let raw = &raw_lines[offset..];
 
     // The inline marker/term text (kept verbatim) is the first line; the folded
     // paragraph adjust_indentation! applies to starts after it. With no inline
@@ -1273,26 +1222,59 @@ fn restore_list_principal_indent(lines: &mut [String], raw_span: &str, has_inlin
 
     // The common indent removed from the folded lines, or `None` when any is
     // flush left — `adjust_indentation!` at indent 0.
-    let block_indent = common_leading_indent(raw.get(folded_start..).unwrap_or_default());
+    let folded: Vec<&str> = raw
+        .iter()
+        .skip(folded_start)
+        .map(|(_, line)| *line)
+        .collect();
+    let block_indent = common_leading_indent(&folded).unwrap_or(0);
 
-    for (i, (line, raw)) in lines.iter_mut().zip(raw).enumerate() {
-        let raw_indent = leading_whitespace_len(raw);
+    let all_kept = raw.len() == lines.len();
+    let indents: Vec<&str> = raw
+        .iter()
+        .enumerate()
+        .filter(|(_, (range, _))| all_kept || is_kept(range.clone()))
+        .map(|(i, (_, raw))| {
+            let raw_indent = leading_whitespace_len(raw);
 
-        // The verbatim inline line keeps its indent; a folded line drops the
-        // common indent from the front of its whitespace (clamped so an
-        // interior blank line, which the block indent skips, cannot
-        // underflow).
-        let start = if i < folded_start {
-            0
-        } else {
-            block_indent.unwrap_or(0).min(raw_indent)
-        };
+            // The verbatim inline line keeps its indent; a folded line drops
+            // the common indent from the front of its whitespace (clamped so an
+            // interior blank line, which the block indent skips, cannot
+            // underflow).
+            let start = if i < folded_start {
+                0
+            } else {
+                block_indent.min(raw_indent)
+            };
 
+            &raw[start..raw_indent]
+        })
+        .collect();
+
+    if indents.len() != lines.len() {
+        return;
+    }
+
+    for (line, indent) in lines.iter_mut().zip(indents) {
         // Replace the parser's residual leading whitespace with the recovered
         // indentation.
         let body = &line[leading_whitespace_len(line)..];
-        *line = format!("{}{body}", &raw[start..raw_indent]);
+        *line = format!("{indent}{body}");
     }
+}
+
+/// Whether the source line at the byte range `line` (its line feed included)
+/// made it into the rendered content of the paragraph whose inline nodes cover
+/// the byte ranges in `nodes`.
+///
+/// The parser leaves no node for a line that it drops, nor for the line feed at
+/// its end. A kept line has one or the other: a line that renders empty still
+/// has its line feed, and the last line, which has none, has its text.
+fn is_line_kept(source: &str, line: Range<usize>, nodes: &[Range<usize>]) -> bool {
+    let indent = leading_whitespace_len(&source[line.clone()]);
+    nodes
+        .iter()
+        .any(|node| node.start < line.end && node.end > line.start + indent)
 }
 
 /// The indent-corrected principal (first attached block) text of a list item,
@@ -1316,16 +1298,57 @@ fn restore_list_principal_indent(lines: &mut [String], raw_span: &str, has_inlin
 fn list_principal_content<'src>(block: &'src Block<'src>, item_line: usize) -> Cow<'src, str> {
     let content = block.rendered_content().unwrap_or_default();
 
-    if !content.contains('\n')
-        || !matches!(block, Block::Simple(simple) if simple.style() == SimpleBlockStyle::Paragraph)
-    {
-        return Cow::Borrowed(content);
-    }
+    let simple = match block {
+        Block::Simple(simple)
+            if content.contains('\n') && simple.style() == SimpleBlockStyle::Paragraph =>
+        {
+            simple
+        }
+        _ => return Cow::Borrowed(content),
+    };
 
     let has_inline_text = block.span().line() == item_line;
     let mut lines: Vec<String> = content.split('\n').map(str::to_string).collect();
-    restore_list_principal_indent(&mut lines, block.span().data(), has_inline_text);
+
+    // The ranges of the source, relative to the block, that the content's
+    // inline nodes come from.
+    let base = block.span().byte_offset();
+    let source = block.span().data();
+    let nodes: Vec<Range<usize>> = simple
+        .content()
+        .inlines()
+        .iter()
+        .map(|node| {
+            let start = node.span().byte_offset().saturating_sub(base);
+            start..start + node.span().data().len()
+        })
+        .collect();
+
+    restore_list_principal_indent(&mut lines, source, has_inline_text, |line| {
+        is_line_kept(source, line, &nodes)
+    });
     Cow::Owned(lines.join("\n"))
+}
+
+/// Takes the principal text of a list item off the front of its child `blocks`,
+/// leaving the attached blocks.
+///
+/// When the principal text is present but renders empty (an `{empty}`
+/// reference), the parser drops that node from the child blocks and flags it on
+/// the item instead. Asciidoctor still emits the empty text ahead of the
+/// attached blocks, so every child block then stays an attached block.
+fn take_principal_text<'src>(
+    list_item: &'src ListItem<'src>,
+    blocks: &mut impl Iterator<Item = &'src Block<'src>>,
+) -> Cow<'src, str> {
+    if list_item.has_empty_principal_text() {
+        return Cow::Borrowed("");
+    }
+
+    blocks
+        .next()
+        .map(|block| list_principal_content(block, list_item.span().line()))
+        .unwrap_or_default()
 }
 
 /// Removes the common indent from `lines` in place, as Asciidoctor's
@@ -1858,26 +1881,28 @@ impl<'a> Renderer<'a> {
         // resolved document attributes, defaulting to Asciidoctor's `en` /
         // `article`. The footer's "Last updated" timestamp still needs a
         // docdatetime the caller supplies, so it stays deferred.
-        let doctitle_sanitized = document.doctitle_sanitized();
-        let lang = attribute_str(attributes, "lang").unwrap_or_else(|| "en".to_string());
+        let lang = if attributes.is_set("nolang") {
+            String::new()
+        } else {
+            let lang = attributes.text_if_set("lang");
+            let lang = escape_attribute(lang.as_deref().unwrap_or("en"));
+            format!(" lang=\"{lang}\"")
+        };
         let doctype = attribute_str(attributes, "doctype").unwrap_or_else(|| "article".to_string());
 
         self.line("<!DOCTYPE html>");
-        self.line(&format!("<html lang=\"{}\">", escape_attribute(&lang)));
+        self.line(&format!("<html{lang}>"));
         self.line("<head>");
         self.line("<meta charset=\"UTF-8\">");
         self.line("<meta http-equiv=\"X-UA-Compatible\" content=\"IE=edge\">");
         self.line("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">");
 
-        // The `generator` meta names the tool and its version, which changes
-        // from build to build; `reproducible` suppresses it (matching
-        // Asciidoctor) so reproducible builds emit byte-identical output.
-        if !attributes.is_set("reproducible") {
-            self.line(&format!(
-                "<meta name=\"generator\" content=\"asciidoc-html5 {}\">",
-                env!("CARGO_PKG_VERSION")
-            ));
-        }
+        // As in Asciidoctor, `reproducible` does not affect this: the same
+        // version writes the same element.
+        self.line(&format!(
+            "<meta name=\"generator\" content=\"asciidoc-html5 {}\">",
+            env!("CARGO_PKG_VERSION")
+        ));
 
         // Document metadata, matching Asciidoctor's `<head>` order: `app-name`
         // (as `application-name`), then `description` and `keywords`, the
@@ -1900,22 +1925,9 @@ impl<'a> Renderer<'a> {
         // access, not HTML output — so this is deliberate hardening rather than
         // a closed security boundary, and a documented, intentional divergence
         // from the parity oracle (see `html5/ARCHITECTURE.md`).
-        if let Some(app_name) = attribute_str(attributes, "app-name") {
-            let app_name = escape_quote(&app_name);
-            self.line(&format!(
-                "<meta name=\"application-name\" content=\"{app_name}\">"
-            ));
-        }
-        if let Some(description) = attribute_str(attributes, "description") {
-            let description = escape_quote(&description);
-            self.line(&format!(
-                "<meta name=\"description\" content=\"{description}\">"
-            ));
-        }
-        if let Some(keywords) = attribute_str(attributes, "keywords") {
-            let keywords = escape_quote(&keywords);
-            self.line(&format!("<meta name=\"keywords\" content=\"{keywords}\">"));
-        }
+        self.meta(attributes, "app-name", "application-name");
+        self.meta(attributes, "description", "description");
+        self.meta(attributes, "keywords", "keywords");
         if !document.authors().is_empty() {
             // Mirror Asciidoctor's `html5.rb`: take the names as the byline
             // shows them, then remove (rather than escape) any tags, which can
@@ -1926,12 +1938,7 @@ impl<'a> Renderer<'a> {
             let joined = escape_quote(&strip_tags(&joined));
             self.line(&format!("<meta name=\"author\" content=\"{joined}\">"));
         }
-        if let Some(copyright) = attribute_str(attributes, "copyright") {
-            let copyright = escape_quote(&copyright);
-            self.line(&format!(
-                "<meta name=\"copyright\" content=\"{copyright}\">"
-            ));
-        }
+        self.meta(attributes, "copyright", "copyright");
 
         // A `favicon` link sits right after the copyright meta and before the
         // `<title>`, matching Asciidoctor's placement. An unset `favicon`
@@ -1956,10 +1963,13 @@ impl<'a> Renderer<'a> {
         // doctitle — header substitutions applied (special characters escaped)
         // and any rendered markup (`*bold*`, an inline image) stripped down to
         // plain text — matching Asciidoctor's `Document#doctitle(sanitize:
-        // true)`. The <h1> doctitle below keeps the unsanitized form.
-        if let Some(title) = &doctitle_sanitized {
-            self.line(&format!("<title>{title}</title>"));
-        }
+        // true)`. The <h1> doctitle below keeps the unsanitized form. HTML
+        // requires the element, so a document without a title gets one from
+        // elsewhere.
+        let title = document
+            .doctitle_sanitized()
+            .unwrap_or_else(|| fallback_title(document, attributes));
+        self.line(&format!("<title>{title}</title>"));
 
         // Asciidoctor embeds its default stylesheet (and the web-font link it
         // relies on) into the `<head>` of a standalone document, right after
@@ -1983,16 +1993,14 @@ impl<'a> Renderer<'a> {
 
         self.line("</head>");
 
-        // An explicit id and/or role(s) on the document title (the `[#id.role]`
-        // shorthand, or the bracketed `[[id]]` anchor form, above the doctitle)
-        // move onto the standalone `<body>`: the id becomes `id="…"` and each
-        // role is appended to the doctype class, matching Asciidoctor's
-        // `<body id="idname" class="article rolename">`.
+        // The document's id (see [`HeaderState::id`]) and the role(s) on the
+        // document title (the `[#id.role]` shorthand, or the bracketed `[[id]]`
+        // anchor form, above the doctitle) move onto the standalone `<body>`:
+        // the id becomes `id="…"` and each role is appended to the doctype
+        // class, matching Asciidoctor's `<body id="idname" class="article
+        // rolename">`.
         let title = document.header();
-        let id_attr = title
-            .id()
-            .map(|id| format!(" id=\"{}\"", escape_attribute(id)))
-            .unwrap_or_default();
+        let id_attr = id_attribute(header.id().as_deref());
 
         let mut classes = doctype;
 
@@ -2069,7 +2077,7 @@ impl<'a> Renderer<'a> {
             // `version-label` intrinsic defaults to "Version"; a trailing
             // `<br>` separates it from the "Last updated" line that
             // may follow.
-            if let Some(revnumber) = attribute_str(&self.attributes, "revnumber") {
+            if let Some(revnumber) = self.attributes.text_if_set("revnumber") {
                 let version_label =
                     attribute_str(&self.attributes, "version-label").unwrap_or_default();
                 self.line(&format!("{version_label} {revnumber}<br>"));
@@ -2080,10 +2088,9 @@ impl<'a> Renderer<'a> {
             // and suppressed by `reproducible` so reproducible builds omit the
             // volatile timestamp.
             if !self.attributes.is_set("reproducible") {
-                if let (Some(label), Some(docdatetime)) = (
-                    attribute_str(&self.attributes, "last-update-label"),
-                    attribute_str(&self.attributes, "docdatetime"),
-                ) {
+                if let Some(label) = self.attributes.text_if_set("last-update-label") {
+                    let docdatetime =
+                        attribute_str(&self.attributes, "docdatetime").unwrap_or_default();
                     self.line(&format!("{label} {docdatetime}"));
                 }
             }
@@ -2111,6 +2118,16 @@ impl<'a> Renderer<'a> {
         self.line("</html>");
     }
 
+    /// Emits the `<meta>` element `element` with the value of the attribute
+    /// `name`, if that is set. As in Asciidoctor, an empty value gives an empty
+    /// `content`.
+    fn meta(&mut self, attributes: &Attributes<'_>, name: &str, element: &str) {
+        if let Some(value) = attributes.text_if_set(name) {
+            let value = escape_quote(&value);
+            self.line(&format!("<meta name=\"{element}\" content=\"{value}\">"));
+        }
+    }
+
     /// Emits embedded, body-only output: the converted document body with no
     /// shell, stylesheet, or header/footer frame.
     ///
@@ -2120,17 +2137,15 @@ impl<'a> Renderer<'a> {
     /// details, which an embedded document does not show. The body itself is
     /// not wrapped in `<div id="content">`.
     ///
-    /// The title toggle is resolved through [`Document::show_title`], which
-    /// defaults off for embedded output — the canonical resolution of the
-    /// linked `showtitle`/`notitle` pair, rather than a raw read of either
-    /// attribute (see its doc comment and asciidoc-rs/asciidoc-parser#1148).
+    /// The title is off by default (see [`HeaderState::show_title`]).
     fn embedded_document(&mut self, header: &'a HeaderState<'a>) {
         let document = header.document;
 
-        if header.show_title(false) {
-            if let Some(title) = document.doctitle() {
-                self.line(&format!("<h1>{title}</h1>"));
-            }
+        // As in the standalone header, this is the title of the document
+        // itself, which a `title` attribute does not change.
+        if let Some(title) = document.header().title().filter(|_| header.show_title()) {
+            let id = id_attribute(header.id().as_deref());
+            self.line(&format!("<h1{id}>{title}</h1>"));
         }
 
         // An `auto`/`left`/`right`/`top`/`bottom` TOC leads the embedded body,
@@ -2242,33 +2257,36 @@ impl<'a> Renderer<'a> {
     /// of contents. `max_width` is the ` style="max-width: …;"` fragment
     /// applied to the opening `<div id="header">` when the `max-width`
     /// attribute is set.
+    ///
+    /// As in Asciidoctor, the element is there even if it has no content, and a
+    /// document without a title does not show its details.
     fn header(&mut self, state: &HeaderState<'_>, max_width: &str) {
         let attributes = &state.attributes;
         let header: &Header<'_> = state.document.header();
 
         // A standalone document shows its title as the header `<h1>` by
         // default; the resolved `showtitle`/`notitle` toggle (see
-        // [`Document::show_title`]) suppresses it. (`noheader`, which drops
+        // [`HeaderState::show_title`]) suppresses it. (`noheader`, which drops
         // the whole header, is handled by the caller.) This is the section
         // title, matching Asciidoctor's `node.header.title` — not the
         // effective `doctitle`, so a `title` attribute entry (which overrides
         // only the HTML `<title>` element) does not change the `<h1>`.
-        let title = header.title().filter(|_| state.show_title(true));
+        let title = header.title().filter(|_| state.show_title());
 
         // The byline is driven entirely by resolved attributes, matching
         // Asciidoctor's `html5` backend: `authors` (from the author line *or*
         // the `author`/`author_N` attribute entries) and the `revnumber`,
         // `revdate`, and `revremark` document attributes (set by the revision
         // line *or* by attribute entries).
-        // An empty revision field is treated as absent, matching Asciidoctor,
-        // whose Ruby parser leaves the attribute unset (rather than empty) when
-        // a revision line omits it.
         let authors = header.authors();
-        let revnumber = attribute_str(attributes, "revnumber").filter(|s| !s.is_empty());
-        let revdate = attribute_str(attributes, "revdate").filter(|s| !s.is_empty());
-        let revremark = attribute_str(attributes, "revremark").filter(|s| !s.is_empty());
-        let has_details =
-            !authors.is_empty() || revnumber.is_some() || revdate.is_some() || revremark.is_some();
+        let revnumber = attributes.text_if_set("revnumber");
+        let revdate = attributes.text_if_set("revdate");
+        let revremark = attributes.text_if_set("revremark");
+        let has_details = header.title().is_some()
+            && (!authors.is_empty()
+                || revnumber.is_some()
+                || revdate.is_some()
+                || revremark.is_some());
 
         // An `auto`/`left`/`right`/`top`/`bottom` TOC is emitted inside the
         // header, after the details, matching Asciidoctor's `html5` backend.
@@ -2276,10 +2294,6 @@ impl<'a> Renderer<'a> {
             self.toc_mode,
             TocMode::Auto | TocMode::Left | TocMode::Right | TocMode::Top | TocMode::Bottom
         ) && !self.toc_html.is_empty();
-
-        if title.is_none() && !has_details && !header_toc {
-            return;
-        }
 
         self.line(&format!("<div id=\"header\"{max_width}>"));
 
@@ -2303,11 +2317,18 @@ impl<'a> Renderer<'a> {
                     "<span id=\"author{suffix}\" class=\"author\">{name}</span><br>",
                 ));
                 if let Some(email) = author.email() {
-                    // The email is raw and lands in a `mailto:` href, so it is
-                    // attribute-escaped to keep a `"` from breaking out.
-                    let email = escape_attribute(email);
+                    // This may be a URL instead of an email address. The macros
+                    // substitution turns either one into a link, and leaves
+                    // anything else as text. The parser has already escaped the
+                    // special characters of a value from the document. As in
+                    // Asciidoctor, one from the caller is used as it is.
+                    let email = state.document.apply_substitutions(
+                        &Parser::default(),
+                        email,
+                        &SubstitutionGroup::Custom(vec![SubstitutionStep::Macros]),
+                    );
                     self.line(&format!(
-                        "<span id=\"email{suffix}\" class=\"email\"><a href=\"mailto:{email}\">{email}</a></span><br>",
+                        "<span id=\"email{suffix}\" class=\"email\">{email}</span><br>",
                     ));
                 }
             }
@@ -2376,7 +2397,7 @@ impl<'a> Renderer<'a> {
     /// [`FONT_AWESOME_VERSION`]. With `iconfont-remote` unset
     /// (`:iconfont-remote!:`), the link is a local `{iconfont-name}.css`
     /// (default `font-awesome`) resolved against `stylesdir` by
-    /// [`normalize_web_path`], so no remote resource is referenced.
+    /// [`web_path`], so no remote resource is referenced.
     ///
     /// Following the resolved `icons` value keeps this consistent with the icon
     /// markup: `icons` is locked against the document at `Secure` (in
@@ -2390,7 +2411,8 @@ impl<'a> Renderer<'a> {
         }
 
         let href = if attributes.is_set("iconfont-remote") {
-            attribute_str(attributes, "iconfont-cdn").unwrap_or_else(|| {
+            let cdn = attributes.text_if_set("iconfont-cdn");
+            cdn.map(Cow::into_owned).unwrap_or_else(|| {
                 format!(
                     "{}/font-awesome/{FONT_AWESOME_VERSION}/css/font-awesome.min.css",
                     cdn_base_url(attributes)
@@ -2401,7 +2423,7 @@ impl<'a> Renderer<'a> {
                 .unwrap_or_else(|| "font-awesome".to_string());
             let stylesdir = attribute_str(attributes, "stylesdir").unwrap_or_default();
 
-            normalize_web_path(&format!("{name}.css"), &stylesdir)
+            web_path(&format!("{name}.css"), &stylesdir)
         };
 
         self.line(&format!(
@@ -2613,7 +2635,7 @@ impl<'a> Renderer<'a> {
             // `stylesdir` the href is `./asciidoctor.css`, and under
             // `stylesdir=css` it becomes `./css/asciidoctor.css`.
             let stylesdir = attribute_str(attributes, "stylesdir").unwrap_or_default();
-            let href = normalize_web_path(DEFAULT_STYLESHEET_NAME, &stylesdir);
+            let href = web_path(DEFAULT_STYLESHEET_NAME, &stylesdir);
             self.line(&format!(
                 "<link rel=\"stylesheet\" href=\"{}\">",
                 escape_attribute(&href)
@@ -2647,7 +2669,7 @@ impl<'a> Renderer<'a> {
     ///   that [`convert_with`](crate::convert_with) read from disk. When
     ///   neither produced any CSS — as for the string-only
     ///   [`convert`](crate::convert) entry point, which has no base directory
-    ///   to read from — the block is omitted.
+    ///   to read from — the `<style>` element is empty.
     fn custom_stylesheet(&mut self, attributes: &Attributes<'_>, stylesheet: &str) {
         if links_stylesheet(attributes) {
             let stylesdir = attribute_str(attributes, "stylesdir").unwrap_or_default();
@@ -2656,7 +2678,8 @@ impl<'a> Renderer<'a> {
                 "<link rel=\"stylesheet\" href=\"{}\">",
                 escape_attribute(&href)
             ));
-        } else if let Some(css) = self.custom_stylesheet {
+        } else {
+            let css = self.custom_stylesheet.unwrap_or_default();
             self.line("<style>");
             self.line(css.strip_suffix('\n').unwrap_or(css));
             self.line("</style>");
@@ -2688,8 +2711,9 @@ impl<'a> Renderer<'a> {
         // any real font query, which contain no `"`, so output stays
         // byte-identical to Asciidoctor for every valid value.
         let family = family.replace('"', "&quot;");
+        let scheme = asset_uri_scheme_prefix(attributes);
         self.line(&format!(
-            "<link rel=\"stylesheet\" href=\"https://fonts.googleapis.com/css?family={family}\">"
+            "<link rel=\"stylesheet\" href=\"{scheme}//fonts.googleapis.com/css?family={family}\">"
         ));
     }
 
@@ -3433,7 +3457,9 @@ impl<'a> Renderer<'a> {
     /// for a checklist, otherwise the declared style as its class, or no class
     /// at all for a plain bullet list.
     fn ulist<'src>(&mut self, block: &'src Block<'src>, list: &'src ListBlock<'src>) {
-        let checklist = list.is_checklist();
+        // Asciidoctor tests the `checklist` option, which its parser sets when
+        // an item has a checkbox but an author can also set by hand.
+        let checklist = list.is_checklist() || block.has_option("checklist");
 
         // Use the *resolved* style (Asciidoctor's `node.style`): a top-level
         // list inside a `[bibliography]` section inherits the
@@ -3619,11 +3645,7 @@ impl<'a> Renderer<'a> {
         // appended inside the same `<td>`, matching Asciidoctor's
         // `#{item.text}#{item.blocks? ? LF + item.content : ''}`.
         let mut blocks = list_item.child_blocks();
-        let item_line = list_item.span().line();
-        let text = blocks
-            .next()
-            .map(|block| list_principal_content(block, item_line))
-            .unwrap_or_default();
+        let text = take_principal_text(list_item, &mut blocks);
 
         let content = self.render_blocks_to_string(blocks);
         if content.is_empty() {
@@ -3830,14 +3852,19 @@ impl<'a> Renderer<'a> {
         let blocks: Vec<&Block<'_>> = description.child_blocks().collect();
 
         // The first block folds into the principal text only when it is a
-        // paragraph the term did not attach with a `+` continuation. An entry
-        // reaching here always has at least one block (it is why the entry has
-        // a description at all), so `first` drives the decision without
-        // a separate empty case.
-        let foldable = blocks.first().is_some_and(|first| {
-            first.resolved_context().as_ref() == "paragraph"
-                && !continuation_before_first_child(description, first)
-        });
+        // paragraph the term did not attach with a `+` continuation. A
+        // description that renders empty has no block of its own, so there
+        // every block is an attached one.
+        let empty_text = description.has_empty_principal_text();
+        if empty_text {
+            self.line("<p></p>");
+        }
+
+        let foldable = !empty_text
+            && blocks.first().is_some_and(|first| {
+                first.resolved_context().as_ref() == "paragraph"
+                    && !continuation_before_first_child(description, first)
+            });
 
         let attached = if foldable {
             let text = list_principal_content(blocks[0], description.span().line());
@@ -3885,21 +3912,9 @@ impl<'a> Renderer<'a> {
         self.line(&li_open);
 
         // The first attached block is the item's principal text, emitted as a
-        // bare `<p>`; the remainder render as ordinary nested blocks. When the
-        // principal text is present but renders empty (an `{empty}` reference),
-        // the parser drops that node from the child blocks and flags it here:
-        // Asciidoctor still emits the empty `<p></p>` ahead of the attached
-        // blocks, so the first child block stays an attached block.
+        // bare `<p>`; the remainder render as ordinary nested blocks.
         let mut blocks = list_item.child_blocks();
-        let principal = if list_item.has_empty_principal_text() {
-            Cow::Borrowed("")
-        } else {
-            let item_line = item.span().line();
-            blocks
-                .next()
-                .map(|block| list_principal_content(block, item_line))
-                .unwrap_or_default()
-        };
+        let principal = take_principal_text(list_item, &mut blocks);
 
         match (markers, list_item.checkbox()) {
             (Some(markers), Some(checked)) => {
@@ -3952,22 +3967,21 @@ impl<'a> Renderer<'a> {
         // frame and grid classes, an optional stripes class, then the
         // width-driven class (`fit-content`/`stretch`) or an inline width
         // style, then an optional float class, then the block's roles.
-        let frame = match table.frame() {
-            Frame::All => "all",
-            Frame::Ends => "ends",
-            Frame::Sides => "sides",
-            Frame::None => "none",
+        let frame = match self.table_style_value(table, "frame", "table-frame") {
+            // `topbot` is the older synonym for `ends`.
+            Some(frame) if frame == "topbot" => "ends".to_string(),
+            Some(frame) => frame,
+            None => "all".to_string(),
         };
-        let grid = match table.grid() {
-            Grid::All => "all",
-            Grid::Rows => "rows",
-            Grid::Cols => "cols",
-            Grid::None => "none",
-        };
+        let grid = self
+            .table_style_value(table, "grid", "table-grid")
+            .unwrap_or_else(|| "all".to_string());
         let mut classes = format!("tableblock frame-{frame} grid-{grid}");
 
-        if let Some(stripes) = table_stripes_class(table) {
-            classes.push(' ');
+        // Any value emits the class, even `none`; only a table with no value at
+        // all goes without.
+        if let Some(stripes) = self.table_style_value(table, "stripes", "table-stripes") {
+            classes.push_str(" stripes-");
             classes.push_str(&stripes);
         }
 
@@ -3975,12 +3989,12 @@ impl<'a> Renderer<'a> {
         // marks that in HTML. Otherwise a table at the full content width gets
         // `stretch`, and any other width becomes an inline `style`.
         let autowidth = table.is_autowidth();
-        let has_width = table.width().is_some();
+        let width = table_width(table);
         let mut style_attr = String::new();
-        if autowidth && !has_width {
+        if autowidth && width.is_none() {
             classes.push_str(" fit-content");
         } else {
-            let tablewidth = table.width().unwrap_or(100);
+            let tablewidth = width.unwrap_or(100);
             if tablewidth == 100 {
                 classes.push_str(" stretch");
             } else {
@@ -4049,6 +4063,32 @@ impl<'a> Renderer<'a> {
         }
 
         self.line("</table>");
+    }
+
+    /// The value of a table's `frame`, `grid` or `stripes`, escaped for a
+    /// `class` attribute: the table's own attribute `name`, or else the
+    /// document attribute `document_name`, or `None` when neither is set.
+    ///
+    /// Asciidoctor puts whatever value it finds into the class name, so this
+    /// reads the raw value. The accessors of [`TableBlock`] replace a value
+    /// they do not know with a default. Only a `"` is escaped, because the
+    /// parser has already escaped the other special characters wherever
+    /// Asciidoctor does.
+    fn table_style_value(
+        &self,
+        table: &TableBlock<'_>,
+        name: &str,
+        document_name: &str,
+    ) -> Option<String> {
+        if let Some(attr) = table.attrlist().and_then(|a| a.named_attribute(name)) {
+            return Some(escape_quote(attr.value()));
+        }
+
+        match &*self.attributes.value(document_name) {
+            InterpretedValue::Value(value) => Some(escape_quote(value)),
+            InterpretedValue::Set => Some(String::new()),
+            InterpretedValue::Unset => None,
+        }
     }
 
     /// Emits the `<colgroup>` of `<col>` elements. An autowidth table (or an
@@ -4199,13 +4239,13 @@ impl<'a> Renderer<'a> {
     /// `asciidoc-parser` does not implement those.
     ///
     /// The value is document-controlled and lands inside a quoted attribute, so
-    /// escape it to keep a stray `"` from breaking out and injecting markup (as
-    /// we do for author fields). This is a deliberate divergence: Asciidoctor
-    /// interpolates the value raw, but escaping only differs for values that
-    /// would be malformed anyway, never for a real color.
+    /// a stray `"` is escaped to keep it from breaking out and injecting
+    /// markup. This is a deliberate divergence: Asciidoctor interpolates the
+    /// value raw. An attribute entry has had its other special characters
+    /// escaped already, so those stay as they are.
     fn cell_style(&self) -> String {
         match self.attributes.text("cellbgcolor") {
-            Some(color) => format!(" style=\"background-color: {};\"", escape_attribute(&color)),
+            Some(color) => format!(" style=\"background-color: {};\"", escape_quote(&color)),
             None => String::new(),
         }
     }
@@ -4361,7 +4401,19 @@ impl<'a> Renderer<'a> {
     /// The preamble: content between the doctitle and the first section,
     /// wrapped as `<div id="preamble"><div
     /// class="sectionbody">…</div></div>`.
+    ///
+    /// Asciidoctor discards comments as it parses, so one that holds nothing
+    /// else is no preamble.
     fn preamble<'src>(&mut self, block: &'src Block<'src>) {
+        let is_empty = block
+            .child_blocks()
+            .all(|child| renders_nothing(child) || matches!(child, Block::DocumentAttribute(_)));
+        if is_empty {
+            // The attribute entries still have to take effect.
+            self.blocks(block.child_blocks());
+            return;
+        }
+
         self.line(&format!(
             "<div id=\"preamble\"{}>",
             source_line_attribute(self.source_line(block))
@@ -5113,31 +5165,25 @@ enum TableSection {
     Foot,
 }
 
-/// The `stripes-<value>` class for a table, or `None` when no striping applies.
+/// The width of a table as a percentage, or `None` when the table has no
+/// `width` attribute.
 ///
-/// Asciidoctor emits the class whenever the resolved `stripes` value is truthy
-/// — an explicit `stripes` attribute on the table (even `stripes=none`) or a
-/// `table-stripes` document default. The parser folds the document default into
-/// [`TableBlock::stripes`], so a non-`None` value means striping is on; an
-/// explicit attribute is honored on top of that so `[stripes=none]` still emits
-/// `stripes-none`.
-fn table_stripes_class(table: &TableBlock<'_>) -> Option<String> {
-    let has_attr = table
-        .attrlist()
-        .and_then(|a| a.named_attribute("stripes"))
-        .is_some();
-    let stripes = table.stripes();
-    if !has_attr && stripes == Stripes::None {
+/// This reads the raw attribute rather than [`TableBlock::width`], which
+/// accepts only a whole number. Asciidoctor reads the leading integer
+/// (`33.5%` is `33`) and takes a result outside 1 to 100 as 100.
+///
+/// A `width` of `0` or `0%` counts as no width, as it does in
+/// `asciidoc-parser`. Asciidoctor writes `width: 0%;` there.
+fn table_width(table: &TableBlock<'_>) -> Option<i64> {
+    let value = table.attrlist()?.named_attribute("width")?.value();
+    if matches!(value, "0" | "0%") {
         return None;
     }
-    let value = match stripes {
-        Stripes::None => "none",
-        Stripes::Even => "even",
-        Stripes::Odd => "odd",
-        Stripes::All => "all",
-        Stripes::Hover => "hover",
-    };
-    Some(format!("stripes-{value}"))
+
+    Some(match ruby_to_i(value) {
+        width @ 1..=100 => width,
+        _ => 100,
+    })
 }
 
 /// The formatted percentage-width string for every column, mirroring
@@ -7274,10 +7320,9 @@ mod tests {
     }
 
     #[test]
-    fn reproducible_suppresses_the_footer_stamp_and_generator_meta() {
-        // `reproducible` drops the two build-volatile pieces — the "Last
-        // updated" stamp and the `generator` meta — so the output is stable
-        // across builds, matching Asciidoctor.
+    fn reproducible_suppresses_the_footer_stamp() {
+        // `reproducible` drops the "Last updated" stamp, so the output is
+        // stable across builds. The `generator` meta stays, as in Asciidoctor.
         let html = convert_with(
             "= Doc\n:reproducible:\n\nBody.",
             &Options::new().reference_time(ReferenceTime::from_unix_timestamp(0)),
@@ -7288,8 +7333,8 @@ mod tests {
             "the footer stamp should be suppressed: {html}"
         );
         assert!(
-            !html.contains("name=\"generator\""),
-            "the generator meta should be suppressed: {html}"
+            html.contains("name=\"generator\""),
+            "the generator meta should stay: {html}"
         );
 
         // Only the footer's text is dropped; the footer frame itself remains.
@@ -7429,12 +7474,13 @@ mod tests {
     #[test]
     fn author_name_and_email_are_escaped() {
         // The name arrives already header-substituted (`&` encoded to `&amp;`),
-        // so it is placed as-is. The email is raw and must be escaped by the
-        // renderer — otherwise a `"` would break out of the `mailto:` href.
+        // so it is placed as-is. A `"` cannot break out of the `mailto:` href,
+        // because the macros substitution does not take it as part of an email
+        // address.
         let html = convert("= Doc\nJerry <a\"b@example.com>\n\nBody.");
         assert!(html.contains("<span id=\"author\" class=\"author\">Jerry</span>"));
         assert!(html.contains(
-            "<span id=\"email\" class=\"email\"><a href=\"mailto:a&quot;b@example.com\">a&quot;b@example.com</a></span>"
+            "<span id=\"email\" class=\"email\">a\"<a href=\"mailto:b@example.com\">b@example.com</a></span>"
         ));
 
         // `&` isn't allowed in an author name, so the line doesn't match the
@@ -8556,7 +8602,7 @@ mod tests {
         // indent (2) of the two continuation lines is removed —
         // Asciidoctor's dedent.
         let mut lines = vec!["Foo".to_string(), "five".to_string(), "two".to_string()];
-        super::restore_list_principal_indent(&mut lines, "Foo\n     five\n  two", true);
+        super::restore_list_principal_indent(&mut lines, "Foo\n     five\n  two", true, |_| true);
         assert_eq!(lines, ["Foo", "   five", "two"]);
     }
 
@@ -8575,6 +8621,7 @@ mod tests {
             &mut lines,
             "list item 1\n  // not line comment\nsecond wrapped line",
             true,
+            |_| true,
         );
 
         assert_eq!(
@@ -8593,7 +8640,7 @@ mod tests {
         // inline first line, so every line is folded and the common indent (2)
         // comes off the first line too.
         let mut lines = vec!["def1".to_string()];
-        super::restore_list_principal_indent(&mut lines, "  def1", false);
+        super::restore_list_principal_indent(&mut lines, "  def1", false, |_| true);
         assert_eq!(lines, ["def1"]);
     }
 
@@ -8608,6 +8655,7 @@ mod tests {
             &mut lines,
             "  def2\n// comment\n  def2 continued",
             false,
+            |_| true,
         );
 
         assert_eq!(lines, ["def2", "def2 continued"]);
@@ -8619,7 +8667,7 @@ mod tests {
         // content (which should not happen) leaves the lines untouched
         // rather than underflowing the suffix offset.
         let mut lines = vec!["a".to_string(), "b".to_string(), "c".to_string()];
-        super::restore_list_principal_indent(&mut lines, "only one line", true);
+        super::restore_list_principal_indent(&mut lines, "only one line", true, |_| true);
         assert_eq!(lines, ["a", "b", "c"]);
     }
 
@@ -9266,7 +9314,7 @@ mod tests {
     #[test]
     fn linked_default_stylesheet_honors_the_styles_directory() {
         let html = convert("= Doc\n:linkcss:\n:stylesdir: css\n\nBody.");
-        assert!(html.contains("<link rel=\"stylesheet\" href=\"./css/asciidoctor.css\">"));
+        assert!(html.contains("<link rel=\"stylesheet\" href=\"css/asciidoctor.css\">"));
     }
 
     #[test]
@@ -9305,7 +9353,7 @@ mod tests {
             "= Doc\n:stylesheet: custom.css\n:stylesdir: css\n\nBody.",
             &Options::new().safe_mode(SafeMode::Unsafe).set("linkcss"),
         );
-        assert!(html.contains("<link rel=\"stylesheet\" href=\"./css/custom.css\">"));
+        assert!(html.contains("<link rel=\"stylesheet\" href=\"css/custom.css\">"));
     }
 
     // A stylesheet given as a URI is linked verbatim.
@@ -9334,14 +9382,14 @@ mod tests {
 
     // When embedding is requested for a custom stylesheet but no content was
     // supplied (the string-only `convert` path cannot read a file), the block
-    // is omitted rather than guessed at.
+    // is empty rather than guessed at.
     #[test]
-    fn custom_stylesheet_without_content_emits_nothing_when_embedding() {
+    fn custom_stylesheet_without_content_is_empty_when_embedding() {
         let html = convert_with(
             "= Doc\n:stylesheet: my-theme.css\n\nBody.",
             &Options::new().safe_mode(SafeMode::Unsafe),
         );
-        assert!(!html.contains("<style>"));
+        assert!(html.contains("<style>\n\n</style>"));
         assert!(!html.contains("<link rel=\"stylesheet\""));
     }
 
@@ -9363,15 +9411,16 @@ mod tests {
     fn normalize_web_path_matches_asciidoctor() {
         use super::normalize_web_path;
 
-        // A bare relative stylesheet gains a `./` prefix.
-        assert_eq!(normalize_web_path("custom.css", ""), "./custom.css");
+        // The default `stylesdir` gives a `./` prefix; an empty one does not.
+        assert_eq!(normalize_web_path("custom.css", "."), "./custom.css");
+        assert_eq!(normalize_web_path("custom.css", ""), "custom.css");
 
         // An explicit `./` is preserved (not doubled).
         assert_eq!(normalize_web_path("./custom.css", ""), "./custom.css");
 
         // A relative directory in the stylesheet value is kept.
         assert_eq!(
-            normalize_web_path("stylesheets/custom.css", ""),
+            normalize_web_path("stylesheets/custom.css", "."),
             "./stylesheets/custom.css"
         );
 
@@ -9382,16 +9431,29 @@ mod tests {
         );
 
         // A trailing separator on `stylesdir` does not double up.
-        assert_eq!(normalize_web_path("custom.css", "css/"), "./css/custom.css");
+        assert_eq!(normalize_web_path("custom.css", "css/"), "css/custom.css");
 
         // A `..` segment is collapsed against the styles directory.
-        assert_eq!(normalize_web_path("../custom.css", "css"), "./custom.css");
+        assert_eq!(normalize_web_path("../custom.css", "css"), "custom.css");
 
-        // A relative path that climbs out is a complete reference: it keeps its
-        // leading `..` and gains no `./` prefix.
+        // A relative path that climbs out keeps its leading `..`.
         assert_eq!(
             normalize_web_path("../shared/theme.css", ""),
             "../shared/theme.css"
+        );
+        assert_eq!(
+            normalize_web_path("../../theme.css", "./css"),
+            "./../theme.css"
+        );
+
+        // Repeated slashes stay, and spaces are encoded, in a URI too.
+        assert_eq!(
+            normalize_web_path("a b.css", "./x/../y//z/"),
+            "./y//z/a%20b.css"
+        );
+        assert_eq!(
+            normalize_web_path("https://cdn.example/a b.css", "css"),
+            "https://cdn.example/a%20b.css"
         );
 
         // A `..` at the web root has nowhere to climb, so it is dropped.
@@ -9551,13 +9613,13 @@ mod tests {
     // A missing stylesheet file leaves the block out rather than embedding an
     // empty or fabricated one.
     #[test]
-    fn a_missing_stylesheet_file_emits_no_style_block() {
+    fn a_missing_stylesheet_file_emits_an_empty_style_block() {
         let html = with_files(
             "missing",
             "= Doc\n:stylesheet: absent.css\n\nBody.",
             &[("unrelated.css", "ignored")],
         );
-        assert!(!html.contains("<style>"));
+        assert!(html.contains("<style>\n\n</style>"));
         assert!(!html.contains("<link rel=\"stylesheet\""));
     }
 
@@ -9569,7 +9631,7 @@ mod tests {
             "= Doc\n:stylesheet: my-theme.css\n\nBody.",
             &Options::new().safe_mode(SafeMode::Unsafe),
         );
-        assert!(!html.contains("<style>"));
+        assert!(html.contains("<style>\n\n</style>"));
     }
 
     // Docinfo splices caller-supplied content into three fixed positions of the
@@ -9779,6 +9841,173 @@ mod tests {
             html.contains("<td class=\"tableblock halign-left valign-top\"><p class=\"tableblock\">a</p></td>"),
             "{html}"
         );
+    }
+
+    #[test]
+    fn cellbgcolor_special_characters_are_escaped_once() {
+        let html = crate::convert(":cellbgcolor: #a&b\n\n|===\n|a\n|===\n");
+        assert!(
+            html.contains("style=\"background-color: #a&amp;b;\""),
+            "{html}"
+        );
+    }
+
+    /// The `<table …>` start tag of the first table in `html`.
+    fn table_tag(html: &str) -> &str {
+        let start = html.find("<table").unwrap();
+        let end = start + html[start..].find('>').unwrap();
+        &html[start..=end]
+    }
+
+    #[test]
+    fn table_width_reads_the_leading_integer() {
+        // Expected output from Asciidoctor 2.0.26.
+        for (width, expected) in [
+            ("33.5%", " style=\"width: 33%;\""),
+            ("75.0", " style=\"width: 75%;\""),
+            ("50px", " style=\"width: 50%;\""),
+            ("\"50 %\"", " style=\"width: 50%;\""),
+            ("50%", " style=\"width: 50%;\""),
+        ] {
+            let expected = format!("<table class=\"tableblock frame-all grid-all\"{expected}>");
+            for option in ["", "%autowidth,"] {
+                let html = crate::convert(&format!("[{option}width={width}]\n|===\n|a\n|===\n"));
+                assert_eq!(table_tag(&html), expected, "{option}width={width}");
+            }
+        }
+    }
+
+    #[test]
+    fn table_width_out_of_range_is_full_width() {
+        // Asciidoctor 2.0.26 stretches the table even with `%autowidth`.
+        for width in ["0.5", "-5", "150", "abc", "100%"] {
+            for option in ["", "%autowidth,"] {
+                let html = crate::convert(&format!("[{option}width={width}]\n|===\n|a\n|===\n"));
+                assert_eq!(
+                    table_tag(&html),
+                    "<table class=\"tableblock frame-all grid-all stretch\">",
+                    "{option}width={width}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn zero_table_width_counts_as_no_width() {
+        // A documented difference: Asciidoctor writes `width: 0%;`.
+        for width in ["0", "0%"] {
+            let html = crate::convert(&format!("[width={width}]\n|===\n|a\n|===\n"));
+            assert_eq!(
+                table_tag(&html),
+                "<table class=\"tableblock frame-all grid-all stretch\">"
+            );
+
+            let html = crate::convert(&format!("[%autowidth,width={width}]\n|===\n|a\n|===\n"));
+            assert_eq!(
+                table_tag(&html),
+                "<table class=\"tableblock frame-all grid-all fit-content\">"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_table_style_values_pass_through_to_the_class() {
+        let expected = "<table class=\"tableblock frame-bogus grid-bogus stripes-bogus stretch\">";
+        let html = crate::convert("[frame=bogus,grid=bogus,stripes=bogus]\n|===\n|a\n|===\n");
+        assert_eq!(table_tag(&html), expected);
+
+        let html = crate::convert(
+            ":table-frame: bogus\n:table-grid: bogus\n:table-stripes: bogus\n\n|===\n|a\n|===\n",
+        );
+        assert_eq!(table_tag(&html), expected);
+    }
+
+    #[test]
+    fn table_style_values_cannot_break_out_of_the_class() {
+        for html in [
+            crate::convert("[frame='x\" onclick=\"y']\n|===\n|a\n|===\n"),
+            crate::convert(":table-frame: x\" onclick=\"y\n\n|===\n|a\n|===\n"),
+        ] {
+            assert_eq!(
+                table_tag(&html),
+                "<table class=\"tableblock frame-x&quot; onclick=&quot;y grid-all stretch\">"
+            );
+        }
+    }
+
+    #[test]
+    fn table_stripes_none_document_attribute_emits_the_class() {
+        let html = crate::convert_with(
+            "|===\n|a\n|===\n",
+            &crate::Options::new().attribute("table-stripes", "none"),
+        );
+        assert_eq!(
+            table_tag(&html),
+            "<table class=\"tableblock frame-all grid-all stripes-none stretch\">"
+        );
+    }
+
+    #[test]
+    fn checklist_option_applies_without_checkbox_items() {
+        let html = crate::convert("[%checklist]\n* a\n");
+        assert!(
+            html.contains(
+                "<div class=\"ulist checklist\">\n<ul class=\"checklist\">\n<li>\n<p>a</p>"
+            ),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn dlist_description_that_renders_empty_keeps_its_paragraph() {
+        let html = crate::convert("t:: {empty}\n+\natt\n");
+        assert!(
+            html.contains("<dd>\n<p></p>\n<div class=\"paragraph\">\n<p>att</p>\n</div>\n</dd>"),
+            "{html}"
+        );
+
+        // With nothing attached, the description still closes its entry.
+        let html = crate::convert("t1:: {empty}\nt2:: b\n");
+        assert!(
+            html.contains("t1</dt>\n<dd>\n<p></p>\n</dd>\n<dt class=\"hdlist1\">t2</dt>"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn colist_row_with_empty_text_keeps_the_attached_block() {
+        let html = crate::convert_with(
+            "----\nx <1>\n----\n<1> {empty}\n+\nblock\n",
+            &crate::Options::new().attribute("icons", "font"),
+        );
+        assert!(
+            html.contains("<td>\n<div class=\"paragraph\">\n<p>block</p>\n</div></td>"),
+            "{html}"
+        );
+    }
+
+    #[test]
+    fn list_text_keeps_its_indentation_when_a_line_is_dropped() {
+        // Expected text from Asciidoctor 2.0.26. The dropped lines count
+        // towards the common indent.
+        for (text, expected) in [
+            ("line one\n  {nope} x\n  line three", "line one\nline three"),
+            ("{nope} one\n  two\n  three", "two\nthree"),
+            ("one\n  {nope}\n    two\n   three", "one\n  two\n three"),
+            ("one\n// c\n  {nope}\n  z\n   y", "one\nz\n y"),
+            ("one\n      a\n  {nope}\n      b", "one\n    a\n    b"),
+            ("one\n    a\n  {empty}\n  {nope}\n   b", "one\n  a\n\n b"),
+        ] {
+            for marker in ["* ", ". ", "t:: "] {
+                let html = crate::convert(&format!(
+                    ":attribute-missing: drop-line\n\n{marker}{text}\n"
+                ));
+                assert!(
+                    html.contains(&format!("<p>{expected}</p>")),
+                    "{marker}{text}\n{html}"
+                );
+            }
+        }
     }
 
     #[test]

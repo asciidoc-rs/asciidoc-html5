@@ -24,7 +24,7 @@ use asciidoc_parser::{
     Document, HasSpan, Parser, SafeMode,
 };
 
-use crate::{renderer::ruby_to_i, Options};
+use crate::{options::STANDALONE_ATTRIBUTES, renderer::ruby_to_i, Options};
 
 /// The attributes that shape the table of contents. The parser derives some of
 /// them from others, so a change to one is a change to all.
@@ -122,6 +122,16 @@ impl<'a> Attributes<'a> {
             Cow::Borrowed(InterpretedValue::Value(value)) => Some(Cow::Borrowed(value)),
             Cow::Owned(InterpretedValue::Value(value)) => Some(Cow::Owned(value)),
             _ => None,
+        }
+    }
+
+    /// The value of `name` if it is set, and an empty string if it is set
+    /// without a value. Asciidoctor makes no difference between the two.
+    pub(crate) fn text_if_set(&self, name: &str) -> Option<Cow<'_, str>> {
+        match self.value(name) {
+            Cow::Borrowed(InterpretedValue::Value(value)) => Some(Cow::Borrowed(value)),
+            Cow::Owned(InterpretedValue::Value(value)) => Some(Cow::Owned(value)),
+            value => value.is_set().then_some(Cow::Borrowed("")),
         }
     }
 
@@ -223,6 +233,9 @@ pub(crate) struct HeaderState<'a> {
     /// The offsets of the attribute entries that the parser refused with a
     /// warning, because the attribute cannot be set in the body.
     refused: HashSet<usize>,
+
+    /// Whether `options` only stand in for those of the document.
+    assumed: bool,
 }
 
 impl<'a> HeaderState<'a> {
@@ -236,32 +249,7 @@ impl<'a> HeaderState<'a> {
     /// not set, whose value at the end of the header is the one from the
     /// options.
     pub(crate) fn new(document: &'a Document, options: &'a Options) -> Self {
-        let mut state = Self::with_locks(document, options, |_| options.locked_names());
-        state.restore_empty_asset_uri_scheme();
-        state
-    }
-
-    /// Records that the header sets `asset-uri-scheme` without a value, which
-    /// Asciidoctor reads as an empty scheme.
-    ///
-    /// The parser reports the default, `https`, for such an entry, just as it
-    /// does when nothing sets the attribute. It also does so when the API locks
-    /// the attribute to `https`, so this needs the names that are locked.
-    fn restore_empty_asset_uri_scheme(&mut self) {
-        const NAME: &str = "asset-uri-scheme";
-
-        let last_entry = self
-            .document
-            .header()
-            .attributes()
-            .rfind(|entry| entry_name(entry) == NAME);
-
-        if last_entry.is_some_and(|entry| *entry.value() == InterpretedValue::Set)
-            && !self.attributes.is_locked(NAME)
-            && self.attributes.text(NAME).as_deref() == Some("https")
-        {
-            self.attributes.assign(NAME, InterpretedValue::Set);
-        }
+        Self::with_locks(document, options, false, |_| options.locked_names())
     }
 
     /// Like [`new`](Self::new), for a `document` that comes without its options.
@@ -271,7 +259,7 @@ impl<'a> HeaderState<'a> {
     /// What shows the lock is that the document does not end with the value
     /// that the last entry for the attribute assigns.
     pub(crate) fn without_options(document: &'a Document, assumed: &'a Options) -> Self {
-        Self::with_locks(document, assumed, |entries| {
+        Self::with_locks(document, assumed, true, |entries| {
             let end = Attributes::of(document);
             let last: HashMap<String, &Attribute<'_>> = entries
                 .iter()
@@ -286,10 +274,12 @@ impl<'a> HeaderState<'a> {
     }
 
     /// `locked_names` returns the names that the API locks, given the attribute
-    /// entries in the body.
+    /// entries in the body. `assumed` says whether `options` only stand in for
+    /// those of the document.
     fn with_locks(
         document: &'a Document,
         options: &'a Options,
+        assumed: bool,
         locked_names: impl FnOnce(&[&Attribute<'_>]) -> HashSet<String>,
     ) -> Self {
         let mut state = Self {
@@ -299,12 +289,15 @@ impl<'a> HeaderState<'a> {
             header: None,
             changed: HashSet::new(),
             refused: HashSet::new(),
+            assumed,
         };
 
         let mut entries = vec![];
         collect_entries(document.child_blocks(), &mut entries);
 
         state.attributes.locked = locked_names(&entries);
+        state.restore_empty_values();
+        state.restore_standalone_defaults();
 
         if entries.is_empty() {
             return state;
@@ -343,8 +336,67 @@ impl<'a> HeaderState<'a> {
             state.attributes.values.insert(name.to_string(), value);
         }
 
+        // Those values come from the parser again.
+        state.restore_empty_values();
+
         state.header = Some(header);
         state
+    }
+
+    /// Keeps the attributes empty that are set without a value, where the
+    /// parser reports a default value instead.
+    ///
+    /// The parser reports the same when the API locks the attribute to that
+    /// default, so this needs the options that the document was loaded with.
+    fn restore_empty_values(&mut self) {
+        if self.assumed {
+            return;
+        }
+
+        for name in ["asset-uri-scheme", "lang"] {
+            let empty = match self.header_entry(name) {
+                Some(entry) if !self.attributes.is_locked(name) => {
+                    *entry.value() == InterpretedValue::Set
+                }
+                _ => self.options.sets_empty(name),
+            };
+
+            if empty {
+                self.attributes
+                    .assign(name, InterpretedValue::Value(String::new()));
+            }
+        }
+    }
+
+    /// Gives a document that was loaded for embedded output, but is rendered as
+    /// a standalone one, the attributes that a standalone document starts with.
+    fn restore_standalone_defaults(&mut self) {
+        if !self.options.is_standalone() || !self.document.is_attribute_set("embedded") {
+            return;
+        }
+
+        for name in STANDALONE_ATTRIBUTES {
+            if !self.options.controls(name) && self.header_entry(name).is_none() {
+                self.attributes.assign(name, InterpretedValue::Set);
+            }
+        }
+    }
+
+    /// The last entry for the attribute `name` in the header.
+    fn header_entry(&self, name: &str) -> Option<&'a Attribute<'a>> {
+        self.document
+            .header()
+            .attributes()
+            .rfind(|entry| entry_name(entry) == name)
+    }
+
+    /// The id of the document, which is that of its title or else the value of
+    /// `css-signature`.
+    pub(crate) fn id(&self) -> Option<Cow<'_, str>> {
+        match self.document.header().id() {
+            Some(id) => Some(Cow::Borrowed(id)),
+            None => self.attributes.text_if_set("css-signature"),
+        }
     }
 
     /// Returns the name that the attribute entry `entry` in the body assigns,
@@ -358,10 +410,32 @@ impl<'a> HeaderState<'a> {
             .filter(|name| !self.attributes.is_restricted(name) && !self.attributes.is_locked(name))
     }
 
-    /// Whether to show the document title (see [`Document::show_title`]).
-    pub(crate) fn show_title(&self, default_shown: bool) -> bool {
-        self.document_for(&["notitle", "showtitle"])
-            .show_title(default_shown)
+    /// Whether to show the document title: whether the header leaves `notitle`
+    /// unset.
+    ///
+    /// The parser treats `showtitle` and `notitle` as opposites throughout. In
+    /// Asciidoctor, an entry for `showtitle` changes `notitle`, but not the
+    /// other way around, and the API pairs them only for embedded output.
+    pub(crate) fn show_title(&self) -> bool {
+        if self.assumed {
+            return self
+                .document_for(&["notitle", "showtitle"])
+                .show_title(self.options.is_standalone());
+        }
+
+        let (mut notitle, locked) = self.options.initial_notitle();
+        if !locked {
+            for entry in self.document.header().attributes() {
+                let set = entry.value().is_set();
+                match &*entry_name(entry) {
+                    "notitle" => notitle = set,
+                    "showtitle" => notitle = !set,
+                    _ => {}
+                }
+            }
+        }
+
+        !notitle
     }
 
     /// Where the document places its table of contents.
@@ -377,11 +451,11 @@ impl<'a> HeaderState<'a> {
     /// The docinfo content for `location` in the head or header, which
     /// Asciidoctor resolves before it converts the body.
     pub(crate) fn docinfo(&self, location: DocinfoLocation) -> &str {
-        // An attribute reference in the docinfo can name any attribute, so
-        // prefer what the header gives. It gives nothing if the options do not
-        // name the docinfo files that the document was loaded with.
+        // An attribute reference in the docinfo can name any attribute, so take
+        // what the header gives, unless the options do not name the docinfo
+        // files that the document was loaded with.
         match &self.header {
-            Some(header) if !header.docinfo(location).is_empty() => header.docinfo(location),
+            Some(header) if self.options.resolves_docinfo() => header.docinfo(location),
             _ => self.document_for(&DOCINFO_ATTRIBUTES).docinfo(location),
         }
     }
@@ -422,9 +496,10 @@ impl<'a> HeaderState<'a> {
         let document = parser.parse(&self.header_source());
         let content = document.docinfo(DocinfoLocation::Footer);
 
-        // As in `docinfo`, there may be no content because the options do not
-        // name the docinfo files.
-        if content.is_empty() && !discarded.iter().any(|n| DOCINFO_ATTRIBUTES.contains(n)) {
+        // As in `docinfo`, the options may not name the docinfo files.
+        if !self.options.resolves_docinfo()
+            && !discarded.iter().any(|n| DOCINFO_ATTRIBUTES.contains(n))
+        {
             return resolved;
         }
 

@@ -103,8 +103,8 @@ pub fn convert(source: &str) -> String {
 /// otherwise it is read from disk relative to the base directory (see
 /// [`Options::base_dir`]/[`Options::input_file`]) under the same safe-mode jail
 /// as `include::` targets. Without a base directory — the plain [`convert`]
-/// case — an embedded custom stylesheet has no source to read, so its block is
-/// omitted.
+/// case — an embedded custom stylesheet has no source to read, so its
+/// `<style>` element is empty.
 ///
 /// # Examples
 ///
@@ -273,10 +273,10 @@ pub fn convert_file<P: AsRef<Path>>(path: P) -> io::Result<String> {
 /// accepts and their override vs. soft-set precedence.
 ///
 /// The `path` is recorded as the primary document (see
-/// [`Options::input_file`]), so its top-level `include::` directives resolve
-/// against the file's own directory, and — unless the caller sets one with
-/// [`Options::base_dir`] — that directory becomes the base directory that
-/// anchors and (under a jailed safe mode) confines include resolution.
+/// [`Options::input_file`]), so — unless the caller sets one with
+/// [`Options::base_dir`] — the file's own directory becomes the base directory
+/// that anchors its `include::` directives and (under a jailed safe mode)
+/// confines include resolution.
 ///
 /// # Errors
 ///
@@ -367,7 +367,7 @@ pub fn load(source: &str) -> Document {
 /// (passing the same `options`) rather than [`convert_document`], which renders
 /// without them.
 pub fn load_with(source: &str, options: &Options) -> Document {
-    let mut parser = options.apply(Parser::default());
+    let mut parser = options.parser_for(source);
     parser.parse(source)
 }
 
@@ -433,7 +433,7 @@ pub fn load_with(source: &str, options: &Options) -> Document {
 /// [`HtmlInlineRenderer`]: asciidoc_parser::parser::HtmlInlineRenderer
 /// [`InlineRenderer`]: asciidoc_parser::parser::InlineRenderer
 pub fn load_deferred(source: &str, options: &Options) -> Document {
-    options.apply(Parser::default()).parse_deferred(source)
+    options.parser_for(source).parse_deferred(source)
 }
 
 /// Reads the AsciiDoc file at `path` and parses it into a [`Document`] — the
@@ -466,9 +466,8 @@ pub fn load_file<P: AsRef<Path>>(path: P) -> io::Result<Document> {
 ///
 /// This is the file-based counterpart to [`load_with`] and the parse-only
 /// counterpart to [`convert_file_with`]. Like [`convert_file_with`], it records
-/// `path` as the primary document (see [`Options::input_file`]), so the file's
-/// top-level `include::` directives resolve against its own directory and —
-/// absent an explicit [`base_dir`](Options::base_dir) — that directory anchors
+/// `path` as the primary document (see [`Options::input_file`]), so — absent an
+/// explicit [`base_dir`](Options::base_dir) — the file's own directory anchors
 /// and (under a jailed safe mode) confines include and docinfo resolution.
 ///
 /// # Errors
@@ -574,6 +573,11 @@ pub fn convert_document(document: &Document) -> String {
 /// custom stylesheet exactly as [`convert_with`] does — see that function for
 /// how the stylesheet's CSS is resolved. It does not emit the `copycss`
 /// companion file; for that, render with [`convert_document_with_writer`].
+///
+/// Pass the options that `document` was loaded with. If only the output mode
+/// differs, the page still has the default stylesheet and title, but the
+/// content of `document` stays as it was parsed: `ifdef::embedded[]` sees the
+/// mode at load time.
 pub fn convert_document_with(document: &Document, options: &Options) -> String {
     render(&HeaderState::new(document, options), options)
 }
@@ -839,7 +843,7 @@ mod writer_tests {
         let dir = std::env::temp_dir().join(format!("adoc-lib-abscss-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("create dir");
         std::fs::write(dir.join("main.adoc"), "= Doc\n\nBody.").expect("write adoc");
-        let sheet = dir.canonicalize().expect("canonicalize").join("theme.css");
+        let sheet = dir.join("theme.css");
         std::fs::write(&sheet, "body { color: teal; }").expect("write css");
 
         for mode in [SafeMode::Unsafe, SafeMode::Safe, SafeMode::Server] {
@@ -1037,9 +1041,6 @@ mod load_tests {
         let file = dir.join("guide.adoc");
         std::fs::write(&file, "= Doc\n\nBody.").expect("write file");
 
-        let canonical_file = file.canonicalize().expect("canonicalize file");
-        let canonical_dir = dir.canonicalize().expect("canonicalize dir");
-
         // Below `Server`, `docfile`/`docdir` are the absolute path and
         // directory, matching Asciidoctor's `load_file` under `safe:
         // :safe`.
@@ -1047,11 +1048,11 @@ mod load_tests {
             .expect("load_file_with");
         assert_eq!(
             doc.attribute_value("docfile"),
-            InterpretedValue::Value(canonical_file.to_string_lossy().into_owned())
+            InterpretedValue::Value(file.to_string_lossy().into_owned())
         );
         assert_eq!(
             doc.attribute_value("docdir"),
-            InterpretedValue::Value(canonical_dir.to_string_lossy().into_owned())
+            InterpretedValue::Value(dir.to_string_lossy().into_owned())
         );
         assert_eq!(
             doc.attribute_value("docname"),
