@@ -273,10 +273,10 @@ pub fn convert_file<P: AsRef<Path>>(path: P) -> io::Result<String> {
 /// accepts and their override vs. soft-set precedence.
 ///
 /// The `path` is recorded as the primary document (see
-/// [`Options::input_file`]), so its top-level `include::` directives resolve
-/// against the file's own directory, and — unless the caller sets one with
-/// [`Options::base_dir`] — that directory becomes the base directory that
-/// anchors and (under a jailed safe mode) confines include resolution.
+/// [`Options::input_file`]), so — unless the caller sets one with
+/// [`Options::base_dir`] — the file's own directory becomes the base directory
+/// that anchors its `include::` directives and (under a jailed safe mode)
+/// confines include resolution.
 ///
 /// # Errors
 ///
@@ -466,9 +466,8 @@ pub fn load_file<P: AsRef<Path>>(path: P) -> io::Result<Document> {
 ///
 /// This is the file-based counterpart to [`load_with`] and the parse-only
 /// counterpart to [`convert_file_with`]. Like [`convert_file_with`], it records
-/// `path` as the primary document (see [`Options::input_file`]), so the file's
-/// top-level `include::` directives resolve against its own directory and —
-/// absent an explicit [`base_dir`](Options::base_dir) — that directory anchors
+/// `path` as the primary document (see [`Options::input_file`]), so — absent an
+/// explicit [`base_dir`](Options::base_dir) — the file's own directory anchors
 /// and (under a jailed safe mode) confines include and docinfo resolution.
 ///
 /// # Errors

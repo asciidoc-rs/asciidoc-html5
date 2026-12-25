@@ -32,10 +32,12 @@ stylesheet.
 
 `-B`, `--base-dir=DIR`::
 Set the base directory that filesystem-relative resources resolve against.
-Today that means `include::` targets: a relative include resolves against the
-including file's directory, and under the `safe` and `server` safe modes reads
-may not climb above the base directory. Under `unsafe` there is no such
-restriction, and under `secure` includes become links that are never read.
+Those are `include::` targets, a custom stylesheet, docinfo files, inline SVGs,
+and data-URI images. An `include::` target in the input file resolves against the
+base directory even if the file is in another directory; a target in an included
+file resolves against that file's directory. Under the `safe` and `server` safe
+modes reads may not climb above the base directory. Under `unsafe` there is no
+such restriction, and under `secure` includes become links that are never read.
 +
  $ adoc -B ./book -S safe book/index.adoc
 

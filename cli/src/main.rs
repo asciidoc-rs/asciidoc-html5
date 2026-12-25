@@ -151,10 +151,12 @@ Repeat -a to set several attributes."
         long = "base-dir",
         value_name = "DIR",
         long_help = "Set the base directory, the way Asciidoctor's -B option does.\n\n\
-The base directory is where filesystem-relative resources are resolved from. \
-Today that means `include::` targets: a relative include resolves against the \
-including file's directory, and under the `safe` and `server` safe modes reads \
-may not climb above the base directory (a target that tries is recovered back \
+The base directory is where filesystem-relative resources are resolved from: \
+`include::` targets, a custom stylesheet, docinfo files, inline SVGs, and data-URI \
+images. An `include::` target in the input file resolves against the base directory \
+even if the file is in another directory; a target in an included file resolves \
+against that file's directory. Under the `safe` and `server` safe modes reads may \
+not climb above the base directory (a target that tries is recovered back \
 inside). Under `unsafe` there is no such restriction; under `secure` includes \
 become links and are never read.\n\n\
 When omitted, the base directory is the directory containing the input file, or \
@@ -1502,8 +1504,8 @@ fn output_dir(path: &Path) -> PathBuf {
 /// input fallback yields to an explicit `-a docdir=…`, which Asciidoctor treats
 /// as a second way to anchor a piped document's relative includes and which the
 /// library honors on its own; forcing the current directory here would mask it.
-/// In every case the input file (when there is one) is recorded so its
-/// top-level `include::` directives resolve against its own directory.
+/// In every case the input file (when there is one) is recorded, which names
+/// the document.
 ///
 /// # Errors
 ///

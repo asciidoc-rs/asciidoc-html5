@@ -193,10 +193,12 @@ fn base_dir_sets_the_include_jail() {
 
 `-B`, `--base-dir=DIR`::
 Set the base directory that filesystem-relative resources resolve against.
-Today that means `include::` targets: a relative include resolves against the
-including file's directory, and under the `safe` and `server` safe modes reads
-may not climb above the base directory. Under `unsafe` there is no such
-restriction, and under `secure` includes become links that are never read.
+Those are `include::` targets, a custom stylesheet, docinfo files, inline SVGs,
+and data-URI images. An `include::` target in the input file resolves against the
+base directory even if the file is in another directory; a target in an included
+file resolves against that file's directory. Under the `safe` and `server` safe
+modes reads may not climb above the base directory. Under `unsafe` there is no
+such restriction, and under `secure` includes become links that are never read.
 +
  $ adoc -B ./book -S safe book/index.adoc
 
@@ -218,7 +220,7 @@ the current directory when the document is read from standard input.
 
     // A document in `base/` that includes `../note.adoc` reaches above its own
     // directory. Under `safe` with the default base directory it is blocked;
-    // pointing `-B` at the parent widens the jail so the include resolves.
+    // pointing `-B` at the parent moves the jail so the include resolves.
     let project = TempProject::new("base-dir");
     project.write("base/index.adoc", "= Book\n\ninclude::../note.adoc[]\n");
     project.write("note.adoc", "Shared note text.\n");
@@ -229,6 +231,18 @@ the current directory when the document is read from standard input.
     let parent = project.dir.to_str().expect("path is UTF-8").to_owned();
     let allowed = project.run(&["-S", "safe", "-B", &parent], "base/index.adoc");
     assert!(allowed.contains("Shared note text."));
+
+    // The input file's includes resolve against `-B`, not beside the file.
+    project.write("base/part.adoc", "Beside the input.\n");
+    project.write("other/part.adoc", "In the base directory.\n");
+    project.write("base/index.adoc", "= Book\n\ninclude::part.adoc[]\n");
+    let other = project.dir.join("other");
+    for mode in ["unsafe", "safe"] {
+        let args = ["-S", mode, "-B", other.to_str().expect("path is UTF-8")];
+        let html = project.run(&args, "base/index.adoc");
+        assert!(html.contains("In the base directory."), "{html}");
+        assert!(!html.contains("Beside the input."), "{html}");
+    }
 }
 
 non_normative!(

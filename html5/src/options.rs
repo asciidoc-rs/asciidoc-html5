@@ -487,7 +487,9 @@ impl Options {
     /// against — Asciidoctor's `-B`/`--base-dir` (the `base_dir` API option).
     ///
     /// Such resources are `include::` directives and docinfo files. The base
-    /// directory anchors relative include targets and docinfo file lookups and,
+    /// directory anchors docinfo file lookups and the relative include targets
+    /// of the primary document, wherever that document is (a target in an
+    /// included file is relative to that file), and,
     /// under the `safe` and `server` [safe modes](SafeMode), is the boundary
     /// those reads may not cross: a target (or a `docinfodir`) that tries to
     /// climb above it is recovered back inside, matching Asciidoctor. Under
@@ -510,12 +512,11 @@ impl Options {
     ///
     /// This names the document in diagnostics and in the text that replaces an
     /// unresolved `include::` directive (by its base name only, so that neither
-    /// depends on where the file is), anchors the resolution of its top-level
-    /// `include::` directives (a relative include target resolves
-    /// against this file's directory), and provides the `docname` from which
+    /// depends on where the file is), and provides the `docname` from which
     /// *private* docinfo file names are built (`<docname>-docinfo.html`, …).
-    /// When [`base_dir`](Self::base_dir) is unset, this file's directory also
-    /// becomes the base directory.
+    /// When [`base_dir`](Self::base_dir) is unset, this file's directory
+    /// becomes the base directory, against which its `include::` directives
+    /// resolve.
     ///
     /// The path is made absolute without resolving symbolic links, so a link
     /// is treated as a file in its own right: `docname`, `docfile`, and
@@ -1019,8 +1020,9 @@ impl Options {
         }
 
         // `docdir` is the source document's directory. Under concealment it is
-        // emptied; otherwise it is a caller-supplied `docdir`, the base
-        // directory, or — failing both — the current directory (Asciidoctor's
+        // emptied; otherwise it is the base directory (which defaults to the
+        // directory of the primary file), a caller-supplied `docdir` as given,
+        // or — failing both — the current directory (Asciidoctor's
         // `Dir.pwd` fallback for string input). It is always set, so `{docdir}`
         // resolves to the empty string under `Server`/`Secure` rather than
         // being left unresolved.
@@ -1028,6 +1030,7 @@ impl Options {
             String::new()
         } else {
             self.last_value("docdir")
+                .filter(|_| self.base_dir.is_none() && self.primary_file.is_none())
                 .map(str::to_owned)
                 .unwrap_or_else(|| {
                     self.effective_base_dir()
@@ -1126,13 +1129,8 @@ impl Options {
                 parser = parser.with_include_file_handler(DynIncludeFileHandler(handler.clone()));
             }
             (None, Some(base)) => {
-                let mut handler = FsIncludeFileHandler::new(base.clone(), mode);
-                if let Some(primary) = &self.primary_file {
-                    if let Some(dir) = absolute(primary).parent() {
-                        handler = handler.with_document_dir(dir);
-                    }
-                }
-                parser = parser.with_include_file_handler(handler);
+                parser =
+                    parser.with_include_file_handler(FsIncludeFileHandler::new(base.clone(), mode));
             }
             (None, None) => {}
         }
@@ -1205,10 +1203,10 @@ impl Options {
     /// `docdir`, and no primary file).
     ///
     /// An explicit [`base_dir`](Self::base_dir) (Asciidoctor's `-B`) wins;
-    /// failing that, a caller-supplied `docdir` attribute (Asciidoctor's
-    /// `-a docdir=…`) seeds the base directory, so a piped or string document
-    /// with no file on disk can still resolve relative `include::` targets;
-    /// failing both, the primary file's directory is used. The result
+    /// failing that, the primary file's directory is used; failing both, a
+    /// caller-supplied `docdir` attribute (Asciidoctor's `-a docdir=…`) seeds
+    /// the base directory, so a piped or string document with no file on disk
+    /// can still resolve relative `include::` targets. The result
     /// is absolute, but keeps any symbolic links as given, like Asciidoctor's:
     /// it is what `{docdir}` reports and what paths resolve against. Whether a
     /// read stays inside it is checked against its real location, when the read
@@ -1222,17 +1220,23 @@ impl Options {
             return Some(absolute(base));
         }
 
-        // With no explicit base directory, an explicitly set `docdir` attribute
+        // The document's own directory outranks a `docdir` attribute, which
+        // Asciidoctor overwrites when it loads a file.
+        if let Some(dir) = self
+            .primary_file
+            .as_deref()
+            .and_then(|primary| absolute(primary).parent().map(Path::to_path_buf))
+        {
+            return Some(dir);
+        }
+
+        // With neither, an explicitly set `docdir` attribute
         // stands in for it — the same attribute this crate otherwise *derives*
         // from the base directory. This closes Asciidoctor's second route for
         // fixing include resolution when piping (`-a docdir=/abs/dir`), which
         // Asciidoctor treats as equivalent to `-B /abs/dir`.
-        if let Some(docdir) = self.last_value("docdir") {
-            return Some(absolute(Path::new(docdir)));
-        }
-
-        let primary = self.primary_file.as_deref()?;
-        absolute(primary).parent().map(Path::to_path_buf)
+        self.last_value("docdir")
+            .map(|docdir| absolute(Path::new(docdir)))
     }
 
     /// Whether any recorded directive names `name` (already lowercased). Used
@@ -2423,6 +2427,30 @@ mod tests {
 
         assert!(html.contains("From base directory."), "{html}");
         assert!(!html.contains("From docdir."), "{html}");
+    }
+
+    // Asciidoctor replaces a `docdir` attribute with the base directory if one
+    // is given, or else with the directory of the input file.
+    #[test]
+    fn a_base_dir_or_input_file_outranks_a_docdir_attribute() {
+        let (dir, file) = docpath_scratch("docdir-rank");
+        let options = Options::new()
+            .safe_mode(SafeMode::Safe)
+            .attribute("docdir", "/elsewhere")
+            .input_file(file);
+
+        for (options, expected) in [
+            (options.clone(), dir.clone()),
+            (options.base_dir(dir.join("base")), dir.join("base")),
+        ] {
+            assert_eq!(options.effective_base_dir(), Some(expected.clone()));
+            let html = convert_with("{docdir}", &options);
+            assert!(
+                html.contains(&format!("<p>{}</p>", expected.display())),
+                "{html}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
