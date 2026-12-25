@@ -17,4 +17,9 @@ asciidoc-html5 = { path = "../html5", version = "=0.5.0" }
 asciidoc-parser.workspace = true
 clap = { version = "4.5", features = ["derive"] }
 glob = "0.3.2"
-jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
+jiff = { version = "1.1.1", default-features = false, features = [
+  "std",
+  "tz-system",
+  "tzdb-zoneinfo",
+  "tzdb-bundle-platform",
+] }
