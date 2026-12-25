@@ -734,13 +734,20 @@ fn exit_status_matches_asciidoctor() {
 fn dates_are_in_the_local_time_zone() {
     use std::time::{Duration, UNIX_EPOCH};
 
-    let input = std::env::temp_dir().join(format!("adoc-cli-zone-{}.adoc", std::process::id()));
+    // Use a new directory in Cargo's own `target` directory, which other users
+    // can't write to, rather than a predictable path in the shared one.
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("adoc-cli-zone-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir(&dir).expect("create a new directory");
+    let input = dir.join("input.adoc");
+    fs::write(&input, "= T\n\n{docdatetime}, {localtime}").expect("write temp input");
+
     let run = |modified: u64, epoch: &str| {
-        let file = fs::File::create(&input).expect("create temp input");
-        (&file)
-            .write_all(b"= T\n\n{docdatetime}, {localtime}")
-            .expect("write temp input");
-        file.set_modified(UNIX_EPOCH + Duration::from_secs(modified))
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&input)
+            .and_then(|file| file.set_modified(UNIX_EPOCH + Duration::from_secs(modified)))
             .expect("set the modification time");
         let output = Command::new(env!("CARGO_BIN_EXE_adoc"))
             .args(["-o", "-"])
@@ -756,7 +763,7 @@ fn dates_are_in_the_local_time_zone() {
     let winter = run(1_772_332_200, "");
     let summer = run(1_782_873_000, "");
     let pinned = run(1_782_873_000, "1772332200");
-    let _ = fs::remove_file(&input);
+    let _ = fs::remove_dir_all(&dir);
 
     assert!(
         winter.contains("<p>2026-02-28 18:30:00 -0800, "),
