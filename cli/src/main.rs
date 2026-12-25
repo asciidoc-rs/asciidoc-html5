@@ -25,11 +25,11 @@ use asciidoc_parser::{
     parser::SourceLine,
     warnings::{Warning, WarningKind, WarningSeverity},
 };
-use chrono::{Datelike, Local, Offset, TimeZone, Timelike};
 use clap::{
     builder::{OsStringValueParser, TypedValueParser},
     ArgMatches, Args, CommandFactory, FromArgMatches, Parser,
 };
+use jiff::{tz::TimeZone, Timestamp};
 
 /// Convert an AsciiDoc document to HTML5.
 #[derive(Debug, Parser)]
@@ -890,8 +890,10 @@ fn convert_source(
     // attributes follow the current time. Skipped when a `SOURCE_DATE_EPOCH`
     // already pinned the clock (it takes precedence).
     if seed_clock {
-        options =
-            options.reference_time(reference_time_in(&Local, unix_seconds(SystemTime::now())));
+        options = options.reference_time(reference_time_in(
+            TimeZone::system(),
+            unix_seconds(SystemTime::now()),
+        ));
         if let Some(mtime) = input.and_then(input_file_mtime) {
             options = options.input_mtime(mtime);
         }
@@ -1864,7 +1866,10 @@ fn source_date_epoch_error(value: &str) -> io::Error {
 fn input_file_mtime(path: &Path) -> Option<ReferenceTime> {
     let modified = fs::metadata(path).ok()?.modified().ok()?;
 
-    Some(reference_time_in(&Local, unix_seconds(modified)))
+    Some(reference_time_in(
+        TimeZone::system(),
+        unix_seconds(modified),
+    ))
 }
 
 /// The instant `seconds` after the Unix epoch in `zone`, with the UTC offset
@@ -1872,20 +1877,21 @@ fn input_file_mtime(path: &Path) -> Option<ReferenceTime> {
 ///
 /// The library and `asciidoc-parser` have no time zone data, so they read the
 /// clock as UTC. The CLI resolves the zone for them.
-fn reference_time_in<Tz: TimeZone>(zone: &Tz, seconds: i64) -> ReferenceTime {
-    let Some(local) = zone.timestamp_opt(seconds, 0).single() else {
-        // The year is out of the range that `chrono` supports.
+fn reference_time_in(zone: TimeZone, seconds: i64) -> ReferenceTime {
+    let Ok(timestamp) = Timestamp::from_second(seconds) else {
+        // The year is out of the range that `jiff` supports.
         return ReferenceTime::from_unix_timestamp(seconds);
     };
 
+    let local = timestamp.to_zoned_datetime(zone);
     ReferenceTime::from_local(
         local.year().into(),
-        local.month(),
-        local.day(),
-        local.hour(),
-        local.minute(),
-        local.second(),
-        local.offset().fix().local_minus_utc(),
+        local.month() as u32,
+        local.day() as u32,
+        local.hour() as u32,
+        local.minute() as u32,
+        local.second() as u32,
+        local.offset().seconds(),
     )
 }
 

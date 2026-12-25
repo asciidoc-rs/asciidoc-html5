@@ -22,11 +22,9 @@ wildcards = "deny"
 
 # `winapi-util` (via `walkdir`, used only by the internal `sdd` tool) caps
 # `windows-sys` at 0.61, while `clap`'s dependencies accept newer versions.
-# `chrono` still requires `windows-link` 0.2 as well. Remove each entry once
-# nothing needs it.
+# Remove these entries once `winapi-util` raises its cap.
 skip = [
-  { crate = "windows-link@0.2", reason = "required by windows-sys 0.61 and chrono" },
-  { crate = "syn@2", reason = "listed by iana-time-zone (via chrono) for Windows, where chrono does not use it, so it is never built" },
+  { crate = "windows-link@0.2", reason = "required by windows-sys 0.61" },
   { crate = "windows-sys@0.61", reason = "winapi-util does not accept newer versions yet" },
 ]
 

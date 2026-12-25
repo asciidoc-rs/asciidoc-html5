@@ -729,9 +729,7 @@ fn exit_status_matches_asciidoctor() {
 }
 
 /// Dates and times are in the local time zone, with the offset in effect at
-/// that time, unless `SOURCE_DATE_EPOCH` is set. (On Windows, the zone cannot
-/// be chosen with an environment variable.)
-#[cfg(unix)]
+/// that time, unless `SOURCE_DATE_EPOCH` is set.
 #[test]
 fn dates_are_in_the_local_time_zone() {
     use std::time::{Duration, UNIX_EPOCH};
