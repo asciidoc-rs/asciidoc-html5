@@ -1,6 +1,9 @@
 use clap::Parser as _;
 
-use crate::{check_backend, check_doctype, run_with_input, tests::sdd::*, Cli};
+use crate::{
+    check_backend, check_doctype, run_with_input, run_with_streams, tests::sdd::*, Cli,
+    TEST_STDIN_NOT_A_TERMINAL,
+};
 
 track_file!("docs/modules/cli/pages/options.adoc");
 
@@ -144,7 +147,9 @@ fn the_doctype_option_accepts_only_article() {
 Likewise, `adoc` accepts `-d` (`--doctype`). Because it models only the `article`
 doctype, the sole accepted value is `article` — like `asciidoctor -d article`, it
 is a no-op — while the other doctypes Asciidoctor defines, `book`, `manpage`, and
-`inline`, exit with an error instead of being silently ignored.
+`inline`, exit with an error instead of being silently ignored. A document or an `-a`
+option that sets the `doctype` attribute to one of them converts as an `article`,
+with a warning.
 
 "#
     );
@@ -160,6 +165,22 @@ is a no-op — while the other doctypes Asciidoctor defines, `book`, `manpage`, 
             check_doctype(&Cli::parse_from(["adoc", "-d", doctype, "doc.adoc"])).is_err(),
             "-d {doctype} is rejected"
         );
+
+        // As an attribute, it is a warning.
+        let attribute = format!("doctype={doctype}");
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        run_with_streams(
+            &Cli::parse_from(["adoc", "-a", &attribute]),
+            TEST_STDIN_NOT_A_TERMINAL,
+            &mut &b"text\n"[..],
+            &mut stdout,
+            &mut stderr,
+        )
+        .expect("the conversion succeeds");
+        let stdout = String::from_utf8(stdout).expect("output is UTF-8");
+        assert!(stdout.contains("<body class=\"article\">"));
+        let stderr = String::from_utf8(stderr).expect("messages are UTF-8");
+        assert!(stderr.starts_with("adoc: WARNING: <stdin>: unsupported doctype"));
     }
 }
 

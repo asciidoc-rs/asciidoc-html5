@@ -344,6 +344,27 @@ fn is_unsubstituted_author_entry(header: &Header<'_>) -> bool {
         .is_some_and(|rest| rest.is_empty() || (rest.starts_with('<') && rest.ends_with('>')))
 }
 
+/// The content of the `<title>` element for a document without a title: that of
+/// its first section or, failing that, the value of `untitled-label`.
+fn fallback_title(document: &Document, attributes: &Attributes<'_>) -> String {
+    let section = document.child_blocks().find_map(|block| match block {
+        Block::Section(section) if section.section_type() != SectionType::Discrete => {
+            Some(section.section_title())
+        }
+        _ => None,
+    });
+
+    match section {
+        Some(title) if title.contains('<') => strip_tags(title)
+            .split(' ')
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>()
+            .join(" "),
+        Some(title) => title.to_string(),
+        None => attribute_str(attributes, "untitled-label").unwrap_or_default(),
+    }
+}
+
 /// Reads a document attribute as an explicit string value, if it has one.
 /// `Set`/`Unset`/absent all yield `None` (use [`Attributes::is_set`] for
 /// booleans).
@@ -625,96 +646,80 @@ pub(crate) fn stylesheet_disabled(attributes: &Attributes<'_>) -> bool {
 }
 
 /// Computes the web path Asciidoctor's `html5` backend uses when linking to a
-/// custom stylesheet — a minimal port of its `normalize_web_path(stylesheet,
+/// custom stylesheet: a port of its `normalize_web_path(stylesheet,
 /// stylesdir)`.
 ///
-/// A URI (`file:///…`, `https://…`, `data:…`, …), an absolute path, or a
-/// protocol-relative `//host/…` reference is complete already and is returned
-/// unchanged. Otherwise the stylesheet is treated as relative to `stylesdir`:
-/// the two are joined, `.` and `..` segments are collapsed, and a relative
-/// result is prefixed with `./`, so a bare `custom.css` becomes `./custom.css`
-/// and `custom.css` under `stylesdir=css` becomes `./css/custom.css`.
+/// A URI (`file:///…`, `https://…`, `data:…`, …) is complete already, so only
+/// its spaces are encoded. Anything else resolves as [`web_path`] does.
 pub(crate) fn normalize_web_path(stylesheet: &str, stylesdir: &str) -> String {
-    // A URI is emitted verbatim (Asciidoctor's `preserve_uri_target`).
     if looks_like_uri(stylesheet) {
-        return stylesheet.to_string();
+        return stylesheet.replace(' ', "%20");
     }
 
-    // Posixify (Asciidoctor works in forward-slash web paths) and join with the
-    // styles directory, unless the stylesheet is itself an absolute path —
-    // which ignores `stylesdir`, matching Asciidoctor's web-root check. A
-    // trailing separator on `stylesdir` is dropped so the join never
-    // doubles the `/`.
-    let sheet = stylesheet.replace('\\', "/");
-    let dir = stylesdir.replace('\\', "/");
-
-    // A URI styles directory joins into a URI href
-    // (`https://cdn/css` + `asciidoctor.css` -> `https://cdn/css/asciidoctor.css`)
-    // and is returned as-is rather than run through `web_normalize`, which
-    // would collapse the `//` in the scheme into `./https:/…`. This mirrors
-    // Asciidoctor's `web_path`, which lifts the URI prefix off before
-    // normalizing and restores it after. The resulting non-`./` path is also
-    // what makes `copycss` skip it — a URI stylesheet has no local file to
-    // copy, matching Asciidoctor's URI-`stylesdir` gate. A relative
-    // `stylesheet` joins under the URI; an absolute one still ignores
-    // `stylesdir` (handled below).
-    if !dir.is_empty() && !sheet.starts_with('/') && looks_like_uri(&dir) {
-        return format!("{}/{sheet}", dir.trim_end_matches('/'));
-    }
-
-    let joined = if dir.is_empty() || sheet.starts_with('/') {
-        sheet
-    } else {
-        format!("{}/{}", dir.trim_end_matches('/'), sheet)
-    };
-
-    web_normalize(&joined)
+    web_path(stylesheet, stylesdir)
 }
 
-/// Collapses `.`/`..` segments in a posix `path` and prefixes a plain relative
-/// result with `./`, following Asciidoctor's `PathResolver#web_path`.
-fn web_normalize(path: &str) -> String {
-    let (root, rest) = if let Some(rest) = path.strip_prefix("//") {
-        // A leading `//` is a protocol-relative (or UNC) authority; Asciidoctor
-        // preserves it rather than collapsing it to a single `/`.
-        ("//", rest)
-    } else if let Some(rest) = path.strip_prefix('/') {
+/// A port of Asciidoctor's `PathResolver#web_path`: `target` relative to the
+/// directory `start`.
+///
+/// A `target` that starts with a slash ignores `start`. `.` segments are
+/// dropped, `..` segments are resolved as far as possible, and spaces are
+/// encoded. A result has a leading `./` only if the joined path has one, which
+/// it does for the default `stylesdir` of `.`. Repeated slashes stay, so a
+/// protocol-relative `//host/…` does too.
+///
+/// Backslashes count as slashes on every platform (in Asciidoctor, only on
+/// Windows), so that the result does not depend on it.
+fn web_path(target: &str, start: &str) -> String {
+    let target = target.replace('\\', "/");
+    let start = start.replace('\\', "/");
+
+    let joined = if start.is_empty() || target.starts_with('/') {
+        target
+    } else if start.ends_with('/') {
+        format!("{start}{target}")
+    } else {
+        format!("{start}/{target}")
+    };
+
+    // The scheme of a URI, with the slashes after it, is not part of the path.
+    // A `target` that is absolute by itself has none, as it starts with a
+    // slash.
+    let uri_prefix_len = if looks_like_uri(&joined) {
+        let scheme_end = joined.find(':').map_or(0, |colon| colon + 1);
+        let slashes = joined[scheme_end..]
+            .bytes()
+            .take(2)
+            .take_while(|byte| *byte == b'/')
+            .count();
+        scheme_end + slashes
+    } else {
+        0
+    };
+    let (uri_prefix, path) = joined.split_at(uri_prefix_len);
+
+    let (root, rest) = if let Some(rest) = path.strip_prefix('/') {
         ("/", rest)
     } else if let Some(rest) = path.strip_prefix("./") {
         ("./", rest)
     } else {
-        ("./", path)
+        ("", path)
     };
 
     let mut segments: Vec<&str> = Vec::new();
-    for segment in rest.split('/') {
-        match segment {
-            "" | "." => {}
-            ".." => match segments.last() {
-                // Pop the previous real segment.
-                Some(&last) if last != ".." => {
-                    segments.pop();
-                }
-
-                // A leading `..` at the web root has nowhere to go; drop it.
-                // Below the root, it is kept as a relative step.
-                _ if root == "/" => {}
-                _ => segments.push(".."),
-            },
-            other => segments.push(other),
+    for segment in rest.trim_end_matches('/').split('/') {
+        match (segment, segments.last()) {
+            (".", _) => {}
+            ("..", None) if root == "/" => {}
+            ("..", None | Some(&"..")) => segments.push(segment),
+            ("..", Some(_)) => {
+                segments.pop();
+            }
+            _ => segments.push(segment),
         }
     }
 
-    // The `./` prefix marks a path that stays at or below the current
-    // directory. A relative result that already climbs (`../…`) is a
-    // complete reference on its own, so it keeps no `./`, matching
-    // Asciidoctor.
-    let prefix = if root == "./" && segments.first() == Some(&"..") {
-        ""
-    } else {
-        root
-    };
-    format!("{prefix}{}", segments.join("/"))
+    format!("{uri_prefix}{root}{}", segments.join("/")).replace(' ', "%20")
 }
 
 /// Whether `value` looks like a URI, mirroring Asciidoctor's `UriSniffRx`: a
@@ -1919,26 +1924,28 @@ impl<'a> Renderer<'a> {
         // resolved document attributes, defaulting to Asciidoctor's `en` /
         // `article`. The footer's "Last updated" timestamp still needs a
         // docdatetime the caller supplies, so it stays deferred.
-        let doctitle_sanitized = document.doctitle_sanitized();
-        let lang = attribute_str(attributes, "lang").unwrap_or_else(|| "en".to_string());
+        let lang = if attributes.is_set("nolang") {
+            String::new()
+        } else {
+            let lang = attributes.text_if_set("lang");
+            let lang = escape_attribute(lang.as_deref().unwrap_or("en"));
+            format!(" lang=\"{lang}\"")
+        };
         let doctype = attribute_str(attributes, "doctype").unwrap_or_else(|| "article".to_string());
 
         self.line("<!DOCTYPE html>");
-        self.line(&format!("<html lang=\"{}\">", escape_attribute(&lang)));
+        self.line(&format!("<html{lang}>"));
         self.line("<head>");
         self.line("<meta charset=\"UTF-8\">");
         self.line("<meta http-equiv=\"X-UA-Compatible\" content=\"IE=edge\">");
         self.line("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">");
 
-        // The `generator` meta names the tool and its version, which changes
-        // from build to build; `reproducible` suppresses it (matching
-        // Asciidoctor) so reproducible builds emit byte-identical output.
-        if !attributes.is_set("reproducible") {
-            self.line(&format!(
-                "<meta name=\"generator\" content=\"asciidoc-html5 {}\">",
-                env!("CARGO_PKG_VERSION")
-            ));
-        }
+        // As in Asciidoctor, `reproducible` does not affect this: the same
+        // version writes the same element.
+        self.line(&format!(
+            "<meta name=\"generator\" content=\"asciidoc-html5 {}\">",
+            env!("CARGO_PKG_VERSION")
+        ));
 
         // Document metadata, matching Asciidoctor's `<head>` order: `app-name`
         // (as `application-name`), then `description` and `keywords`, the
@@ -1961,22 +1968,9 @@ impl<'a> Renderer<'a> {
         // access, not HTML output — so this is deliberate hardening rather than
         // a closed security boundary, and a documented, intentional divergence
         // from the parity oracle (see `html5/ARCHITECTURE.md`).
-        if let Some(app_name) = attribute_str(attributes, "app-name") {
-            let app_name = escape_quote(&app_name);
-            self.line(&format!(
-                "<meta name=\"application-name\" content=\"{app_name}\">"
-            ));
-        }
-        if let Some(description) = attribute_str(attributes, "description") {
-            let description = escape_quote(&description);
-            self.line(&format!(
-                "<meta name=\"description\" content=\"{description}\">"
-            ));
-        }
-        if let Some(keywords) = attribute_str(attributes, "keywords") {
-            let keywords = escape_quote(&keywords);
-            self.line(&format!("<meta name=\"keywords\" content=\"{keywords}\">"));
-        }
+        self.meta(attributes, "app-name", "application-name");
+        self.meta(attributes, "description", "description");
+        self.meta(attributes, "keywords", "keywords");
         if !document.authors().is_empty() {
             // Mirror Asciidoctor's `html5.rb`: take the names as the byline
             // shows them, then remove (rather than escape) any tags, which can
@@ -1987,12 +1981,7 @@ impl<'a> Renderer<'a> {
             let joined = escape_quote(&strip_tags(&joined));
             self.line(&format!("<meta name=\"author\" content=\"{joined}\">"));
         }
-        if let Some(copyright) = attribute_str(attributes, "copyright") {
-            let copyright = escape_quote(&copyright);
-            self.line(&format!(
-                "<meta name=\"copyright\" content=\"{copyright}\">"
-            ));
-        }
+        self.meta(attributes, "copyright", "copyright");
 
         // A `favicon` link sits right after the copyright meta and before the
         // `<title>`, matching Asciidoctor's placement. An unset `favicon`
@@ -2017,10 +2006,13 @@ impl<'a> Renderer<'a> {
         // doctitle — header substitutions applied (special characters escaped)
         // and any rendered markup (`*bold*`, an inline image) stripped down to
         // plain text — matching Asciidoctor's `Document#doctitle(sanitize:
-        // true)`. The <h1> doctitle below keeps the unsanitized form.
-        if let Some(title) = &doctitle_sanitized {
-            self.line(&format!("<title>{title}</title>"));
-        }
+        // true)`. The <h1> doctitle below keeps the unsanitized form. HTML
+        // requires the element, so a document without a title gets one from
+        // elsewhere.
+        let title = document
+            .doctitle_sanitized()
+            .unwrap_or_else(|| fallback_title(document, attributes));
+        self.line(&format!("<title>{title}</title>"));
 
         // Asciidoctor embeds its default stylesheet (and the web-font link it
         // relies on) into the `<head>` of a standalone document, right after
@@ -2044,16 +2036,14 @@ impl<'a> Renderer<'a> {
 
         self.line("</head>");
 
-        // An explicit id and/or role(s) on the document title (the `[#id.role]`
-        // shorthand, or the bracketed `[[id]]` anchor form, above the doctitle)
-        // move onto the standalone `<body>`: the id becomes `id="…"` and each
-        // role is appended to the doctype class, matching Asciidoctor's
-        // `<body id="idname" class="article rolename">`.
+        // The document's id (see [`HeaderState::id`]) and the role(s) on the
+        // document title (the `[#id.role]` shorthand, or the bracketed `[[id]]`
+        // anchor form, above the doctitle) move onto the standalone `<body>`:
+        // the id becomes `id="…"` and each role is appended to the doctype
+        // class, matching Asciidoctor's `<body id="idname" class="article
+        // rolename">`.
         let title = document.header();
-        let id_attr = title
-            .id()
-            .map(|id| format!(" id=\"{}\"", escape_attribute(id)))
-            .unwrap_or_default();
+        let id_attr = id_attribute(header.id().as_deref());
 
         let mut classes = doctype;
 
@@ -2130,7 +2120,7 @@ impl<'a> Renderer<'a> {
             // `version-label` intrinsic defaults to "Version"; a trailing
             // `<br>` separates it from the "Last updated" line that
             // may follow.
-            if let Some(revnumber) = attribute_str(&self.attributes, "revnumber") {
+            if let Some(revnumber) = self.attributes.text_if_set("revnumber") {
                 let version_label =
                     attribute_str(&self.attributes, "version-label").unwrap_or_default();
                 self.line(&format!("{version_label} {revnumber}<br>"));
@@ -2141,10 +2131,9 @@ impl<'a> Renderer<'a> {
             // and suppressed by `reproducible` so reproducible builds omit the
             // volatile timestamp.
             if !self.attributes.is_set("reproducible") {
-                if let (Some(label), Some(docdatetime)) = (
-                    attribute_str(&self.attributes, "last-update-label"),
-                    attribute_str(&self.attributes, "docdatetime"),
-                ) {
+                if let Some(label) = self.attributes.text_if_set("last-update-label") {
+                    let docdatetime =
+                        attribute_str(&self.attributes, "docdatetime").unwrap_or_default();
                     self.line(&format!("{label} {docdatetime}"));
                 }
             }
@@ -2172,6 +2161,16 @@ impl<'a> Renderer<'a> {
         self.line("</html>");
     }
 
+    /// Emits the `<meta>` element `element` with the value of the attribute
+    /// `name`, if that is set. As in Asciidoctor, an empty value gives an empty
+    /// `content`.
+    fn meta(&mut self, attributes: &Attributes<'_>, name: &str, element: &str) {
+        if let Some(value) = attributes.text_if_set(name) {
+            let value = escape_quote(&value);
+            self.line(&format!("<meta name=\"{element}\" content=\"{value}\">"));
+        }
+    }
+
     /// Emits embedded, body-only output: the converted document body with no
     /// shell, stylesheet, or header/footer frame.
     ///
@@ -2181,17 +2180,15 @@ impl<'a> Renderer<'a> {
     /// details, which an embedded document does not show. The body itself is
     /// not wrapped in `<div id="content">`.
     ///
-    /// The title toggle is resolved through [`Document::show_title`], which
-    /// defaults off for embedded output — the canonical resolution of the
-    /// linked `showtitle`/`notitle` pair, rather than a raw read of either
-    /// attribute (see its doc comment and asciidoc-rs/asciidoc-parser#1148).
+    /// The title is off by default (see [`HeaderState::show_title`]).
     fn embedded_document(&mut self, header: &'a HeaderState<'a>) {
         let document = header.document;
 
-        if header.show_title(false) {
-            if let Some(title) = document.doctitle() {
-                self.line(&format!("<h1>{title}</h1>"));
-            }
+        // As in the standalone header, this is the title of the document
+        // itself, which a `title` attribute does not change.
+        if let Some(title) = document.header().title().filter(|_| header.show_title()) {
+            let id = id_attribute(header.id().as_deref());
+            self.line(&format!("<h1{id}>{title}</h1>"));
         }
 
         // An `auto`/`left`/`right`/`top`/`bottom` TOC leads the embedded body,
@@ -2303,33 +2300,36 @@ impl<'a> Renderer<'a> {
     /// of contents. `max_width` is the ` style="max-width: …;"` fragment
     /// applied to the opening `<div id="header">` when the `max-width`
     /// attribute is set.
+    ///
+    /// As in Asciidoctor, the element is there even if it has no content, and a
+    /// document without a title does not show its details.
     fn header(&mut self, state: &HeaderState<'_>, max_width: &str) {
         let attributes = &state.attributes;
         let header: &Header<'_> = state.document.header();
 
         // A standalone document shows its title as the header `<h1>` by
         // default; the resolved `showtitle`/`notitle` toggle (see
-        // [`Document::show_title`]) suppresses it. (`noheader`, which drops
+        // [`HeaderState::show_title`]) suppresses it. (`noheader`, which drops
         // the whole header, is handled by the caller.) This is the section
         // title, matching Asciidoctor's `node.header.title` — not the
         // effective `doctitle`, so a `title` attribute entry (which overrides
         // only the HTML `<title>` element) does not change the `<h1>`.
-        let title = header.title().filter(|_| state.show_title(true));
+        let title = header.title().filter(|_| state.show_title());
 
         // The byline is driven entirely by resolved attributes, matching
         // Asciidoctor's `html5` backend: `authors` (from the author line *or*
         // the `author`/`author_N` attribute entries) and the `revnumber`,
         // `revdate`, and `revremark` document attributes (set by the revision
         // line *or* by attribute entries).
-        // An empty revision field is treated as absent, matching Asciidoctor,
-        // whose Ruby parser leaves the attribute unset (rather than empty) when
-        // a revision line omits it.
         let authors = header.authors();
-        let revnumber = attribute_str(attributes, "revnumber").filter(|s| !s.is_empty());
-        let revdate = attribute_str(attributes, "revdate").filter(|s| !s.is_empty());
-        let revremark = attribute_str(attributes, "revremark").filter(|s| !s.is_empty());
-        let has_details =
-            !authors.is_empty() || revnumber.is_some() || revdate.is_some() || revremark.is_some();
+        let revnumber = attributes.text_if_set("revnumber");
+        let revdate = attributes.text_if_set("revdate");
+        let revremark = attributes.text_if_set("revremark");
+        let has_details = header.title().is_some()
+            && (!authors.is_empty()
+                || revnumber.is_some()
+                || revdate.is_some()
+                || revremark.is_some());
 
         // An `auto`/`left`/`right`/`top`/`bottom` TOC is emitted inside the
         // header, after the details, matching Asciidoctor's `html5` backend.
@@ -2337,10 +2337,6 @@ impl<'a> Renderer<'a> {
             self.toc_mode,
             TocMode::Auto | TocMode::Left | TocMode::Right | TocMode::Top | TocMode::Bottom
         ) && !self.toc_html.is_empty();
-
-        if title.is_none() && !has_details && !header_toc {
-            return;
-        }
 
         self.line(&format!("<div id=\"header\"{max_width}>"));
 
@@ -2364,11 +2360,18 @@ impl<'a> Renderer<'a> {
                     "<span id=\"author{suffix}\" class=\"author\">{name}</span><br>",
                 ));
                 if let Some(email) = author.email() {
-                    // The email is raw and lands in a `mailto:` href, so it is
-                    // attribute-escaped to keep a `"` from breaking out.
-                    let email = escape_attribute(email);
+                    // This may be a URL instead of an email address. The macros
+                    // substitution turns either one into a link, and leaves
+                    // anything else as text. The parser has already escaped the
+                    // special characters of a value from the document. As in
+                    // Asciidoctor, one from the caller is used as it is.
+                    let email = state.document.apply_substitutions(
+                        &Parser::default(),
+                        email,
+                        &SubstitutionGroup::Custom(vec![SubstitutionStep::Macros]),
+                    );
                     self.line(&format!(
-                        "<span id=\"email{suffix}\" class=\"email\"><a href=\"mailto:{email}\">{email}</a></span><br>",
+                        "<span id=\"email{suffix}\" class=\"email\">{email}</span><br>",
                     ));
                 }
             }
@@ -2437,7 +2440,7 @@ impl<'a> Renderer<'a> {
     /// [`FONT_AWESOME_VERSION`]. With `iconfont-remote` unset
     /// (`:iconfont-remote!:`), the link is a local `{iconfont-name}.css`
     /// (default `font-awesome`) resolved against `stylesdir` by
-    /// [`normalize_web_path`], so no remote resource is referenced.
+    /// [`web_path`], so no remote resource is referenced.
     ///
     /// Following the resolved `icons` value keeps this consistent with the icon
     /// markup: `icons` is locked against the document at `Secure` (in
@@ -2451,7 +2454,8 @@ impl<'a> Renderer<'a> {
         }
 
         let href = if attributes.is_set("iconfont-remote") {
-            attribute_str(attributes, "iconfont-cdn").unwrap_or_else(|| {
+            let cdn = attributes.text_if_set("iconfont-cdn");
+            cdn.map(Cow::into_owned).unwrap_or_else(|| {
                 format!(
                     "{}/font-awesome/{FONT_AWESOME_VERSION}/css/font-awesome.min.css",
                     cdn_base_url(attributes)
@@ -2462,7 +2466,7 @@ impl<'a> Renderer<'a> {
                 .unwrap_or_else(|| "font-awesome".to_string());
             let stylesdir = attribute_str(attributes, "stylesdir").unwrap_or_default();
 
-            normalize_web_path(&format!("{name}.css"), &stylesdir)
+            web_path(&format!("{name}.css"), &stylesdir)
         };
 
         self.line(&format!(
@@ -2674,7 +2678,7 @@ impl<'a> Renderer<'a> {
             // `stylesdir` the href is `./asciidoctor.css`, and under
             // `stylesdir=css` it becomes `./css/asciidoctor.css`.
             let stylesdir = attribute_str(attributes, "stylesdir").unwrap_or_default();
-            let href = normalize_web_path(DEFAULT_STYLESHEET_NAME, &stylesdir);
+            let href = web_path(DEFAULT_STYLESHEET_NAME, &stylesdir);
             self.line(&format!(
                 "<link rel=\"stylesheet\" href=\"{}\">",
                 escape_attribute(&href)
@@ -2708,7 +2712,7 @@ impl<'a> Renderer<'a> {
     ///   that [`convert_with`](crate::convert_with) read from disk. When
     ///   neither produced any CSS — as for the string-only
     ///   [`convert`](crate::convert) entry point, which has no base directory
-    ///   to read from — the block is omitted.
+    ///   to read from — the `<style>` element is empty.
     fn custom_stylesheet(&mut self, attributes: &Attributes<'_>, stylesheet: &str) {
         if links_stylesheet(attributes) {
             let stylesdir = attribute_str(attributes, "stylesdir").unwrap_or_default();
@@ -2717,7 +2721,8 @@ impl<'a> Renderer<'a> {
                 "<link rel=\"stylesheet\" href=\"{}\">",
                 escape_attribute(&href)
             ));
-        } else if let Some(css) = self.custom_stylesheet {
+        } else {
+            let css = self.custom_stylesheet.unwrap_or_default();
             self.line("<style>");
             self.line(css.strip_suffix('\n').unwrap_or(css));
             self.line("</style>");
@@ -2749,8 +2754,9 @@ impl<'a> Renderer<'a> {
         // any real font query, which contain no `"`, so output stays
         // byte-identical to Asciidoctor for every valid value.
         let family = family.replace('"', "&quot;");
+        let scheme = asset_uri_scheme_prefix(attributes);
         self.line(&format!(
-            "<link rel=\"stylesheet\" href=\"https://fonts.googleapis.com/css?family={family}\">"
+            "<link rel=\"stylesheet\" href=\"{scheme}//fonts.googleapis.com/css?family={family}\">"
         ));
     }
 
@@ -4384,7 +4390,19 @@ impl<'a> Renderer<'a> {
     /// The preamble: content between the doctitle and the first section,
     /// wrapped as `<div id="preamble"><div
     /// class="sectionbody">…</div></div>`.
+    ///
+    /// Asciidoctor discards comments as it parses, so one that holds nothing
+    /// else is no preamble.
     fn preamble<'src>(&mut self, block: &'src Block<'src>) {
+        let is_empty = block
+            .child_blocks()
+            .all(|child| renders_nothing(child) || matches!(child, Block::DocumentAttribute(_)));
+        if is_empty {
+            // The attribute entries still have to take effect.
+            self.blocks(block.child_blocks());
+            return;
+        }
+
         self.line(&format!(
             "<div id=\"preamble\"{}>",
             source_line_attribute(self.source_line(block))
@@ -7325,10 +7343,9 @@ mod tests {
     }
 
     #[test]
-    fn reproducible_suppresses_the_footer_stamp_and_generator_meta() {
-        // `reproducible` drops the two build-volatile pieces — the "Last
-        // updated" stamp and the `generator` meta — so the output is stable
-        // across builds, matching Asciidoctor.
+    fn reproducible_suppresses_the_footer_stamp() {
+        // `reproducible` drops the "Last updated" stamp, so the output is
+        // stable across builds. The `generator` meta stays, as in Asciidoctor.
         let html = convert_with(
             "= Doc\n:reproducible:\n\nBody.",
             &Options::new().reference_time(ReferenceTime::from_unix_timestamp(0)),
@@ -7339,8 +7356,8 @@ mod tests {
             "the footer stamp should be suppressed: {html}"
         );
         assert!(
-            !html.contains("name=\"generator\""),
-            "the generator meta should be suppressed: {html}"
+            html.contains("name=\"generator\""),
+            "the generator meta should stay: {html}"
         );
 
         // Only the footer's text is dropped; the footer frame itself remains.
@@ -7452,12 +7469,13 @@ mod tests {
     #[test]
     fn author_name_and_email_are_escaped() {
         // The name arrives already header-substituted (`&` encoded to `&amp;`),
-        // so it is placed as-is. The email is raw and must be escaped by the
-        // renderer — otherwise a `"` would break out of the `mailto:` href.
+        // so it is placed as-is. A `"` cannot break out of the `mailto:` href,
+        // because the macros substitution does not take it as part of an email
+        // address.
         let html = convert("= Doc\nJerry <a\"b@example.com>\n\nBody.");
         assert!(html.contains("<span id=\"author\" class=\"author\">Jerry</span>"));
         assert!(html.contains(
-            "<span id=\"email\" class=\"email\"><a href=\"mailto:a&quot;b@example.com\">a&quot;b@example.com</a></span>"
+            "<span id=\"email\" class=\"email\">a\"<a href=\"mailto:b@example.com\">b@example.com</a></span>"
         ));
 
         // `&` isn't allowed in an author name, so the line doesn't match the
@@ -9063,7 +9081,7 @@ mod tests {
     #[test]
     fn linked_default_stylesheet_honors_the_styles_directory() {
         let html = convert("= Doc\n:linkcss:\n:stylesdir: css\n\nBody.");
-        assert!(html.contains("<link rel=\"stylesheet\" href=\"./css/asciidoctor.css\">"));
+        assert!(html.contains("<link rel=\"stylesheet\" href=\"css/asciidoctor.css\">"));
     }
 
     #[test]
@@ -9102,7 +9120,7 @@ mod tests {
             "= Doc\n:stylesheet: custom.css\n:stylesdir: css\n\nBody.",
             &Options::new().safe_mode(SafeMode::Unsafe).set("linkcss"),
         );
-        assert!(html.contains("<link rel=\"stylesheet\" href=\"./css/custom.css\">"));
+        assert!(html.contains("<link rel=\"stylesheet\" href=\"css/custom.css\">"));
     }
 
     // A stylesheet given as a URI is linked verbatim.
@@ -9131,14 +9149,14 @@ mod tests {
 
     // When embedding is requested for a custom stylesheet but no content was
     // supplied (the string-only `convert` path cannot read a file), the block
-    // is omitted rather than guessed at.
+    // is empty rather than guessed at.
     #[test]
-    fn custom_stylesheet_without_content_emits_nothing_when_embedding() {
+    fn custom_stylesheet_without_content_is_empty_when_embedding() {
         let html = convert_with(
             "= Doc\n:stylesheet: my-theme.css\n\nBody.",
             &Options::new().safe_mode(SafeMode::Unsafe),
         );
-        assert!(!html.contains("<style>"));
+        assert!(html.contains("<style>\n\n</style>"));
         assert!(!html.contains("<link rel=\"stylesheet\""));
     }
 
@@ -9160,15 +9178,16 @@ mod tests {
     fn normalize_web_path_matches_asciidoctor() {
         use super::normalize_web_path;
 
-        // A bare relative stylesheet gains a `./` prefix.
-        assert_eq!(normalize_web_path("custom.css", ""), "./custom.css");
+        // The default `stylesdir` gives a `./` prefix; an empty one does not.
+        assert_eq!(normalize_web_path("custom.css", "."), "./custom.css");
+        assert_eq!(normalize_web_path("custom.css", ""), "custom.css");
 
         // An explicit `./` is preserved (not doubled).
         assert_eq!(normalize_web_path("./custom.css", ""), "./custom.css");
 
         // A relative directory in the stylesheet value is kept.
         assert_eq!(
-            normalize_web_path("stylesheets/custom.css", ""),
+            normalize_web_path("stylesheets/custom.css", "."),
             "./stylesheets/custom.css"
         );
 
@@ -9179,16 +9198,29 @@ mod tests {
         );
 
         // A trailing separator on `stylesdir` does not double up.
-        assert_eq!(normalize_web_path("custom.css", "css/"), "./css/custom.css");
+        assert_eq!(normalize_web_path("custom.css", "css/"), "css/custom.css");
 
         // A `..` segment is collapsed against the styles directory.
-        assert_eq!(normalize_web_path("../custom.css", "css"), "./custom.css");
+        assert_eq!(normalize_web_path("../custom.css", "css"), "custom.css");
 
-        // A relative path that climbs out is a complete reference: it keeps its
-        // leading `..` and gains no `./` prefix.
+        // A relative path that climbs out keeps its leading `..`.
         assert_eq!(
             normalize_web_path("../shared/theme.css", ""),
             "../shared/theme.css"
+        );
+        assert_eq!(
+            normalize_web_path("../../theme.css", "./css"),
+            "./../theme.css"
+        );
+
+        // Repeated slashes stay, and spaces are encoded, in a URI too.
+        assert_eq!(
+            normalize_web_path("a b.css", "./x/../y//z/"),
+            "./y//z/a%20b.css"
+        );
+        assert_eq!(
+            normalize_web_path("https://cdn.example/a b.css", "css"),
+            "https://cdn.example/a%20b.css"
         );
 
         // A `..` at the web root has nowhere to climb, so it is dropped.
@@ -9348,13 +9380,13 @@ mod tests {
     // A missing stylesheet file leaves the block out rather than embedding an
     // empty or fabricated one.
     #[test]
-    fn a_missing_stylesheet_file_emits_no_style_block() {
+    fn a_missing_stylesheet_file_emits_an_empty_style_block() {
         let html = with_files(
             "missing",
             "= Doc\n:stylesheet: absent.css\n\nBody.",
             &[("unrelated.css", "ignored")],
         );
-        assert!(!html.contains("<style>"));
+        assert!(html.contains("<style>\n\n</style>"));
         assert!(!html.contains("<link rel=\"stylesheet\""));
     }
 
@@ -9366,7 +9398,7 @@ mod tests {
             "= Doc\n:stylesheet: my-theme.css\n\nBody.",
             &Options::new().safe_mode(SafeMode::Unsafe),
         );
-        assert!(!html.contains("<style>"));
+        assert!(html.contains("<style>\n\n</style>"));
     }
 
     // Docinfo splices caller-supplied content into three fixed positions of the

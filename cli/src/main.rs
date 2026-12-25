@@ -22,8 +22,10 @@ use std::{
 
 use asciidoc_html5::{AssetWriter, DirAssetWriter, Document, Options, ReferenceTime, SafeMode};
 use asciidoc_parser::{
+    document::Attribute,
     parser::SourceLine,
     warnings::{Warning, WarningKind, WarningSeverity},
+    HasSpan, Span,
 };
 use clap::{CommandFactory, Parser};
 
@@ -671,15 +673,29 @@ fn convert_source(
     // render that same parse — rather than parsing a second time — to `stdout`
     // or the output file. The reporter both prints the warnings (subject to
     // `-q`/`-v`) and reports whether any reached the failure level.
-    let document = asciidoc_html5::load_with(&source_text, &options);
+    //
+    // The document can refer to the output file, whose name can in turn depend
+    // on the document: its header may set `outfilesuffix`. So assume that it
+    // does not, and load the document again if it does.
+    let assumed = output_target_for(cli, source, &assumed_output_suffix(cli)).ok();
+    let mut load_options = with_output_attributes(&options, assumed.as_ref());
+    let mut document = asciidoc_html5::load_with(&source_text, &load_options);
+
+    let target = output_target_for(cli, source, &output_suffix(cli, &document));
+    if let Ok(target) = &target {
+        if assumed.as_ref() != Some(target) {
+            load_options = with_output_attributes(&options, Some(target));
+            document = asciidoc_html5::load_with(&source_text, &load_options);
+        }
+    }
+    let options = load_options;
     let read_parse = read_parse_start.elapsed();
 
-    let failure_reached = reporter.report(&document, warning_document_name(input), stderr)?;
+    let doc_name = warning_document_name(input);
+    let mut failure_reached = reporter.report_doctype(cli, &document, &doc_name, stderr)?;
+    failure_reached |= reporter.report(&document, doc_name, stderr)?;
 
-    // The output name can depend on the document, whose header may set
-    // `outfilesuffix`, so it is chosen only now that the document is loaded.
-    let suffix = output_suffix(cli, &document);
-    let target = output_target_for(cli, source, &suffix)?;
+    let target = target?;
 
     // Refuse to write the output onto any input file in this invocation,
     // matching Asciidoctor's refusal to convert a file onto itself — and
@@ -774,6 +790,24 @@ fn convert_source(
     }
 
     Ok(failure_reached)
+}
+
+/// Adds the `outfile` and `outdir` attributes to `options`, which hold the
+/// absolute path of the output file and of its directory. As in Asciidoctor,
+/// they replace any value from `-a`, and are not set for standard output.
+///
+/// Asciidoctor sets them only once it has parsed the document, so there the
+/// header and conditional directives do not see them.
+fn with_output_attributes(options: &Options, target: Option<&OutputTarget>) -> Options {
+    let options = options.clone();
+    let Some(OutputTarget::File(path)) = target else {
+        return options;
+    };
+
+    let path = normalize_lexically(path).unwrap_or_else(|| path.clone());
+    options
+        .attribute("outdir", output_dir(&path).to_string_lossy())
+        .attribute("outfile", path.to_string_lossy())
 }
 
 /// Adds `context` — the operation that failed and the file involved — in front
@@ -1725,9 +1759,14 @@ fn check_doctype(cli: &Cli) -> io::Result<()> {
         "article" => Ok(()),
         _ => Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("unsupported doctype '{name}': adoc only produces the article doctype"),
+            unsupported_doctype(name),
         )),
     }
+}
+
+/// The message for a doctype that `adoc` does not produce.
+fn unsupported_doctype(name: &str) -> String {
+    format!("unsupported doctype '{name}': adoc only produces the article doctype")
 }
 
 /// Resolves the [`SafeMode`] to convert under from the CLI's safe-mode options.
@@ -1920,6 +1959,53 @@ impl WarningReporter {
         })
     }
 
+    /// Warns if `document` or an `-a` option asks for a doctype other than
+    /// `article`, which has no effect (see [`check_doctype`] for `-d`). Returns
+    /// whether that reached the failure level.
+    ///
+    /// # Errors
+    ///
+    /// Returns any [`io::Error`] raised while writing to `stderr`.
+    fn report_doctype(
+        &self,
+        cli: &Cli,
+        document: &Document,
+        doc_name: &str,
+        stderr: &mut dyn Write,
+    ) -> io::Result<bool> {
+        let given = attribute_from_cli(cli, "doctype");
+        let locked = cli.doctype.is_some() || given.as_ref().is_some_and(|(_, locked)| *locked);
+
+        let (name, location) = match last_header_entry(document, "doctype") {
+            Some(entry) if !locked => {
+                let (file, line) = span_location(document, entry.span(), doc_name);
+                (
+                    entry.value().as_str().map(str::to_string),
+                    format!("{file}: line {line}"),
+                )
+            }
+            _ => (given.and_then(|(value, _)| value), doc_name.to_string()),
+        };
+
+        // `-d` has the last word over `-a`, and `check_doctype` has accepted
+        // it.
+        let unsupported =
+            name.filter(|name| cli.doctype.is_none() && !matches!(name.as_str(), "" | "article"));
+        let Some(name) = unsupported else {
+            return Ok(false);
+        };
+
+        if !self.quiet && LogLevel::Warn >= self.display_level {
+            writeln!(
+                stderr,
+                "adoc: {label}: {location}: {message}",
+                label = LogLevel::Warn.label(),
+                message = unsupported_doctype(&name),
+            )?;
+        }
+        Ok(LogLevel::Warn >= self.failure_level)
+    }
+
     /// Prints `document`'s warnings — those at or above the display level,
     /// unless silenced by `-q` — to `stderr`, labeling each with `doc_name` and
     /// its origin line. Returns whether any warning (printed or not) reached
@@ -1980,7 +2066,12 @@ fn warning_location(document: &Document, warning: &Warning<'_>, doc_name: &str) 
         return (file, *line);
     }
 
-    let origin = document.origin_of(warning.location);
+    span_location(document, warning.location, doc_name)
+}
+
+/// Resolves the `(file, line)` that `span` starts at.
+fn span_location(document: &Document, span: Span<'_>, doc_name: &str) -> (String, usize) {
+    let origin = document.origin_of(span);
     let file = origin
         .file
         .map(str::to_string)
@@ -2129,6 +2220,7 @@ fn validate_name<'a>(name: &'a str, spec: &str) -> io::Result<&'a str> {
 }
 
 /// Where the rendered HTML5 should be written.
+#[derive(PartialEq)]
 enum OutputTarget {
     /// A file on disk.
     File(PathBuf),
@@ -2304,8 +2396,28 @@ const DEFAULT_OUTPUT_SUFFIX: &str = ".html";
 ///
 /// The parsing of the `-a` specs mirrors [`apply_attribute_spec`].
 fn output_suffix(cli: &Cli, document: &Document) -> String {
-    let mut suffix = String::from(DEFAULT_OUTPUT_SUFFIX);
-    let mut locked = false;
+    if !attribute_from_cli(cli, "outfilesuffix").is_some_and(|(_, locked)| locked) {
+        if let Some(entry) = last_header_entry(document, "outfilesuffix") {
+            return entry.value().as_str().unwrap_or_default().to_string();
+        }
+    }
+
+    assumed_output_suffix(cli)
+}
+
+/// The suffix that [`output_suffix`] gives for a document that does not set
+/// `outfilesuffix`.
+fn assumed_output_suffix(cli: &Cli) -> String {
+    attribute_from_cli(cli, "outfilesuffix")
+        .and_then(|(value, _)| value)
+        .unwrap_or_else(|| DEFAULT_OUTPUT_SUFFIX.to_string())
+}
+
+/// What the last `-a` spec for the attribute `name` gives it: its value, which
+/// is `None` if the spec unsets it, and whether the spec locks it against the
+/// document.
+fn attribute_from_cli(cli: &Cli, name: &str) -> Option<(Option<String>, bool)> {
+    let mut last = None;
     for spec in &cli.attribute {
         let (body, soft) = match spec.strip_suffix('@') {
             Some(body) => (body, true),
@@ -2313,26 +2425,20 @@ fn output_suffix(cli: &Cli, document: &Document) -> String {
         };
         let (key, value) = body.split_once('=').unwrap_or((body, ""));
         let unset = key.strip_prefix('!').or_else(|| key.strip_suffix('!'));
-        if unset.unwrap_or(key).eq_ignore_ascii_case("outfilesuffix") {
-            suffix = match unset {
-                Some(_) => DEFAULT_OUTPUT_SUFFIX.to_string(),
-                None => value.to_string(),
-            };
-            locked = !soft;
+        if unset.unwrap_or(key).eq_ignore_ascii_case(name) {
+            let value = unset.is_none().then(|| value.to_string());
+            last = Some((value, !soft));
         }
     }
+    last
+}
 
-    if !locked {
-        let entry = document
-            .header()
-            .attributes()
-            .rfind(|entry| entry.name().data().eq_ignore_ascii_case("outfilesuffix"));
-        if let Some(entry) = entry {
-            suffix = entry.value().as_str().unwrap_or_default().to_string();
-        }
-    }
-
-    suffix
+/// The last entry for the attribute `name` in the header of `document`.
+fn last_header_entry<'a>(document: &'a Document, name: &str) -> Option<&'a Attribute<'a>> {
+    document
+        .header()
+        .attributes()
+        .rfind(|entry| entry.name().data().eq_ignore_ascii_case(name))
 }
 
 /// Resolves an explicit `-o` output `file` against the `-D` destination `dir`:

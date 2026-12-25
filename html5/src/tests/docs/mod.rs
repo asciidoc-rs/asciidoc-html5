@@ -9,6 +9,7 @@ mod checklists;
 mod collapsible;
 mod convert_your_first_file;
 mod description_lists;
+mod differences;
 mod generate_html;
 mod index;
 mod list_continuation;

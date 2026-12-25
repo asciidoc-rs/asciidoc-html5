@@ -44,7 +44,9 @@ silently ignored.
 Likewise, `adoc` accepts `-d` (`--doctype`). Because it models only the `article`
 doctype, the sole accepted value is `article` — like `asciidoctor -d article`, it
 is a no-op — while the other doctypes Asciidoctor defines, `book`, `manpage`, and
-`inline`, exit with an error instead of being silently ignored.
+`inline`, exit with an error instead of being silently ignored. A document or an `-a`
+option that sets the `doctype` attribute to one of them converts as an `article`,
+with a warning.
 
 To auto-number section titles, pass `-n` (`--section-numbers`), the same shorthand
 `asciidoctor -n` provides for setting the `sectnums` document attribute. With it,
