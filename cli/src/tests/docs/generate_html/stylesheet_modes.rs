@@ -175,7 +175,7 @@ under any safe mode:
 ----
 use asciidoc_html5::{convert_with, Options};
 
-let html = convert_with("= My Document\n\nHello.", &Options::new().set("linkcss"));
+let html = convert_with("= My Document\n\nHello.", &Options::new().set_attribute("linkcss"));
 assert!(html.contains(r#"<link rel="stylesheet" href="./asciidoctor.css">"#));
 ----
 
@@ -254,7 +254,7 @@ use asciidoc_html5::{convert_file_with_writer, DirAssetWriter, Options, SafeMode
 let mut writer = DirAssetWriter::new("output");
 let html = convert_file_with_writer(
     "my-document.adoc",
-    &Options::new().safe_mode(SafeMode::Safe).set("linkcss"),
+    &Options::new().safe_mode(SafeMode::Safe).set_attribute("linkcss"),
     &mut writer,
 )?;
 ----

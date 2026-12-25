@@ -625,12 +625,18 @@ mod tests {
     // 2.0.26's.
 
     use crate::{
-        convert_document, convert_document_with, convert_outline, convert_with, load_with, Options,
-        SafeMode,
+        convert_document, convert_document_with, convert_outline, convert_with, load_with,
+        Document, Options, SafeMode,
     };
 
     fn safe() -> Options {
         Options::new().safe_mode(SafeMode::Safe)
+    }
+
+    /// Loads `source` under `options`, but does not tell the document what they
+    /// are.
+    fn without_options(source: &str, options: &Options) -> Document {
+        options.parser_for(source).parse(source).into()
     }
 
     fn embed(source: &str) -> String {
@@ -866,13 +872,13 @@ mod tests {
     #[test]
     fn a_cell_cannot_set_what_the_api_unsets() {
         let source = "|===\na|\n:imagesdir: inner\n\nimage::x.png[]\n|===\n";
-        let html = convert_with(source, &safe().unset("imagesdir"));
+        let html = convert_with(source, &safe().unset_attribute("imagesdir"));
         assert!(html.contains("src=\"x.png\""));
 
         // An entry that unsets it again does not hide the lock.
         let source = "|===\na|\n:imagesdir: inner\n\nimage::x.png[]\n\n:imagesdir!:\n\n\
                       image::y.png[]\n|===\n";
-        let html = convert_with(source, &safe().unset("imagesdir"));
+        let html = convert_with(source, &safe().unset_attribute("imagesdir"));
         assert_in_order(&html, &["src=\"x.png\"", "src=\"y.png\""]);
 
         let html = convert_with(source, &safe().unset_default("imagesdir"));
@@ -897,7 +903,7 @@ mod tests {
         assert_in_order(&html, &["\"api/x.png\"", "\"api/y.png\""]);
 
         // The lock also shows without the options.
-        let document = load_with(source, &safe().attribute("imagesdir", "api"));
+        let document = without_options(source, &safe().attribute("imagesdir", "api"));
         let html = convert_document(&document);
         assert_in_order(&html, &["\"api/x.png\"", "\"api/y.png\""]);
 
@@ -916,7 +922,7 @@ mod tests {
         let options = safe().attribute_default("imagesdir", "api");
 
         let document = load_with(source, &options);
-        let html = convert_document_with(&document, &options);
+        let html = convert_document(&document);
         assert_in_order(&html, &["\"api/x.png\"", "\"b/y.png\""]);
     }
 
@@ -930,7 +936,7 @@ mod tests {
             SafeMode::Server,
             SafeMode::Secure,
         ] {
-            let document = load_with(source, &Options::new().safe_mode(mode));
+            let document = without_options(source, &Options::new().safe_mode(mode));
             let html = convert_document(&document);
             assert_in_order(&html, &["\"a/x.png\"", "\"b/y.png\""]);
         }
@@ -1030,13 +1036,19 @@ mod tests {
 
     #[test]
     fn an_outline_follows_the_header() {
+        let source = "= T\n:toclevels: 1\n\n:toclevels: 3\n\n== A\n\n=== B\n";
+        for document in [load_with(source, &safe()), without_options(source, &safe())] {
+            let outline = convert_outline(&document);
+            assert!(outline.contains("#_a"));
+            assert!(!outline.contains("#_b"));
+        }
+
+        // A default from the caller counts, although the body changes it.
         let document = load_with(
-            "= T\n:toclevels: 1\n\n:toclevels: 3\n\n== A\n\n=== B\n",
-            &safe(),
+            "= T\n\n:toclevels: 3\n\n== A\n\n=== B\n",
+            &safe().attribute_default("toclevels", "1"),
         );
-        let outline = convert_outline(&document);
-        assert!(outline.contains("#_a"));
-        assert!(!outline.contains("#_b"));
+        assert!(!convert_outline(&document).contains("#_b"));
     }
 
     #[test]
@@ -1097,10 +1109,12 @@ mod tests {
         let on = convert("= T\n:who: a\n\n:docinfo: shared\n\nx\n");
         let off = convert("= T\n:who: a\n\nx\n\n:docinfo: shared\n");
 
-        // Options that do not name the directory leave what the parser gave.
+        // A document that comes without its options does not name the
+        // directory, which leaves what the parser gave.
         let source = "= T\n:docinfo: shared\n:who: a\n\nx\n\n:who: b\n";
-        let document = load_with(source, &options);
-        let unnamed = convert_document_with(&document, &safe().standalone(true));
+        let standalone = Options::new().standalone(true);
+        let named = convert_document_with(&load_with(source, &options), &standalone);
+        let unnamed = convert_document_with(&without_options(source, &options), &standalone);
 
         std::fs::remove_dir_all(&dir).expect("clean up");
 
@@ -1109,6 +1123,7 @@ mod tests {
         assert!(flag.contains("<i>a</i>"));
         assert!(on.contains("<i>a</i>"));
         assert!(!off.contains("<i>"));
+        assert!(named.contains("<i>a</i>"));
         assert!(unnamed.contains("<i>b</i>"));
     }
 }

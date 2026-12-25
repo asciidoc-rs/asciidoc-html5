@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use crate::{
     convert, convert_file_with, convert_with, convert_with_writer,
     tests::{assert_html::assert_css, sdd::*},
-    AssetWriter, Options, SafeMode,
+    Asset, AssetWriter, Options, SafeMode,
 };
 
 track_file!("docs/modules/ROOT/pages/differences.adoc");
@@ -117,7 +117,7 @@ maximum include depth.
     std::fs::create_dir_all(&dir).expect("create scratch dir");
     let file = dir.join("doc.adoc");
     std::fs::write(&file, "x\n\ninclude::doc.adoc[]\n").expect("write scratch file");
-    let options = Options::new().safe_mode(SafeMode::Safe).embedded(true);
+    let options = Options::new().safe_mode(SafeMode::Safe).standalone(false);
     let html = convert_file_with(&file, &options).expect("a readable file");
     let _ = std::fs::remove_dir_all(&dir);
     assert_eq!(html.matches("<p>x</p>").count(), 2);
@@ -178,8 +178,8 @@ Asciidoctor writes `+&amp;+` into the name of the directory.
     struct Paths(Vec<PathBuf>);
 
     impl AssetWriter for Paths {
-        fn write_asset(&mut self, path: &Path, _contents: &[u8]) -> std::io::Result<()> {
-            self.0.push(path.to_path_buf());
+        fn write_asset(&mut self, asset: &Asset<'_>) -> std::io::Result<()> {
+            self.0.push(asset.path().to_path_buf());
             Ok(())
         }
     }

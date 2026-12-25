@@ -118,7 +118,7 @@ Find the first paragraph and read where it starts:
 
 [,rust]
 ----
-use asciidoc_parser::{
+use asciidoc_html5::asciidoc_parser::{
     blocks::{FindBlocks, IsBlock},
     HasSpan,
 };
@@ -174,7 +174,7 @@ file under `SafeMode::Safe` (the counterpart to Asciidoctor's `safe: :safe`):
 
 [,rust]
 ----
-use asciidoc_parser::{
+use asciidoc_html5::asciidoc_parser::{
     blocks::{FindBlocks, IsBlock},
     HasSpan, SafeMode,
 };
@@ -224,7 +224,7 @@ sourcemap reports `partials/section.adoc`, line 3.
     let doc =
         load_file_with(dir.join("doc.adoc"), &options).expect("load_file_with reads the file");
 
-    let paragraph = first_paragraph(&doc);
+    let paragraph = first_paragraph(&*doc);
 
     let line = paragraph.span().line();
     let origin = doc.source_map().original_file_and_line(line).unwrap();
@@ -299,7 +299,7 @@ the content line, advance past the metadata lines yourself.
     // The paragraph's content is on line 6, but the `[#p1]` metadata is on line
     // 5; the span starts at the metadata line, one earlier than Asciidoctor.
     let doc = load("= Document Title\n\n== Section\n\n[#p1]\nParagraph.\n");
-    let paragraph = first_paragraph(&doc);
+    let paragraph = first_paragraph(&*doc);
 
     assert_eq!(paragraph.span().line(), 5);
     assert!(paragraph.span().data().starts_with("[#p1]"));

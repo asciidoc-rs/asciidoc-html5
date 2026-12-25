@@ -300,9 +300,9 @@ If you want Asciidoctor to generate HTML that links to the default stylesheet in
     );
 
     // The page sets `linkcss` from the CLI (`-a linkcss`); we supply it the
-    // same way — as an external attribute — through `Options::set`, the API
-    // the `adoc -a` option feeds into.
-    let html = convert_with("= Doc\n\nBody.", &Options::new().set("linkcss"));
+    // same way — as an external attribute — through `Options::set_attribute`,
+    // the API the `adoc -a` option feeds into.
+    let html = convert_with("= Doc\n\nBody.", &Options::new().set_attribute("linkcss"));
     assert!(html.contains("<link rel=\"stylesheet\" href=\"./asciidoctor.css\">"));
     assert!(!html.contains("<style>"));
 }
@@ -382,13 +382,15 @@ You can disable this link by unsetting the `webfonts` document attribute from th
     );
 
     // The page shows `-a webfonts!` on the CLI; we unset it the same way — as
-    // an external attribute — through `Options::unset`, the API the `adoc
-    // -a` option feeds into. Under an embedding safe mode so the stylesheet
-    // stays inline (the point here is the absent font link, not
+    // an external attribute — through `Options::unset_attribute`, the API the
+    // `adoc -a` option feeds into. Under an embedding safe mode so the
+    // stylesheet stays inline (the point here is the absent font link, not
     // embed-vs-link).
     let html = convert_with(
         "= Doc\n\nBody.",
-        &Options::new().unset("webfonts").safe_mode(SafeMode::Unsafe),
+        &Options::new()
+            .unset_attribute("webfonts")
+            .safe_mode(SafeMode::Unsafe),
     );
 
     // No emitted web-font <link> (the embedded CSS names Google Fonts only in a

@@ -49,7 +49,7 @@ fn convert_file_below_secure(tag: &str, macro_line: &str) -> String {
 
     let html = convert_file_with(
         &main,
-        &Options::new().safe_mode(SafeMode::Unsafe).embedded(true),
+        &Options::new().safe_mode(SafeMode::Unsafe).standalone(false),
     )
     .expect("convert the file");
 

@@ -6,8 +6,9 @@
 //! parse time, so this crate's rendered output already carries them; each test
 //! is driven through `convert` (embedded, the counterpart to
 //! `convert_string_to_embedded`), `convert_with(..standalone(true)..)` (the
-//! counterpart to `convert_string`), or `convert_with(..doctype("inline")..)`
-//! (the counterpart to `convert_inline_string`).
+//! counterpart to `convert_string`), or
+//! `convert_with(..doctype(Doctype::Inline)..)` (the counterpart to
+//! `convert_inline_string`).
 //!
 //! The UTF-8 encoding-from-included-file test *is* verified: `include::`
 //! resolution is this crate's own filesystem layer
@@ -51,7 +52,7 @@ use crate::{
         assert_html::{assert_css, assert_xpath},
         sdd::*,
     },
-    Options, SafeMode,
+    Doctype, Options, SafeMode,
 };
 
 track_file!("ref/asciidoctor/test/text_test.rb");
@@ -309,7 +310,7 @@ fn multiple_double_quoted_text_on_a_single_line() {
     // Only the modern (second) form is driven here.
     let output = convert_with(
         r#""`Our business is constantly changing`" or "`We need faster time to market.`""#,
-        &Options::new().doctype("inline"),
+        &Options::new().doctype(Doctype::Inline),
     );
     assert_eq!(
         output,
@@ -757,7 +758,7 @@ fn backticks_and_straight_quotes_in_text() {
     );
 
     // The four modern assertions are driven here.
-    let inline = |src: &str| convert_with(src, &Options::new().doctype("inline"));
+    let inline = |src: &str| convert_with(src, &Options::new().doctype(Doctype::Inline));
     assert_eq!(inline("run `foo` 'dog'"), "run <code>foo</code> 'dog'");
     assert_eq!(inline("run \\`foo` 'dog'"), "run `foo` 'dog'");
     assert_eq!(inline("run '`foo` 'dog`'"), "run &#8216;foo` 'dog&#8217;");

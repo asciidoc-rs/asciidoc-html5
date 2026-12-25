@@ -85,11 +85,11 @@ If the `skip-front-matter` attribute is set via the API or CLI (e.g., `-a skip-f
 
     // The page sets `skip-front-matter` from the API or CLI (`-a
     // skip-front-matter`); we supply it the same way — as an external
-    // attribute — through `Options::set`, the API the `adoc -a` option feeds
-    // into.
+    // attribute — through `Options::set_attribute`, the API the `adoc -a`
+    // option feeds into.
     let doc = crate::load_with(
         FRONT_MATTER_SOURCE,
-        &Options::new().set("skip-front-matter"),
+        &Options::new().set_attribute("skip-front-matter"),
     );
     assert_eq!(doc.doctitle(), Some("Document Title"));
 }
@@ -106,7 +106,7 @@ Asciidoctor stores the content it extracts in the `front-matter` attribute to ma
 
     let doc = crate::load_with(
         FRONT_MATTER_SOURCE,
-        &Options::new().set("skip-front-matter"),
+        &Options::new().set_attribute("skip-front-matter"),
     );
     assert_eq!(
         doc.attribute_value("front-matter"),

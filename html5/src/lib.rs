@@ -23,7 +23,7 @@
 //! ```no_run
 //! let html = asciidoc_html5::convert_file("document.adoc")?;
 //! println!("{html}");
-//! # Ok::<(), std::io::Error>(())
+//! # Ok::<(), asciidoc_html5::Error>(())
 //! ```
 //!
 //! To *load* a document — parse it without converting — use [`load`] (or
@@ -36,15 +36,26 @@
 //! let html = asciidoc_html5::convert_document(&doc);
 //! ```
 //!
+//! # The parser's types
+//!
+//! Much of what you find in a [`Document`] is a type from [`asciidoc_parser`],
+//! as are the file handlers that [`Options`] accepts. This crate re-exports
+//! that crate, so `asciidoc_html5::asciidoc_parser::blocks::Block`, for
+//! example, is always the version of the type that matches. A direct dependency
+//! on `asciidoc-parser` works too, but its version must be compatible with the
+//! one this crate uses.
+//!
 //! [Asciidoctor]: https://asciidoctor.org
 
-use std::{fs, io, path::Path};
+use std::{fs, path::Path};
 
 mod asset_writer;
 mod attributes;
 mod base64;
 mod copycss;
 mod docinfo_handler;
+mod document;
+mod error;
 mod html;
 mod image_file_handler;
 mod include_handler;
@@ -53,10 +64,12 @@ mod outline;
 mod renderer;
 mod svg_file_handler;
 
-pub use asciidoc_parser::{Document, Parser, ReferenceTime, SafeMode};
-pub use asset_writer::{AssetWriter, DirAssetWriter};
+pub use asciidoc_parser::{self, Parser, ReferenceTime, SafeMode};
+pub use asset_writer::{Asset, AssetKind, AssetWriter, DirAssetWriter};
 use attributes::HeaderState;
-pub use options::Options;
+pub use document::Document;
+pub use error::Error;
+pub use options::{Doctype, Options};
 pub use outline::OutlineOptions;
 
 #[cfg(test)]
@@ -85,6 +98,7 @@ mod tests;
 /// this function does. To supply document attributes from outside the source
 /// (Asciidoctor's `-a name=value`), or to embed a custom stylesheet, use
 /// [`convert_with`].
+#[must_use]
 pub fn convert(source: &str) -> String {
     convert_with(source, &Options::default())
 }
@@ -117,13 +131,13 @@ pub fn convert(source: &str) -> String {
 /// use asciidoc_html5::{convert_with, Options};
 ///
 /// // A standalone document links the default stylesheet under `linkcss`.
-/// let opts = Options::new().standalone(true).set("linkcss");
+/// let opts = Options::new().standalone(true).set_attribute("linkcss");
 /// let html = convert_with("= Doc\n\nBody.", &opts);
 /// assert!(html.contains(r#"<link rel="stylesheet" href="./asciidoctor.css">"#));
 /// ```
+#[must_use]
 pub fn convert_with(source: &str, options: &Options) -> String {
-    let document = load_with(source, options);
-    convert_document_with(&document, options)
+    convert_document(&load_with(source, options))
 }
 
 /// Parses and renders `source` like [`convert_with`], and additionally emits
@@ -152,15 +166,14 @@ pub fn convert_with(source: &str, options: &Options) -> String {
 ///
 /// # Errors
 ///
-/// Returns any [`io::Error`] raised while writing a companion file through
-/// `writer`.
+/// Returns an [`Error::WriteAsset`] if `writer` fails to write a companion
+/// file.
 pub fn convert_with_writer(
     source: &str,
     options: &Options,
-    writer: &mut impl AssetWriter,
-) -> io::Result<String> {
-    let document = load_with(source, options);
-    convert_document_with_writer(&document, options, writer)
+    writer: &mut (impl AssetWriter + ?Sized),
+) -> Result<String, Error> {
+    render_with_writer(&load_with(source, options), None, writer)
 }
 
 /// Renders `document` to HTML, resolving the embedded custom stylesheet the way
@@ -205,8 +218,8 @@ fn render(header: &HeaderState<'_>, options: &Options) -> String {
 fn emit_stylesheet_copy(
     header: &HeaderState<'_>,
     options: &Options,
-    writer: &mut impl AssetWriter,
-) -> io::Result<()> {
+    writer: &mut (impl AssetWriter + ?Sized),
+) -> Result<(), Error> {
     if let Some(copy) = copycss::stylesheet_copy(&header.attributes, options) {
         match &copy.dest {
             // Leave the path to the writer only if it has opted in to paths
@@ -214,7 +227,13 @@ fn emit_stylesheet_copy(
             copycss::StylesheetDest::Outside(_) if !writer.accepts_outside_paths() => {}
 
             copycss::StylesheetDest::Inside(path) | copycss::StylesheetDest::Outside(path) => {
-                writer.write_asset(path, copy.content.as_bytes())?;
+                let asset = Asset::new(AssetKind::Stylesheet, path, copy.content.as_bytes());
+                writer
+                    .write_asset(&asset)
+                    .map_err(|error| Error::WriteAsset {
+                        path: path.clone(),
+                        error,
+                    })?;
             }
         }
     }
@@ -255,17 +274,17 @@ fn read_embedded_stylesheet(header: &HeaderState<'_>, options: &Options) -> Opti
 ///
 /// # Errors
 ///
-/// Returns the [`io::Error`] from reading `path` — for example, when the file
-/// does not exist or does not contain valid UTF-8.
+/// Returns an [`Error::ReadInput`] if `path` cannot be read or is not valid
+/// UTF-8.
 ///
 /// # Examples
 ///
 /// ```no_run
 /// let html = asciidoc_html5::convert_file("document.adoc")?;
 /// println!("{html}");
-/// # Ok::<(), std::io::Error>(())
+/// # Ok::<(), asciidoc_html5::Error>(())
 /// ```
-pub fn convert_file<P: AsRef<Path>>(path: P) -> io::Result<String> {
+pub fn convert_file<P: AsRef<Path>>(path: P) -> Result<String, Error> {
     convert_file_with(path, &Options::default())
 }
 
@@ -285,11 +304,11 @@ pub fn convert_file<P: AsRef<Path>>(path: P) -> io::Result<String> {
 ///
 /// # Errors
 ///
-/// Returns the [`io::Error`] from reading `path` — for example, when the file
-/// does not exist or does not contain valid UTF-8.
-pub fn convert_file_with<P: AsRef<Path>>(path: P, options: &Options) -> io::Result<String> {
+/// Returns an [`Error::ReadInput`] if `path` cannot be read or is not valid
+/// UTF-8.
+pub fn convert_file_with<P: AsRef<Path>>(path: P, options: &Options) -> Result<String, Error> {
     let path = path.as_ref();
-    let source = fs::read_to_string(path)?;
+    let source = read_input(path)?;
     Ok(convert_with(
         &source,
         &options.clone().input_file(path).default_standalone(),
@@ -309,15 +328,16 @@ pub fn convert_file_with<P: AsRef<Path>>(path: P, options: &Options) -> io::Resu
 ///
 /// # Errors
 ///
-/// Returns the [`io::Error`] from reading `path`, or any error raised while
-/// writing a companion file through `writer`.
+/// Returns an [`Error::ReadInput`] if `path` cannot be read or is not valid
+/// UTF-8, or an [`Error::WriteAsset`] if `writer` fails to write a companion
+/// file.
 pub fn convert_file_with_writer<P: AsRef<Path>>(
     path: P,
     options: &Options,
-    writer: &mut impl AssetWriter,
-) -> io::Result<String> {
+    writer: &mut (impl AssetWriter + ?Sized),
+) -> Result<String, Error> {
     let path = path.as_ref();
-    let source = fs::read_to_string(path)?;
+    let source = read_input(path)?;
     convert_with_writer(
         &source,
         &options.clone().input_file(path).default_standalone(),
@@ -366,14 +386,21 @@ pub fn load(source: &str) -> Document {
 /// `asciidoc-parser` [`Parser`] builder methods; `load_with` is the single call
 /// that applies the whole [`Options`] bundle.
 ///
-/// Options that affect only *rendering* — a custom stylesheet's embedded
-/// contents (see [`Options::stylesheet_content`]) — have no effect here, since
-/// `load_with` does not render. When those matter, render with [`convert_with`]
-/// (passing the same `options`) rather than [`convert_document`], which renders
-/// without them.
+/// The returned document keeps `options`, and [`convert_document`] renders it
+/// under them, so `convert_document(&load_with(source, options))` equals
+/// `convert_with(source, options)`.
 pub fn load_with(source: &str, options: &Options) -> Document {
-    let mut parser = options.parser_for(source);
-    parser.parse(source)
+    let options = options.anchored();
+    Document::new(options.parser_for(source).parse(source), options)
+}
+
+/// Parses `source` as AsciiDoc into a [`Document`] with cross-references left
+/// **unresolved** — the *deferred* counterpart to [`load`] for multi-document
+/// pipelines.
+///
+/// See [`load_deferred_with`], which this calls with the default [`Options`].
+pub fn load_deferred(source: &str) -> Document {
+    load_deferred_with(source, &Options::default())
 }
 
 /// Parses `source` as AsciiDoc into a [`Document`] with cross-references left
@@ -386,11 +413,11 @@ pub fn load_with(source: &str, options: &Options) -> Document {
 /// site-wide pipeline (e.g. an Antora-style generator, per
 /// `html5/ARCHITECTURE.md`'s multi-document story) that needs to parse every
 /// page first, build a combined cross-reference index, and only then resolve
-/// each page against it. `load_deferred` applies the same [`Options`] bundle
-/// `load_with` does — attributes, safe mode, and the include/docinfo/SVG/image
-/// handlers it installs — but calls `asciidoc-parser`'s
-/// [`Parser::parse_deferred`] instead of [`Parser::parse`], so the returned
-/// [`Document`] carries its cross-references unresolved.
+/// each page against it. `load_deferred_with` applies the same [`Options`]
+/// bundle `load_with` does — attributes, safe mode, and the
+/// include/docinfo/SVG/image handlers it installs — but calls
+/// `asciidoc-parser`'s [`Parser::parse_deferred`] instead of [`Parser::parse`],
+/// so the returned [`Document`] carries its cross-references unresolved.
 ///
 /// Resolving a cross-reference re-renders the content around it. The
 /// [`Document`] retains everything that re-rendering needs (the document
@@ -399,30 +426,33 @@ pub fn load_with(source: &str, options: &Options) -> Document {
 /// [`Document::resolve_references`] needs no `Parser`, and a deferred document
 /// can be resolved at any later point, on any thread.
 ///
-/// The typical flow: call `load_deferred` for every page, merge the pages'
-/// [`catalog`](Document::catalog)s into a combined index, then for each page
+/// The typical flow: call `load_deferred_with` (or [`load_file_deferred_with`])
+/// for every page, merge the pages'
+/// [`catalog`](asciidoc_parser::Document::catalog)s into a combined index, then for each page
 /// call `document.resolve_references(&resolver, &renderer)` with a resolver
 /// backed by that index (and an [`HtmlInlineRenderer`], the [`InlineRenderer`]
 /// whose output this crate produces) before rendering with
-/// [`convert_document_with`].
+/// [`convert_document`].
 ///
 /// One case differs from [`load_with`]: with the `data-uri` attribute set, an
 /// inline SVG image (`image:…[opts=inline]`) in the same text as a
 /// cross-reference shows its alt text once [`HtmlInlineRenderer`] renders that
 /// text again.
 ///
-/// `load_deferred` plus resolving with a default,
+/// `load_deferred_with` plus resolving with a default,
 /// [`CatalogResolver`] backed by the document's own catalog reproduces
-/// [`load_with`]'s auto-resolution — `load_deferred` is a strict superset of
-/// what `load_with` does, deferring only the resolution step.
+/// [`load_with`]'s auto-resolution — `load_deferred_with` is a strict superset
+/// of what `load_with` does, deferring only the resolution step.
 ///
 /// # Examples
 ///
 /// ```
-/// use asciidoc_html5::{convert_document_with, Options};
-/// use asciidoc_parser::parser::{CatalogResolver, HtmlInlineRenderer};
+/// use asciidoc_html5::{
+///     asciidoc_parser::parser::{CatalogResolver, HtmlInlineRenderer},
+///     convert_document, load_deferred_with, Options,
+/// };
 ///
-/// let mut doc = asciidoc_html5::load_deferred(
+/// let mut doc = load_deferred_with(
 ///     "[#target]\n== Section\n\nSee <<target>>.",
 ///     &Options::default(),
 /// );
@@ -433,17 +463,52 @@ pub fn load_with(source: &str, options: &Options) -> Document {
 /// let resolver = CatalogResolver::new(&catalog);
 /// doc.resolve_references(&resolver, &HtmlInlineRenderer::new());
 ///
-/// let html = convert_document_with(&doc, &Options::default());
+/// let html = convert_document(&doc);
 /// assert!(html.contains("<a href=\"#target\">Section</a>"));
 /// ```
 ///
 /// [`Parser::parse_deferred`]: asciidoc_parser::Parser::parse_deferred
-/// [`Document::resolve_references`]: asciidoc_parser::Document::resolve_references
 /// [`CatalogResolver`]: asciidoc_parser::parser::CatalogResolver
 /// [`HtmlInlineRenderer`]: asciidoc_parser::parser::HtmlInlineRenderer
 /// [`InlineRenderer`]: asciidoc_parser::parser::InlineRenderer
-pub fn load_deferred(source: &str, options: &Options) -> Document {
-    options.parser_for(source).parse_deferred(source)
+pub fn load_deferred_with(source: &str, options: &Options) -> Document {
+    let options = options.anchored();
+    Document::new(options.parser_for(source).parse_deferred(source), options)
+}
+
+/// Reads the AsciiDoc file at `path` and parses it into a [`Document`] with
+/// cross-references left **unresolved** — the file-based counterpart to
+/// [`load_deferred`].
+///
+/// # Errors
+///
+/// Returns an [`Error::ReadInput`] if `path` cannot be read or is not valid
+/// UTF-8.
+pub fn load_file_deferred<P: AsRef<Path>>(path: P) -> Result<Document, Error> {
+    load_file_deferred_with(path, &Options::default())
+}
+
+/// Reads the AsciiDoc file at `path` and parses it into a [`Document`] with
+/// cross-references left **unresolved**, applying `options` — the file-based
+/// counterpart to [`load_deferred_with`].
+///
+/// Like [`load_file_with`], it records `path` as the primary document (see
+/// [`Options::input_file`]).
+///
+/// # Errors
+///
+/// Returns an [`Error::ReadInput`] if `path` cannot be read or is not valid
+/// UTF-8.
+pub fn load_file_deferred_with<P: AsRef<Path>>(
+    path: P,
+    options: &Options,
+) -> Result<Document, Error> {
+    let path = path.as_ref();
+    let source = read_input(path)?;
+    Ok(load_deferred_with(
+        &source,
+        &options.clone().input_file(path),
+    ))
 }
 
 /// Reads the AsciiDoc file at `path` and parses it into a [`Document`] — the
@@ -456,17 +521,17 @@ pub fn load_deferred(source: &str, options: &Options) -> Document {
 ///
 /// # Errors
 ///
-/// Returns the [`io::Error`] from reading `path` — for example, when the file
-/// does not exist or does not contain valid UTF-8.
+/// Returns an [`Error::ReadInput`] if `path` cannot be read or is not valid
+/// UTF-8.
 ///
 /// # Examples
 ///
 /// ```no_run
 /// let doc = asciidoc_html5::load_file("document.adoc")?;
 /// println!("{:?}", doc.doctitle());
-/// # Ok::<(), std::io::Error>(())
+/// # Ok::<(), asciidoc_html5::Error>(())
 /// ```
-pub fn load_file<P: AsRef<Path>>(path: P) -> io::Result<Document> {
+pub fn load_file<P: AsRef<Path>>(path: P) -> Result<Document, Error> {
     load_file_with(path, &Options::default())
 }
 
@@ -480,14 +545,28 @@ pub fn load_file<P: AsRef<Path>>(path: P) -> io::Result<Document> {
 /// explicit [`base_dir`](Options::base_dir) — the file's own directory anchors
 /// and (under a jailed safe mode) confines include and docinfo resolution.
 ///
+/// As in Asciidoctor, the document renders to embedded output unless `options`
+/// asks for a [standalone](Options::standalone) document, even though
+/// [`convert_file_with`] defaults to one. Once `options` gives the output mode,
+/// `convert_document(&load_file_with(path, options)?)` equals
+/// `convert_file_with(path, options)?`.
+///
 /// # Errors
 ///
-/// Returns the [`io::Error`] from reading `path` — for example, when the file
-/// does not exist or does not contain valid UTF-8.
-pub fn load_file_with<P: AsRef<Path>>(path: P, options: &Options) -> io::Result<Document> {
+/// Returns an [`Error::ReadInput`] if `path` cannot be read or is not valid
+/// UTF-8.
+pub fn load_file_with<P: AsRef<Path>>(path: P, options: &Options) -> Result<Document, Error> {
     let path = path.as_ref();
-    let source = fs::read_to_string(path)?;
+    let source = read_input(path)?;
     Ok(load_with(&source, &options.clone().input_file(path)))
+}
+
+/// Reads the input file at `path`.
+fn read_input(path: &Path) -> Result<String, Error> {
+    fs::read_to_string(path).map_err(|error| Error::ReadInput {
+        path: path.to_path_buf(),
+        error,
+    })
 }
 
 /// Renders an already-parsed [`Document`] to HTML5.
@@ -497,11 +576,15 @@ pub fn load_file_with<P: AsRef<Path>>(path: P, options: &Options) -> io::Result<
 /// convert steps separately, capturing or transforming the [`Document`] in
 /// between.
 ///
-/// Like the string entry point [`convert`], this returns *embedded*, body-only
-/// output — the converted body with no `<!DOCTYPE>`/`<head>`/`<body>` shell —
-/// so `convert_document(&load(source))` equals `convert(source)`. To render a
-/// standalone document from a [`Document`] you already hold, convert with
-/// [`convert_with`] under [`Options::standalone(true)`](Options::standalone).
+/// The document is rendered under the [`Options`] it was loaded with, so
+/// `convert_document(&load(source))` equals `convert(source)`, and
+/// `convert_document(&load_with(source, options))` equals
+/// `convert_with(source, options)`. The output is therefore *embedded*,
+/// body-only HTML — with no `<!DOCTYPE>`/`<head>`/`<body>` shell — unless the
+/// document was loaded under
+/// [`Options::standalone(true)`](Options::standalone). To change the output mode
+/// or another setting that concerns only rendering, use
+/// [`convert_document_with`].
 ///
 /// The renderer walks the document in block order, wrapping the HTML fragments
 /// the parser has already produced (see the note on inline substitution below)
@@ -532,66 +615,70 @@ pub fn load_file_with<P: AsRef<Path>>(path: P, options: &Options) -> io::Result<
 /// gap. (Interactive SVG renders as an `<object>`; an `opts=inline` SVG embeds
 /// the file's `<svg>` contents — for both the inline `image:` and block
 /// `image::` forms; and `data-uri` embeds referenced images and image-mode
-/// icons as base64 `data:` URIs below `Secure` — each honoring the safe mode;
-/// see the base-directory note below.)
+/// icons as base64 `data:` URIs below `Secure` — each honoring the safe mode
+/// that the document was loaded under.)
 ///
-/// # A block inline SVG (and a `data-uri` image) needs a base directory
+/// # Files read while rendering
 ///
-/// A *block* image's inline-embedded SVG (`image::…[opts=inline]`), and any
-/// `data-uri` image or image-mode icon, is read from disk *at render time*, so
-/// it needs the base directory and safe mode that only [`Options`] carries —
-/// and this options-free entry point has neither. Rendered here, such a block
-/// SVG falls back to its alt text (a `<span class="alt">`), and a `data-uri`
-/// image embeds as an empty data URI — the same results Asciidoctor produces
-/// when it cannot read the file. To embed them, convert the file directly with
-/// [`convert_file`]/[`convert_file_with`], or render the [`Document`] with
-/// [`convert_document_with`] under [`Options`] that name the file or base
-/// directory ([`Options::input_file`] / [`Options::base_dir`]) — the same
-/// anchor [`convert_file_with`] sets for you. An *inline* image's `opts=inline`
-/// SVG is unaffected either way: `asciidoc-parser` reads and embeds it at parse
-/// time, so it is already present in the [`Document`] this renders. The same
-/// holds for the other images in inline content under `data-uri`: inline
-/// images, `icon:` macros, and the callout numbers inside a verbatim block.
+/// A *block* image's inline-embedded SVG (`image::…[opts=inline]`), a block
+/// image or image-mode icon under `data-uri`, and an embedded custom stylesheet
+/// are read from disk by this step. They are read under the safe mode and base
+/// directory that the document was loaded with. A document loaded from a string
+/// has no base directory unless its [`Options`] name one
+/// ([`Options::base_dir`]) or the file the string came from
+/// ([`Options::input_file`]). Without one, such an SVG falls back to its alt
+/// text (a `<span class="alt">`), and a `data-uri` image embeds as an empty
+/// data URI — the same results Asciidoctor produces when it cannot read the
+/// file.
 ///
-/// For the same reason, this cannot tell what default the API gave to an
-/// attribute that the document changes only in its body (see
-/// [`Options::attribute_default`]). Such an attribute has no value until the
-/// body sets it. Nor can it tell a bare `:asset-uri-scheme:` in the header from
-/// a scheme that the API locks to `https`, so it uses `https` for both.
-/// [`convert_document_with`] takes the default and the lock from its
-/// [`Options`].
+/// The images in inline content are read when the document is loaded instead.
 ///
 /// [`InlineRenderer`]: asciidoc_parser::parser::InlineRenderer
 /// [`rendered_content`]: asciidoc_parser::blocks::IsBlock::rendered_content
 /// [`title`]: asciidoc_parser::blocks::IsBlock::title
+#[must_use]
 pub fn convert_document(document: &Document) -> String {
-    let assumed = Options::for_document(document);
-    let header = HeaderState::without_options(document, &assumed);
-    renderer::render_document(&header, None, false, None, false)
+    let options = document.render_options(None);
+    render(&document.header_state(&options), &options)
 }
 
-/// Renders an already-parsed [`Document`] to HTML5 under `options` — the
-/// [`Options`]-aware counterpart to [`convert_document`].
+/// Renders an already-parsed [`Document`] to HTML5, with the settings that
+/// concern only rendering changed to those in `options`.
 ///
-/// This is the render step of [`convert_with`] split out from its parse step,
-/// for a caller that has already [`load`]ed the [`Document`] (for example, to
-/// inspect its [`warnings`](Document::warnings) first) and wants to render the
-/// *same* parse rather than parsing the source a second time:
-/// `convert_document_with(&load_with(source, options), options)` equals
-/// `convert_with(source, options)`.
+/// Those settings are the output mode ([`Options::standalone`]), the contents
+/// of a custom stylesheet ([`Options::stylesheet_content`]) and
+/// [`Options::source_locations`]. One that `options` leaves unset keeps the
+/// value the document was loaded with.
 ///
-/// Unlike [`convert_document`], this honors [`Options::standalone`] (emitting
-/// the full `<!DOCTYPE>`/`<head>`/`<body>` shell when set) and an *embedded*
-/// custom stylesheet exactly as [`convert_with`] does — see that function for
-/// how the stylesheet's CSS is resolved. It does not emit the `copycss`
-/// companion file; for that, render with [`convert_document_with_writer`].
+/// **Everything else in `options` is ignored**, because it took effect when the
+/// document was loaded. In particular, the safe mode and base directory that
+/// apply to files read while rendering are always those of the document. To
+/// render under the options the document was loaded with, use
+/// [`convert_document`].
 ///
-/// Pass the options that `document` was loaded with. If only the output mode
-/// differs, the page still has the default stylesheet and title, but the
-/// content of `document` stays as it was parsed: `ifdef::embedded[]` sees the
-/// mode at load time.
+/// If the output mode differs from the one the document was loaded with, the
+/// page still has the default stylesheet and title, but the content of
+/// `document` stays as it was parsed: `ifdef::embedded[]` sees the mode at load
+/// time.
+///
+/// This does not emit the `copycss` companion file; for that, render with
+/// [`convert_document_with_writer`].
+///
+/// # Examples
+///
+/// ```
+/// use asciidoc_html5::{convert_document, convert_document_with, load, Options};
+///
+/// let doc = load("= Hello\n\nWorld.");
+/// let body = convert_document(&doc);
+/// let page = convert_document_with(&doc, &Options::new().standalone(true));
+/// assert!(!body.contains("<html"));
+/// assert!(page.contains("<html"));
+/// ```
+#[must_use]
 pub fn convert_document_with(document: &Document, options: &Options) -> String {
-    render(&HeaderState::new(document, options), options)
+    let options = document.render_options(Some(options));
+    render(&document.header_state(&options), &options)
 }
 
 /// Renders an already-parsed [`Document`] like [`convert_document_with`], and
@@ -600,30 +687,39 @@ pub fn convert_document_with(document: &Document, options: &Options) -> String {
 /// parse step.
 ///
 /// This lets a caller that has already [`load`]ed the [`Document`] render it
-/// without parsing the source again:
-/// `convert_document_with_writer(&load_with(source, options), options, writer)`
-/// equals [`convert_with_writer(source, options,
-/// writer)`](convert_with_writer). See [`convert_with_writer`] for what
-/// `copycss` writes through `writer`.
+/// without parsing the source again. See [`convert_with_writer`] for what
+/// `copycss` writes through `writer`. As in [`convert_document_with`], the safe
+/// mode and base directory are those that the document was loaded with.
 ///
 /// # Errors
 ///
-/// Returns any [`io::Error`] raised while writing a companion file through
-/// `writer`.
+/// Returns an [`Error::WriteAsset`] if `writer` fails to write a companion
+/// file.
 pub fn convert_document_with_writer(
     document: &Document,
     options: &Options,
-    writer: &mut impl AssetWriter,
-) -> io::Result<String> {
-    let header = HeaderState::new(document, options);
-    let html = render(&header, options);
+    writer: &mut (impl AssetWriter + ?Sized),
+) -> Result<String, Error> {
+    render_with_writer(document, Some(options), writer)
+}
+
+/// Renders `document` under its own options, changed by `overrides`, and emits
+/// the companion files through `writer`.
+fn render_with_writer(
+    document: &Document,
+    overrides: Option<&Options>,
+    writer: &mut (impl AssetWriter + ?Sized),
+) -> Result<String, Error> {
+    let options = document.render_options(overrides);
+    let header = document.header_state(&options);
+    let html = render(&header, &options);
 
     // Embedded output emits no stylesheet, so there is nothing to copy
     // alongside it — matching Asciidoctor, which skips the `copycss` copy
     // for embeddable output. Only a standalone document can reference a
     // copied stylesheet.
     if options.is_standalone() {
-        emit_stylesheet_copy(&header, options, writer)?;
+        emit_stylesheet_copy(&header, &options, writer)?;
     }
 
     Ok(html)
@@ -653,6 +749,7 @@ pub fn convert_document_with_writer(
 /// let toc = asciidoc_html5::convert_outline(&doc);
 /// assert!(toc.starts_with("<ul class=\"sectlevel1\">"));
 /// ```
+#[must_use]
 pub fn convert_outline(document: &Document) -> String {
     outline::render_outline(document, &OutlineOptions::default())
 }
@@ -676,6 +773,7 @@ pub fn convert_outline(document: &Document) -> String {
 /// let toc = asciidoc_html5::convert_outline_with(&doc, &OutlineOptions::new().toclevels(1));
 /// assert!(!toc.contains("sectlevel2"));
 /// ```
+#[must_use]
 pub fn convert_outline_with(document: &Document, options: &OutlineOptions) -> String {
     outline::render_outline(document, options)
 }
@@ -689,7 +787,7 @@ mod writer_tests {
 
     use crate::{
         asset_writer::RecordingAssetWriter, convert_file_with_writer, convert_with,
-        convert_with_writer, AssetWriter, Options, ReferenceTime, SafeMode,
+        convert_with_writer, Asset, AssetKind, AssetWriter, Options, ReferenceTime, SafeMode,
     };
 
     /// An [`AssetWriter`] whose every write fails, so a test can check that a
@@ -698,7 +796,7 @@ mod writer_tests {
     struct FailingAssetWriter;
 
     impl AssetWriter for FailingAssetWriter {
-        fn write_asset(&mut self, _path: &Path, _content: &[u8]) -> io::Result<()> {
+        fn write_asset(&mut self, _asset: &Asset<'_>) -> io::Result<()> {
             Err(io::Error::other("asset write failed"))
         }
     }
@@ -718,7 +816,7 @@ mod writer_tests {
             .standalone(true)
             .safe_mode(SafeMode::Safe)
             .reference_time(ReferenceTime::from_unix_timestamp(0))
-            .set("linkcss");
+            .set_attribute("linkcss");
 
         let mut writer = RecordingAssetWriter::default();
         let html = convert_with_writer(source, &options, &mut writer).expect("convert");
@@ -744,7 +842,7 @@ mod writer_tests {
         let options = Options::new()
             .standalone(true)
             .safe_mode(SafeMode::Safe)
-            .set("linkcss")
+            .set_attribute("linkcss")
             .attribute("source-highlighter", "coderay");
 
         let mut writer = RecordingAssetWriter::default();
@@ -765,12 +863,12 @@ mod writer_tests {
         let options = Options::new()
             .standalone(true)
             .safe_mode(SafeMode::Safe)
-            .set("linkcss");
+            .set_attribute("linkcss");
 
         let mut writer = FailingAssetWriter;
         let err = convert_with_writer("= Doc\n\nBody.", &options, &mut writer)
             .expect_err("the failing writer aborts the conversion");
-        assert_eq!(err.kind(), io::ErrorKind::Other);
+        assert_eq!(err.io_error().kind(), io::ErrorKind::Other);
     }
 
     // With no `linkcss` (the stylesheet is embedded), the writer is never
@@ -795,7 +893,7 @@ mod writer_tests {
 
         let options = Options::new()
             .safe_mode(SafeMode::Safe)
-            .set("linkcss")
+            .set_attribute("linkcss")
             .attribute("stylesdir", "css")
             .attribute("stylesheet", "theme.css");
 
@@ -810,6 +908,30 @@ mod writer_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // A writer chosen at run time is a trait object. It learns what each file
+    // is for.
+    #[test]
+    fn writer_can_be_a_trait_object() {
+        #[derive(Default)]
+        struct Kinds(Vec<AssetKind>);
+
+        impl AssetWriter for Kinds {
+            fn write_asset(&mut self, asset: &Asset<'_>) -> io::Result<()> {
+                self.0.push(asset.kind());
+                Ok(())
+            }
+        }
+
+        let options = Options::new()
+            .standalone(true)
+            .safe_mode(SafeMode::Safe)
+            .set_attribute("linkcss");
+        let mut kinds = Kinds::default();
+        let writer: &mut dyn AssetWriter = &mut kinds;
+        convert_with_writer("= Doc", &options, writer).expect("convert");
+        assert_eq!(kinds.0, [AssetKind::Stylesheet]);
+    }
+
     // A destination outside the output directory reaches only a writer that
     // accepts one, so an existing `AssetWriter` never sees such a path.
     #[test]
@@ -817,8 +939,8 @@ mod writer_tests {
         struct AcceptingWriter(RecordingAssetWriter);
 
         impl AssetWriter for AcceptingWriter {
-            fn write_asset(&mut self, path: &Path, content: &[u8]) -> std::io::Result<()> {
-                self.0.write_asset(path, content)
+            fn write_asset(&mut self, asset: &Asset<'_>) -> std::io::Result<()> {
+                self.0.write_asset(asset)
             }
 
             fn accepts_outside_paths(&self) -> bool {
@@ -829,7 +951,7 @@ mod writer_tests {
         let options = Options::new()
             .safe_mode(SafeMode::Unsafe)
             .standalone(true)
-            .set("linkcss")
+            .set_attribute("linkcss")
             .attribute("stylesdir", "../up");
 
         let mut writer = RecordingAssetWriter::default();
@@ -885,7 +1007,7 @@ mod writer_tests {
 
         let options = Options::new()
             .safe_mode(SafeMode::Safe)
-            .set("linkcss")
+            .set_attribute("linkcss")
             .attribute("copycss", "vendor/theme.css")
             .attribute("stylesheet", "published.css");
 
@@ -913,8 +1035,9 @@ mod load_tests {
     use asciidoc_parser::{blocks::FindBlocks as _, document::InterpretedValue};
 
     use crate::{
-        convert, convert_document, convert_document_with, convert_with, load, load_deferred,
-        load_file, load_file_with, load_with, Options, SafeMode,
+        convert, convert_document, convert_with, load, load_deferred, load_deferred_with,
+        load_file, load_file_deferred, load_file_deferred_with, load_file_with, load_with, Options,
+        SafeMode,
     };
 
     // `load` returns the parsed document, and rendering it with
@@ -993,14 +1116,9 @@ mod load_tests {
     }
 
     // A *block* image's inline SVG (`image::…[opts=inline]`) is read at render
-    // time, so it needs the base directory only `Options` carries. The
-    // options-free `convert_document` has none, so it degrades the block image
-    // to its alt text — while `convert_document_with`, given `Options` that
-    // name the file, supplies the base directory and embeds the file's
-    // `<svg>`. This locks the limitation and its documented workaround (see
-    // `convert_document`). An *inline* `image:` SVG is embedded at parse time,
-    // so it is present either way and is covered separately in the SVG
-    // Images page.
+    // time, so it needs a base directory. A document loaded from a file has
+    // that of the file. One loaded from a string has none unless its options
+    // give one, so the image degrades to its alt text.
     #[test]
     fn block_inline_svg_embedding_needs_a_base_directory() {
         let dir = std::env::temp_dir().join(format!("adoc-load-svg-{}", std::process::id()));
@@ -1020,22 +1138,19 @@ mod load_tests {
         let opts = Options::new().safe_mode(SafeMode::Unsafe);
         let doc = load_file_with(&main, &opts).expect("load_file_with reads and parses");
 
-        // Options-free: no base directory, so the block SVG degrades to alt
-        // text.
-        let without = convert_document(&doc);
+        let html = convert_document(&doc);
         assert!(
-            without.contains("<span class=\"alt\">Diagram</span>"),
-            "{without}"
+            html.contains("<svg viewBox=\"0 0 4 4\"><circle/></svg>"),
+            "{html}"
         );
-        assert!(!without.contains("<svg"), "{without}");
 
-        // With `Options` naming the file: the base directory anchors the read,
-        // so the file's `<svg>` is embedded.
-        let with = convert_document_with(&doc, &opts.clone().input_file(&main));
+        let source = std::fs::read_to_string(&main).expect("read main");
+        let html = convert_document(&load_with(&source, &opts));
         assert!(
-            with.contains("<svg viewBox=\"0 0 4 4\"><circle/></svg>"),
-            "{with}"
+            html.contains("<span class=\"alt\">Diagram</span>"),
+            "{html}"
         );
+        assert!(!html.contains("<svg"), "{html}");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1117,7 +1232,7 @@ mod load_tests {
             .safe_mode(SafeMode::Server)
             .attribute("author", "Ada Lovelace");
 
-        let doc = load_deferred(source, &opts);
+        let doc = load_deferred_with(source, &opts);
         assert_eq!(
             doc.attribute_value("author"),
             InterpretedValue::Value("Ada Lovelace".to_string())
@@ -1137,7 +1252,7 @@ mod load_tests {
 
         let source = "[#target]\n== Section\n\nSee <<target>>.";
 
-        let mut deferred_doc = load_deferred(source, &Options::default());
+        let mut deferred_doc = load_deferred(source);
         let catalog = deferred_doc.catalog().clone();
         let resolver = CatalogResolver::new(&catalog);
         deferred_doc.resolve_references(&resolver, &HtmlInlineRenderer::new());
@@ -1146,6 +1261,38 @@ mod load_tests {
             convert_document(&deferred_doc),
             convert_document(&load(source))
         );
+    }
+
+    // The file forms of `load_deferred` anchor includes at the file, and leave
+    // its cross-references for the caller to resolve.
+    #[test]
+    fn load_file_deferred_leaves_references_unresolved() {
+        use asciidoc_parser::parser::{CatalogResolver, HtmlInlineRenderer};
+
+        let dir = std::env::temp_dir().join(format!("adoc-load-deferred-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        let main = dir.join("main.adoc");
+        std::fs::write(&main, "See <<target>>.\n\ninclude::part.adoc[]\n").expect("write main");
+        std::fs::write(dir.join("part.adoc"), "[#target]\n== Section\n").expect("write part");
+
+        let options = Options::new().safe_mode(SafeMode::Safe);
+        let mut doc = load_file_deferred_with(&main, &options).expect("load");
+        let resolved = load_file_with(&main, &options).expect("load");
+        assert_eq!(
+            load_file_deferred(&main).expect("load").doctitle(),
+            doc.doctitle()
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let expected = convert_document(&resolved);
+        assert!(expected.contains("<a href=\"#target\">Section</a>"));
+        assert_ne!(convert_document(&doc), expected);
+
+        let catalog = doc.catalog().clone();
+        let warnings =
+            doc.resolve_references(&CatalogResolver::new(&catalog), &HtmlInlineRenderer::new());
+        assert!(warnings.is_empty());
+        assert_eq!(convert_document(&doc), expected);
     }
 
     // Resolving a cross-reference re-renders the whole content it appears in
@@ -1175,7 +1322,7 @@ mod load_tests {
 
         let opts = Options::new().safe_mode(SafeMode::Unsafe).input_file(&main);
 
-        let mut doc = load_deferred(source, &opts);
+        let mut doc = load_deferred_with(source, &opts);
         let catalog = doc.catalog().clone();
         let resolver = CatalogResolver::new(&catalog);
         doc.resolve_references(&resolver, &HtmlInlineRenderer::new());

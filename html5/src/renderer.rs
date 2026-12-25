@@ -6146,8 +6146,9 @@ mod tests {
         let main = dir.join("main.adoc");
         std::fs::write(&main, format!("= Doc\n\n{body}\n")).expect("write main.adoc");
 
-        let html = crate::convert_file_with(&main, &Options::new().safe_mode(safe).embedded(true))
-            .expect("convert the file");
+        let html =
+            crate::convert_file_with(&main, &Options::new().safe_mode(safe).standalone(false))
+                .expect("convert the file");
 
         let _ = std::fs::remove_dir_all(&dir);
         html
@@ -6308,7 +6309,7 @@ mod tests {
                 &Options::new()
                     .safe_mode(safe)
                     .base_dir(dir.clone())
-                    .set("data-uri"),
+                    .set_attribute("data-uri"),
             );
             let _ = fs::remove_dir_all(&dir);
             html
@@ -6487,7 +6488,7 @@ mod tests {
                 &Options::new()
                     .safe_mode(SafeMode::Safe)
                     .base_dir(base)
-                    .set("data-uri"),
+                    .set_attribute("data-uri"),
             );
             let _ = fs::remove_dir_all(&root);
 
@@ -6611,7 +6612,7 @@ mod tests {
                     &Options::new()
                         .safe_mode(safe)
                         .base_dir(dir.join("base"))
-                        .set("data-uri"),
+                        .set_attribute("data-uri"),
                 )
             };
 
@@ -7494,7 +7495,7 @@ mod tests {
         let html = convert_with(
             "= Doc\n\nBody.",
             &Options::new()
-                .unset("last-update-label")
+                .unset_attribute("last-update-label")
                 .reference_time(ReferenceTime::from_unix_timestamp(0)),
         );
 
@@ -7568,7 +7569,7 @@ mod tests {
         // In Asciidoctor only `notitle` controls the title of a standalone
         // document from the API. The document can still hide its title.
         for options in [
-            Options::new().unset("showtitle"),
+            Options::new().unset_attribute("showtitle"),
             Options::new().unset_default("showtitle"),
         ] {
             let options = options.standalone(true);
@@ -7595,9 +7596,11 @@ mod tests {
     fn embedded_title_responds_to_the_notitle_api_toggle() {
         // The linkage also applies to API-supplied attributes: unsetting
         // `notitle` from the API enables the title, setting it hides it.
-        let shown = crate::convert_with("= Doc\n\nBody.", &Options::new().unset("notitle"));
+        let shown =
+            crate::convert_with("= Doc\n\nBody.", &Options::new().unset_attribute("notitle"));
         assert!(shown.contains("<h1>Doc</h1>"));
-        let hidden = crate::convert_with("= Doc\n\nBody.", &Options::new().set("notitle"));
+        let hidden =
+            crate::convert_with("= Doc\n\nBody.", &Options::new().set_attribute("notitle"));
         assert!(!hidden.contains("<h1>"));
     }
 
@@ -9035,16 +9038,18 @@ mod tests {
         assert!(!locked.contains(relative), "{locked}");
 
         // The same holds for a document that is loaded first and then rendered,
-        // with or without its options.
+        // with or without its options. (Without them, a bare entry in the
+        // header looks the same as the lock.)
         let source = format!(":asset-uri-scheme:\n\n{video}");
         let options = Options::new().attribute("asset-uri-scheme", "https");
         let document = crate::load_with(&source, &options);
-        assert!(!crate::convert_document_with(&document, &options).contains(relative));
         assert!(!crate::convert_document(&document).contains(relative));
+        let parsed = options.parser_for(&source).parse(&source);
+        assert!(!crate::convert_document(&parsed.into()).contains(relative));
 
         let options = Options::new();
         let document = crate::load_with(&source, &options);
-        assert!(crate::convert_document_with(&document, &options).contains(relative));
+        assert!(crate::convert_document(&document).contains(relative));
     }
 
     #[test]
@@ -9326,7 +9331,7 @@ mod tests {
     fn inline_doctype_emits_only_the_first_blocks_inline_content() {
         let html = convert_with(
             "http://x[Y] is _z_\n\nignored",
-            &Options::new().doctype("inline"),
+            &Options::new().doctype(crate::Doctype::Inline),
         );
         assert_eq!(html, "<a href=\"http://x\">Y</a> is <em>z</em>");
     }
@@ -9354,7 +9359,10 @@ mod tests {
 
     #[test]
     fn inline_doctype_takes_a_verbatim_first_block() {
-        let html = convert_with("----\ncode &<\n----", &Options::new().doctype("inline"));
+        let html = convert_with(
+            "----\ncode &<\n----",
+            &Options::new().doctype(crate::Doctype::Inline),
+        );
         assert_eq!(html, "code &amp;&lt;");
     }
 
@@ -9363,7 +9371,7 @@ mod tests {
         // A list is not a paragraph/verbatim/raw block, so there is no inline
         // candidate; Asciidoctor warns and returns nil, and this crate (having
         // no logger) produces empty output.
-        let html = convert_with("* bullet", &Options::new().doctype("inline"));
+        let html = convert_with("* bullet", &Options::new().doctype(crate::Doctype::Inline));
         assert_eq!(html, "");
     }
 
@@ -9501,7 +9509,9 @@ mod tests {
     fn custom_stylesheet_link_mirrors_the_styles_directory() {
         let html = convert_with(
             "= Doc\n:stylesheet: custom.css\n:stylesdir: css\n\nBody.",
-            &Options::new().safe_mode(SafeMode::Unsafe).set("linkcss"),
+            &Options::new()
+                .safe_mode(SafeMode::Unsafe)
+                .set_attribute("linkcss"),
         );
         assert!(html.contains("<link rel=\"stylesheet\" href=\"css/custom.css\">"));
     }

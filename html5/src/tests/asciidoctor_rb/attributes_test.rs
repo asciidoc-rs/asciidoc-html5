@@ -10,8 +10,9 @@
 //! [`load_with`] (the convert-over-parse carve-out for *document state*), and
 //! the interpolation/block-attribute tests port through `convert` (embedded) /
 //! `convert_with(..standalone(true)..)` /
-//! `convert_with(..doctype("inline")..)`, the counterparts to Asciidoctor's
-//! `convert_string_to_embedded` / `convert_string` / `convert_inline_string`.
+//! `convert_with(..doctype(Doctype::Inline)..)`, the counterparts to
+//! Asciidoctor's `convert_string_to_embedded` / `convert_string` /
+//! `convert_inline_string`.
 //!
 //! What stays `non_normative!` here:
 //! - **`asciidoc-parser` model / mutation APIs with no rendered or document-
@@ -62,7 +63,7 @@ use crate::{
         assert_html::{assert_css, assert_xpath},
         sdd::*,
     },
-    Options, SafeMode,
+    Doctype, Options, SafeMode,
 };
 
 track_file!("ref/asciidoctor/test/attributes_test.rb");
@@ -90,7 +91,7 @@ fn convert_standalone(input: &str) -> String {
 /// Renders `input` with the inline doctype — the counterpart to Asciidoctor's
 /// `convert_inline_string`.
 fn convert_inline(input: &str, options: Options) -> String {
-    convert_with(input, &options.doctype("inline"))
+    convert_with(input, &options.doctype(Doctype::Inline))
 }
 
 /// Asserts that `html` contains `needle` (the counterpart to the Ruby suite's
@@ -377,7 +378,7 @@ mod assignment {
 "#
         );
 
-        let doc = load_with(":frog: Tanglefoot", &Options::new().unset("frog"));
+        let doc = load_with(":frog: Tanglefoot", &Options::new().unset_attribute("frog"));
         assert_eq!(doc.attribute_value("frog"), InterpretedValue::Unset);
     }
 
@@ -411,7 +412,7 @@ mod assignment {
 "#
         );
 
-        let doc = load_with(":frog: Tanglefoot", &Options::new().unset("frog"));
+        let doc = load_with(":frog: Tanglefoot", &Options::new().unset_attribute("frog"));
         assert_eq!(doc.attribute_value("frog"), InterpretedValue::Unset);
     }
 
@@ -429,7 +430,7 @@ mod assignment {
 
         // Ruby passes { 'frog' => nil }; this crate's `unset` expresses the
         // same delete.
-        let doc = load_with(":frog: Tanglefoot", &Options::new().unset("frog"));
+        let doc = load_with(":frog: Tanglefoot", &Options::new().unset_attribute("frog"));
         assert_eq!(doc.attribute_value("frog"), InterpretedValue::Unset);
     }
 
@@ -1042,7 +1043,7 @@ mod assignment {
 "#
         );
 
-        let doc = load_with(":cash: money", &Options::new().unset("cash"));
+        let doc = load_with(":cash: money", &Options::new().unset_attribute("cash"));
         assert_eq!(doc.attribute_value("cash"), InterpretedValue::Unset);
     }
 

@@ -34,7 +34,8 @@ documented behavior is guaranteed.
 |Asciidoctor option |`Options` method |Summary
 
 |`:attributes`
-|`attribute` / `set` / `unset` (and the `_default` soft-set variants)
+|`attribute` / `set_attribute` / `unset_attribute` (and the soft-set
+`attribute_default` / `set_default` / `unset_default`)
 |Supply document attributes from outside the document.
 
 |`:base_dir`
@@ -45,12 +46,16 @@ documented behavior is guaranteed.
 |`catalog_assets`
 |Record referenced images and links in the document catalog.
 
+|`:doctype`
+|`doctype`
+|The document type: `Doctype::Article` (the default) or `Doctype::Inline`.
+
 |`:safe`
 |`safe_mode`
 |The xref:ROOT:safe-modes.adoc[safe mode]; defaults to `secure`.
 
 |`:standalone`
-|`standalone` / `embedded`
+|`standalone`
 |Whether to emit a full document or body-only output.
 |===
 
@@ -112,8 +117,11 @@ assert!(html.contains("val=from-doc"));
 
 non_normative!(
     r#"
-The `set` / `unset` methods (and `set_default` / `unset_default`) turn an
-attribute on or off without giving it a value.
+The `set_attribute` / `unset_attribute` methods (and `set_default` /
+`unset_default`) turn an attribute on or off without giving it a value.
+
+All of these methods take a plain attribute name. The markers that Asciidoctor
+allows in a name, as in `name!` or `name@`, have no meaning here.
 
 == Choose standalone or embedded output
 
@@ -154,8 +162,8 @@ assert!(!embedded.starts_with("<!DOCTYPE html>"));
 
 non_normative!(
     r#"
-`embedded(true)` is the inverse spelling. Converting a file is standalone by
-default.
+Converting a file is standalone by default; `standalone(false)` selects body-only
+output.
 
 == Set the base directory
 
@@ -259,8 +267,8 @@ an image entry's `imagesdir` field is populated.
 
 Many Asciidoctor API options do not apply to this library:
 
-* *Backend and doctype.* `asciidoc_html5` always renders the `html5` backend and
-  the `article` doctype, so `:backend` and `:doctype` are fixed.
+* *Backend.* `asciidoc_html5` always renders the `html5` backend, so `:backend` is
+  fixed. Of the doctypes, it does not support `book` and `manpage`.
 * *Source mapping.* `:sourcemap` has no toggle because source locations are
   always tracked; an opt-in `source_locations` additionally embeds them into
   the rendered HTML. See xref:sourcemap.adoc[Source Locations].

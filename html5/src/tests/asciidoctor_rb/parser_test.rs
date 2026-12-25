@@ -25,9 +25,9 @@
 //!   covered by `sections_test`, `attribute_list_test`, and `blocks_test`;
 //! - the raw metadata-hash-shape assertion made without a document.
 
-use asciidoc_parser::{document::InterpretedValue, warnings::WarningKind, Document};
+use asciidoc_parser::{document::InterpretedValue, warnings::WarningKind};
 
-use crate::{convert, load, load_with, tests::sdd::*, Options};
+use crate::{convert, load, load_with, tests::sdd::*, Document, Options};
 
 track_file!("ref/asciidoctor/test/parser_test.rb");
 

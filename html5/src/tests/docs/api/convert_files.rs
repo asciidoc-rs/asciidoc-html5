@@ -58,9 +58,9 @@ fn loading_returns_a_document_with_block_structure() {
 When you load AsciiDoc, you parse the document (down to the block level) into a
 document model -- an in-memory tree of the document's elements. `asciidoc-html5`
 relies on https://crates.io/crates/asciidoc-parser[`asciidoc-parser`] for this
-step, which returns an
-https://docs.rs/asciidoc-parser/latest/asciidoc_parser/document/struct.Document.html[`asciidoc_parser::Document`].
-That object contains the full block structure of the AsciiDoc document.
+step. The `Document` you get back holds an
+https://docs.rs/asciidoc-parser/latest/asciidoc_parser/document/struct.Document.html[`asciidoc_parser::Document`],
+which contains the full block structure of the AsciiDoc document.
 
 "#
     );
@@ -124,7 +124,7 @@ let doc = asciidoc_html5::load_file("document.adoc")?;
 non_normative!(
     r#"
 If you already hold the source in memory, parse it with `load` instead. Both
-return an `asciidoc_parser::Document` you can inspect and later render with
+return a `Document` you can inspect and later render with
 `convert_document`.
 
 "#
@@ -182,7 +182,7 @@ paragraph blocks, by filtering the document's blocks on their context:
 
 [,rust]
 ----
-use asciidoc_parser::blocks::{FindBlocks, IsBlock};
+use asciidoc_html5::asciidoc_parser::blocks::{FindBlocks, IsBlock};
 
 let paragraphs = doc
     .child_blocks()

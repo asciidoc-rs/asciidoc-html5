@@ -65,7 +65,7 @@ Hello.
 
 You can set these attributes from the document header, as shown above, or supply
 them from outside the document -- with `adoc -a webfonts!` on the command line,
-or `Options::unset("webfonts")` through the xref:api:index.adoc[API]. An
+or `Options::unset_attribute("webfonts")` through the xref:api:index.adoc[API]. An
 attribute supplied from outside overrides a document-header assignment of the
 same name by default.
 

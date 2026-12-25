@@ -290,8 +290,8 @@ mod tests {
     fn default_stylesheet_is_copied_as_asciidoctor_css() {
         let options = Options::new()
             .safe_mode(SafeMode::Safe)
-            .set("linkcss")
-            .set("copycss");
+            .set_attribute("linkcss")
+            .set_attribute("copycss");
         let (dest, content) = plan("= Doc\n\nBody.", &options).expect("a copy");
         assert_eq!(dest, "asciidoctor.css");
         assert_eq!(content, DEFAULT_STYLESHEET.trim_end());
@@ -305,8 +305,8 @@ mod tests {
     fn default_stylesheet_honors_stylesdir() {
         let options = Options::new()
             .safe_mode(SafeMode::Safe)
-            .set("linkcss")
-            .set("copycss")
+            .set_attribute("linkcss")
+            .set_attribute("copycss")
             .attribute("stylesdir", "css");
         let (dest, content) = plan("= Doc\n\nBody.", &options).expect("a copy");
         assert_eq!(dest, "css/asciidoctor.css");
@@ -319,8 +319,8 @@ mod tests {
     fn copy_goes_where_the_escaped_link_points() {
         let options = Options::new()
             .safe_mode(SafeMode::Safe)
-            .set("linkcss")
-            .set("copycss");
+            .set_attribute("linkcss")
+            .set_attribute("copycss");
         let dest = |header: &str, options: &Options| {
             plan(&format!("= Doc\n{header}\n\nBody."), options).map(|(dest, _)| dest)
         };
@@ -360,14 +360,18 @@ mod tests {
     // when `copycss` is set.
     #[test]
     fn no_copy_when_the_stylesheet_is_embedded() {
-        let options = Options::new().safe_mode(SafeMode::Safe).set("copycss");
+        let options = Options::new()
+            .safe_mode(SafeMode::Safe)
+            .set_attribute("copycss");
         assert!(plan("= Doc\n\nBody.", &options).is_none());
     }
 
     // A document `:!copycss:` disables the copy even under a linking safe mode.
     #[test]
     fn document_can_disable_copycss() {
-        let options = Options::new().safe_mode(SafeMode::Safe).set("linkcss");
+        let options = Options::new()
+            .safe_mode(SafeMode::Safe)
+            .set_attribute("linkcss");
         assert!(plan("= Doc\n:!copycss:\n\nBody.", &options).is_none());
     }
 
@@ -376,8 +380,8 @@ mod tests {
     fn no_copy_when_the_stylesheet_is_disabled() {
         let options = Options::new()
             .safe_mode(SafeMode::Safe)
-            .set("linkcss")
-            .set("copycss");
+            .set_attribute("linkcss")
+            .set_attribute("copycss");
         assert!(plan("= Doc\n:stylesheet!:\n\nBody.", &options).is_none());
     }
 
@@ -396,7 +400,7 @@ mod tests {
         let options = Options::new()
             .safe_mode(SafeMode::Safe)
             .base_dir(dir.clone())
-            .set("linkcss")
+            .set_attribute("linkcss")
             .attribute("stylesdir", "css");
 
         let theme = options.clone().attribute("stylesheet", "theme.css");
@@ -428,12 +432,15 @@ mod tests {
         .is_none());
         assert!(plan(
             "= Doc\n:linkcss:\n:copycss:\n\nBody.",
-            &options.clone().unset("copycss")
+            &options.clone().unset_attribute("copycss")
         )
         .is_none());
 
-        let (dest, _) =
-            plan("= Doc\n:linkcss:\n\nBody.", &options.clone().set("copycss")).expect("a copy");
+        let (dest, _) = plan(
+            "= Doc\n:linkcss:\n\nBody.",
+            &options.clone().set_attribute("copycss"),
+        )
+        .expect("a copy");
         assert_eq!(dest, "asciidoctor.css");
 
         // The path a caller chooses wins over the document's.
@@ -456,8 +463,8 @@ mod tests {
             ("/abs/css", "/abs/css/asciidoctor.css"),
         ] {
             let options = Options::new()
-                .set("linkcss")
-                .set("copycss")
+                .set_attribute("linkcss")
+                .set_attribute("copycss")
                 .attribute("stylesdir", stylesdir);
 
             let (dest, _) = plan(
@@ -479,7 +486,7 @@ mod tests {
     fn no_copy_for_a_uri_stylesdir() {
         let options = Options::new()
             .safe_mode(SafeMode::Unsafe)
-            .set("linkcss")
+            .set_attribute("linkcss")
             .attribute("stylesdir", "https://example.org/css");
         assert!(plan("= Doc\n\nBody.", &options).is_none());
     }
@@ -492,8 +499,8 @@ mod tests {
         let options = Options::new()
             .safe_mode(SafeMode::Safe)
             .base_dir(dir.clone())
-            .set("linkcss")
-            .set("copycss")
+            .set_attribute("linkcss")
+            .set_attribute("copycss")
             .attribute("stylesheet", "absent.css");
         assert!(plan("= Doc\n\nBody.", &options).is_none());
         let _ = std::fs::remove_dir_all(&dir);
@@ -507,7 +514,7 @@ mod tests {
         let options = Options::new()
             .safe_mode(SafeMode::Safe)
             .base_dir(dir.clone())
-            .set("linkcss")
+            .set_attribute("linkcss")
             .attribute("copycss", "source.css")
             .attribute("stylesheet", "published.css");
         let (dest, content) = plan("= Doc\n\nBody.", &options).expect("a copy");
@@ -522,8 +529,8 @@ mod tests {
     fn no_copy_for_a_uri_stylesheet() {
         let options = Options::new()
             .safe_mode(SafeMode::Safe)
-            .set("linkcss")
-            .set("copycss")
+            .set_attribute("linkcss")
+            .set_attribute("copycss")
             .attribute("stylesheet", "https://example.org/theme.css");
         assert!(plan("= Doc\n\nBody.", &options).is_none());
     }

@@ -20,7 +20,9 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use asciidoc_html5::{AssetWriter, DirAssetWriter, Document, Options, ReferenceTime, SafeMode};
+use asciidoc_html5::{
+    Asset, AssetWriter, DirAssetWriter, Document, Options, ReferenceTime, SafeMode,
+};
 use asciidoc_parser::{
     document::Attribute,
     parser::SourceLine,
@@ -699,7 +701,7 @@ fn run_with_input(cli: &Cli, stdin: &mut dyn Read, stdout: &mut dyn Write) -> io
 /// once; the per-source base directory and input file are layered on top for
 /// each.
 ///
-/// Parsing surfaces warnings (see [`Document::warnings`]); how they reach
+/// Parsing surfaces warnings (see [`Document::warnings`](asciidoc_parser::Document::warnings)); how they reach
 /// `stderr`, and whether they raise the exit code, is governed by the
 /// `-q`/`-v`/`--failure-level` options, gathered once into a
 /// [`WarningReporter`]. Returns `true` when the run should exit non-zero — a
@@ -919,17 +921,17 @@ fn convert_source(
     // on the document: its header may set `outfilesuffix`. So assume that it
     // does not, and load the document again if it does.
     let assumed = output_target_for(cli, source, &assumed_output_suffix(cli)).ok();
-    let mut load_options = with_output_attributes(&options, assumed.as_ref());
-    let mut document = asciidoc_html5::load_with(&source_text, &load_options);
+    let load = |target: Option<&OutputTarget>| {
+        asciidoc_html5::load_with(&source_text, &with_output_attributes(&options, target))
+    };
+    let mut document = load(assumed.as_ref());
 
     let target = output_target_for(cli, source, &output_suffix(cli, &document));
     if let Ok(target) = &target {
         if assumed.as_ref() != Some(target) {
-            load_options = with_output_attributes(&options, Some(target));
-            document = asciidoc_html5::load_with(&source_text, &load_options);
+            document = load(Some(target));
         }
     }
-    let options = load_options;
     let read_parse = read_parse_start.elapsed();
 
     let doc_name = warning_document_name(input);
@@ -1014,7 +1016,7 @@ fn convert_source(
         // copy unless there is an output file.
         OutputTarget::Stdout => {
             let convert_start = Instant::now();
-            let html = asciidoc_html5::convert_document_with(&document, &options);
+            let html = asciidoc_html5::convert_document(&document);
             let convert = convert_start.elapsed();
 
             // As in Asciidoctor, output to a stream ends with a line feed,
@@ -1411,8 +1413,8 @@ struct OutputGuard<'a> {
 }
 
 impl AssetWriter for OutputGuard<'_> {
-    fn write_asset(&mut self, path: &Path, content: &[u8]) -> io::Result<()> {
-        let dest = self.inner.destination(path);
+    fn write_asset(&mut self, asset: &Asset<'_>) -> io::Result<()> {
+        let dest = self.inner.destination(asset.path());
         if same_file(&dest, &self.output) {
             log(format_args!(
                 "not copying the stylesheet to {}: it is the output file \
@@ -1428,7 +1430,7 @@ impl AssetWriter for OutputGuard<'_> {
                 "it is an input file",
             ))
         } else {
-            self.inner.write_asset(path, content)
+            self.inner.write_asset(asset)
         };
 
         if let Err(error) = result {
@@ -2501,9 +2503,9 @@ impl<'a> AttributeSpec<'a> {
         };
 
         match (assignment, soft) {
-            (Assignment::Unset, false) => options.unset(name),
+            (Assignment::Unset, false) => options.unset_attribute(name),
             (Assignment::Unset, true) => options.unset_default(name),
-            (Assignment::Set, false) => options.set(name),
+            (Assignment::Set, false) => options.set_attribute(name),
             (Assignment::Set, true) => options.set_default(name),
             (Assignment::Value(value), false) => options.attribute(name, value),
 
@@ -2689,7 +2691,7 @@ const DEFAULT_OUTPUT_SUFFIX: &str = ".html";
 /// while unsetting it with `-a` restores the default.
 ///
 /// The header entries are read directly because
-/// [`Document::attribute_value`] reports the state at the end of the document,
+/// [`Document::attribute_value`](asciidoc_parser::Document::attribute_value) reports the state at the end of the document,
 /// which an entry in the body can have changed.
 fn output_suffix(cli: &Cli, document: &Document) -> String {
     if !attribute_from_cli(cli, "outfilesuffix").is_some_and(|(_, locked)| locked) {

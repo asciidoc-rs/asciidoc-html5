@@ -23,7 +23,7 @@ use crate::{
         assert_html::{assert_css, assert_xpath},
         sdd::*,
     },
-    Options,
+    Doctype, Options,
 };
 
 track_file!("ref/asciidoctor/test/paragraphs_test.rb");
@@ -1248,7 +1248,7 @@ mod special {
 
             let output = convert_with(
                 "http://asciidoc.org[AsciiDoc] is a _lightweight_ markup language...\n\nignored",
-                &Options::new().doctype("inline"),
+                &Options::new().doctype(Doctype::Inline),
             );
 
             assert_eq!(

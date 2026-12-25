@@ -69,7 +69,7 @@ Find the first paragraph and read where it starts:
 
 [,rust]
 ----
-use asciidoc_parser::{
+use asciidoc_html5::asciidoc_parser::{
     blocks::{FindBlocks, IsBlock},
     HasSpan,
 };
@@ -104,7 +104,7 @@ file under `SafeMode::Safe` (the counterpart to Asciidoctor's `safe: :safe`):
 
 [,rust]
 ----
-use asciidoc_parser::{
+use asciidoc_html5::asciidoc_parser::{
     blocks::{FindBlocks, IsBlock},
     HasSpan, SafeMode,
 };
