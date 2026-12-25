@@ -17,9 +17,10 @@
 
 use asciidoc_parser::{
     blocks::{Block, FindBlocks, IsBlock, SectionBlock, SectionType},
-    document::InterpretedValue,
     Document,
 };
+
+use crate::{attributes::HeaderState, Options};
 
 /// Options controlling how
 /// [`convert_outline_with`](crate::convert_outline_with) generates the TOC,
@@ -75,29 +76,33 @@ impl OutlineOptions {
 /// [`convert_outline_with`](crate::convert_outline_with); see those for the
 /// full contract.
 pub(crate) fn render_outline(document: &Document, options: &OutlineOptions) -> String {
-    let toclevels = options.toclevels.unwrap_or_else(|| document.toc_levels());
-    let sectnumlevels = options
-        .sectnumlevels
-        .unwrap_or_else(|| attribute_usize(document, "sectnumlevels", 3));
+    let assumed = Options::for_document(document);
+    let header = HeaderState::without_options(document, &assumed);
 
-    // A document with no sections has no outline; `outline_level` signals that
-    // with `None`, which the public API surfaces as an empty string.
-    outline_level(document.child_blocks(), 0, toclevels, sectnumlevels).unwrap_or_default()
+    render_outline_blocks(
+        document.child_blocks(),
+        options
+            .toclevels
+            .unwrap_or_else(|| header.attributes.toc_levels()),
+        options
+            .sectnumlevels
+            .unwrap_or_else(|| header.attributes.sectnumlevels()),
+    )
 }
 
 /// Generates the HTML TOC for the sections among `blocks`, with the depth and
 /// numbering caps supplied directly rather than read from a `Document`.
 ///
-/// This is the block-slice counterpart of [`render_outline`], used by an
-/// AsciiDoc table cell's nested document: the cell exposes its parsed blocks
-/// and its resolved `toclevels`/`sectnumlevels` rather than a full
-/// [`Document`]. It returns an empty `String` when `blocks` holds no sections.
+/// The renderer uses this with the values in effect where the TOC appears, and
+/// for an AsciiDoc table cell's nested document, which exposes its parsed
+/// blocks rather than a full [`Document`]. It returns an empty `String` when
+/// `blocks` holds no sections, which the public API surfaces as is.
 pub(crate) fn render_outline_blocks<'src>(
-    blocks: &'src [Block<'src>],
+    blocks: impl Iterator<Item = &'src Block<'src>>,
     toclevels: usize,
     sectnumlevels: usize,
 ) -> String {
-    outline_level(blocks.iter(), 0, toclevels, sectnumlevels).unwrap_or_default()
+    outline_level(blocks, 0, toclevels, sectnumlevels).unwrap_or_default()
 }
 
 /// Emits one `<ul class="sectlevelN">` list for the sections among `blocks`,
@@ -230,15 +235,6 @@ fn anchor_open_len(rest: &str) -> Option<usize> {
 
     // Consume through the tag's closing `>`.
     after_a.find('>').map(|end| "<a".len() + end + 1)
-}
-
-/// Reads an unsigned-integer document attribute, falling back to `default` when
-/// it is unset or does not parse.
-fn attribute_usize(document: &Document, name: &str, default: usize) -> usize {
-    match &*document.attribute_value(name) {
-        InterpretedValue::Value(value) => value.parse().unwrap_or(default),
-        _ => default,
-    }
 }
 
 #[cfg(test)]

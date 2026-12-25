@@ -296,6 +296,39 @@ needs a caller-supplied `docdatetime`. The `<body class>` now carries the TOC
 classes Asciidoctor appends for a side-column TOC (`toc2 toc-left` /
 `toc2 toc-right`).
 
+### Attributes that change in the body
+
+Those accessors report each value as of the *end* of the document. Asciidoctor
+converts with the values the header leaves, and replays each attribute entry in
+the body as it reaches the block that follows it. `attributes.rs` reproduces
+that:
+
+- `HeaderState` holds the values as of the end of the header, which the
+  `<head>`, the header, the `max-width` style and the leading TOC use. Only a
+  document whose body changes an attribute needs more than the accessors: for
+  that one, the header is parsed again on its own, because `asciidoc-parser` does
+  not expose the values at that point.
+- `Attributes` is a layer of values over a document or over another layer. The
+  renderer reads block-level attributes (`imagesdir`, `icons`, `sectanchors`, …)
+  from a layer that it updates at each `Block::DocumentAttribute`. The footer
+  reads the same layer after the body. An AsciiDoc table cell adds a layer over
+  its parent's, which copies no values.
+
+Known limitations:
+
+- `asciidoc-parser` refuses some attributes in the body that Asciidoctor accepts
+  there, such as `version-label`, `last-update-label` and `toc-title`, and warns
+  about them. Such an entry has no effect.
+- An entry attached to a list item with a list continuation, outside of a
+  delimited block, takes effect from the start of the list, because that is where
+  `asciidoc-parser` puts it in the block tree.
+- `convert_document` has no `Options`. An attribute that has a default from the
+  API, that the header does not set and that the body changes has no value until
+  the body sets it. An AsciiDoc table cell that sets and then unsets an attribute
+  that the API unsets does set it. An attribute that the API locks is recognized
+  only if the last entry for it in the body assigns another value than the locked
+  one. Use `convert_document_with` for such a document.
+
 ### Syntax highlighting (`source-highlighter`)
 
 The two *client-side* highlighters — `highlightjs` (aka `highlight.js`) and
@@ -306,7 +339,7 @@ purely a matter of CSS classes on each source block's `<pre>`/`<code>` (e.g.
 `</body>` that load the highlighter — matching Asciidoctor's `HighlightJsAdapter`
 / `PrettifyAdapter`, and adding no new dependency. The `Highlighter` enum in
 `renderer.rs` resolves the active highlighter once from `source-highlighter`, and
-`Highlighter::from_document` / `highlighter_head` / `highlighter_footer` carry the
+`Highlighter::from_attributes` / `highlighter_head` / `highlighter_footer` carry the
 `highlightjsdir`/`highlightjs-theme`/`highlightjs-languages` and
 `prettifydir`/`prettify-theme` attributes. The *server-side* highlighters
 (`coderay`, `pygments`, `rouge`), which emit tokenized `<span>` markup, are **not

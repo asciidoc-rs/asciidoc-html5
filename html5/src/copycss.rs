@@ -23,9 +23,10 @@
 
 use std::path::{Component, Path, PathBuf};
 
-use asciidoc_parser::{document::InterpretedValue, Document, SafeMode};
+use asciidoc_parser::{document::InterpretedValue, SafeMode};
 
 use crate::{
+    attributes::Attributes,
     include_handler,
     options::Options,
     renderer::{
@@ -65,7 +66,10 @@ pub(crate) enum StylesheetDest {
 /// disabled — matching Asciidoctor. A custom stylesheet that is a URI (or lives
 /// under a URI `stylesdir`), or whose source cannot be read, yields `None`. So
 /// does a destination outside the output directory, except under `unsafe`.
-pub(crate) fn stylesheet_copy(document: &Document, options: &Options) -> Option<StylesheetCopy> {
+pub(crate) fn stylesheet_copy(
+    attributes: &Attributes<'_>,
+    options: &Options,
+) -> Option<StylesheetCopy> {
     // Asciidoctor copies the stylesheet only when converting below `secure`;
     // under `secure` the stylesheet is linked but never copied. This safe-mode
     // gate — not the attribute — is what keeps `secure` from copying, even when
@@ -76,13 +80,16 @@ pub(crate) fn stylesheet_copy(document: &Document, options: &Options) -> Option<
 
     // A disabled stylesheet ignores `linkcss`/`copycss` entirely; otherwise the
     // copy is gated on the stylesheet being linked and `copycss` being enabled.
-    if stylesheet_disabled(document) || !links_stylesheet(document) || !copycss_enabled(document) {
+    if stylesheet_disabled(attributes)
+        || !links_stylesheet(attributes)
+        || !copycss_enabled(attributes)
+    {
         return None;
     }
 
-    let stylesdir = attribute_str(document, "stylesdir").unwrap_or_default();
+    let stylesdir = attribute_str(attributes, "stylesdir").unwrap_or_default();
 
-    match custom_stylesheet_value(document) {
+    match custom_stylesheet_value(attributes) {
         // The default stylesheet: write the embedded `asciidoctor.css` at the
         // same `stylesdir` web path the head links it under (so with no
         // `stylesdir` it lands at the output root as `asciidoctor.css`).
@@ -95,7 +102,7 @@ pub(crate) fn stylesheet_copy(document: &Document, options: &Options) -> Option<
         }),
 
         // A custom stylesheet: mirror its web path and read its bytes.
-        Some(stylesheet) => custom_stylesheet_copy(document, options, &stylesheet, &stylesdir),
+        Some(stylesheet) => custom_stylesheet_copy(attributes, options, &stylesheet, &stylesdir),
     }
 }
 
@@ -103,9 +110,9 @@ pub(crate) fn stylesheet_copy(document: &Document, options: &Options) -> Option<
 /// unset. A `copycss=<path>` value counts as enabled — the path additionally
 /// names where the stylesheet is read from (see [`read_override`]). A bare
 /// `:copycss!:`, or `copycss` never set, is disabled.
-fn copycss_enabled(document: &Document) -> bool {
+fn copycss_enabled(attributes: &Attributes<'_>) -> bool {
     matches!(
-        &*document.attribute_value("copycss"),
+        &*attributes.value("copycss"),
         InterpretedValue::Set | InterpretedValue::Value(_)
     )
 }
@@ -113,7 +120,7 @@ fn copycss_enabled(document: &Document) -> bool {
 /// The plan for copying a *custom* linked stylesheet: its destination web path
 /// (relative to the output directory) paired with the CSS read from its source.
 fn custom_stylesheet_copy(
-    document: &Document,
+    attributes: &Attributes<'_>,
     options: &Options,
     stylesheet: &str,
     stylesdir: &str,
@@ -131,7 +138,7 @@ fn custom_stylesheet_copy(
     // As in Asciidoctor, `stylesdir` plays no part: it names where the copy
     // goes, not where it comes from. (An *embedded* stylesheet, by contrast, is
     // read from `stylesdir`.)
-    let target = read_override(document).unwrap_or_else(|| stylesheet.to_string());
+    let target = read_override(attributes).unwrap_or_else(|| stylesheet.to_string());
     let content = read_source(options, &target)?;
 
     Some(StylesheetCopy { dest, content })
@@ -141,8 +148,8 @@ fn custom_stylesheet_copy(
 /// `copycss` (set with no value). This lets a document copy a stylesheet from
 /// one location while linking it under another — Asciidoctor's "copy/link
 /// split".
-fn read_override(document: &Document) -> Option<String> {
-    match document.attribute_value("copycss").into_owned() {
+fn read_override(attributes: &Attributes<'_>) -> Option<String> {
+    match attributes.value("copycss").into_owned() {
         InterpretedValue::Value(path) if !path.is_empty() => Some(path),
         _ => None,
     }
@@ -225,6 +232,7 @@ mod tests {
     use std::path::PathBuf;
 
     use crate::{
+        attributes::Attributes,
         copycss::{stylesheet_copy, StylesheetDest},
         options::Options,
         renderer::DEFAULT_STYLESHEET,
@@ -237,7 +245,7 @@ mod tests {
     fn plan(source: &str, options: &Options) -> Option<(String, String)> {
         let mut parser = options.apply(asciidoc_parser::Parser::default());
         let document = parser.parse(source);
-        stylesheet_copy(&document, options).map(|copy| {
+        stylesheet_copy(&Attributes::of(&document), options).map(|copy| {
             let (StylesheetDest::Inside(dest) | StylesheetDest::Outside(dest)) = copy.dest;
             (dest.to_string_lossy().replace('\\', "/"), copy.content)
         })
