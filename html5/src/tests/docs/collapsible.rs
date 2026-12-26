@@ -291,7 +291,6 @@ non_normative!(
 
 The collapsible block is fully supported: the default and custom-title forms, the
 `%open` option, the collapsible paragraph, and the enclosure form all match
-Asciidoctor's output. To see exactly which other markup the renderer supports
-today, see the xref:ROOT:index.adoc[introduction].
+Asciidoctor's output.
 "#
 );

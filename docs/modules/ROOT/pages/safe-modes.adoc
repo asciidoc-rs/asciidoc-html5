@@ -35,7 +35,7 @@ defaults differ to match Asciidoctor: the API defaults to `secure`, while the
 
 == Effect on the default stylesheet
 
-Today the safe mode's most visible effect is whether the
+The safe mode's most visible effect is whether the
 xref:generate-html:default-stylesheet.adoc[default stylesheet] is _linked_ or
 _embedded_. Under `secure`, the converter links to _asciidoctor.css_ (a secure
 processor does not read the stylesheet file in order to embed it); under a lower
@@ -76,17 +76,83 @@ endif::safe-mode-secure[]
 These attributes can only be established when the document is processed; a
 document cannot change them itself.
 
-== Known limitations
+== What else the safe mode governs
 
-Most of what a safe mode governs in Asciidoctor now works here: the stylesheet
-link-versus-embed choice described above; `docinfo` (a `secure` document drops
-docinfo without reading the files); the `backend` and `doctype` locks (pinned to
-`html5` and `article`, closed to the document); the `docdir` and `docfile`
-concealment under `server` and `secure`; the `source-highlighter` and `icons`
-attribute restrictions (a `server` document cannot enable a highlighter, a
-`secure` document cannot enable icons); the `copycss` lock (a `server` document
-cannot trigger the stylesheet copy); the interactive and inline SVG
-referencing modes, which downgrade to a plain `<img>` under `secure`; and
-`data-uri` image embedding (an image, or an image-mode icon, is embedded as a
-base64 data URI only below `secure`). As the remaining converter behaviors
-arrive, they will honor the safe mode too.
+* Under `secure`, `include::` directives become links, docinfo is dropped, a
+document cannot turn on `icons`, images are not embedded under `data-uri`, and an
+SVG image with `opts=interactive` or `opts=inline` is a plain `<img>`.
+* Under `server` and `secure`, a document cannot turn on `docinfo`,
+`source-highlighter` or `copycss`, and `docdir` and `docfile` do not reveal where
+the document is.
+* In every mode, a document cannot change `backend` or `doctype`.
+
+== The files that a document can read and write
+
+These are the files that a conversion reads for a document, apart from the document
+itself:
+
+* the targets of `include::` directives
+* docinfo files
+* a custom stylesheet, to embed or to copy it
+* an SVG image with `opts=inline`
+* with `data-uri`, the images and the image-mode icons
+
+The safe mode decides which of them it may read:
+
+`unsafe`:: Any file that the process can read. An `include::` directive can show the
+contents of any text file.
+`safe` and `server`:: Files in the base directory. A symbolic link that leads out of
+it is not followed.
+`secure`:: None. The exception is a custom stylesheet in the base directory, and only
+if the caller unsets `linkcss`.
+
+The base directory is the one that contains the document, unless you set another.
+The API has none for a string, unless you set `Options::base_dir`,
+`Options::input_file` or the `docdir` attribute. Without one, a conversion reads no
+files, whatever the safe mode.
+
+All of this is about the files that `asciidoc-html5` reads itself. If you supply a
+handler, such as `Options::include_file_handler`, it decides what to read for the
+files that it is asked for. It is not asked for any under `secure`.
+
+The library writes one file at most, and only if you call a `_with_writer` entry
+point: the linked stylesheet, copied under `copycss`. The `adoc` command writes it
+as well, beside the HTML file. Under `unsafe`, a document can make `adoc` write the
+copy anywhere; with the API, the writer decides whether to allow that. Under `safe`,
+the copy stays in the output directory, but it can replace a file there. Under `server`, there is a copy only if the caller sets
+`copycss`. Under `secure`, there is none.
+
+The name of the HTML file is not up to the safe mode. The `outfilesuffix` of a
+document replaces its `.html` extension, but cannot move the file to another
+directory. Use `-o` to choose the name yourself.
+
+A conversion does not read over the network in any mode, even with
+`allow-uri-read`.
+
+[#untrusted-input]
+== Untrusted input
+
+*The output is not sanitized, whatever the safe mode.* A passthrough puts raw HTML
+into the output. So does a reference to an attribute, if the caller set the attribute
+to HTML or the document did so with a `pass:[]` macro. An inline SVG keeps its scripts.
+This is how AsciiDoc works, and Asciidoctor does the same. Before you serve the HTML of a document that you do not trust, run it through an
+HTML sanitizer, such as https://crates.io/crates/ammonia[`ammonia`].
+
+In addition:
+
+* Use `secure`. It is the default of the API, but the `adoc` command needs
+`-S secure`.
+* Do not use `unsafe`. It also removes the limit of 4096 bytes on the value of an
+attribute, without which a short document can use up all memory.
+* Limit the size of the input, and the time and memory that a conversion may take. A
+short document can have a long output: each `toc::[]` macro repeats the whole table of
+contents, for example.
+* Lower the limits of the parser if you need to. They are attributes, such as
+`max-attribute-value-size` and `max-attribute-expansion-size`, that only the caller
+can set. There is no limit on the size of an image, stylesheet, SVG or docinfo file
+that a conversion reads.
+* Do not let anyone change the files in the base directory during a conversion. A file
+that is replaced by a symbolic link at the right moment can still lead out of it.
+
+To report a vulnerability, see the
+https://github.com/asciidoc-rs/asciidoc-html5/blob/main/SECURITY.md[security policy].

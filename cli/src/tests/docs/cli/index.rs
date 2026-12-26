@@ -249,11 +249,9 @@ itself AsciiDoc, so you can pipe it back through `adoc` to preview it as HTML5:
 [NOTE]
 .Known limitations
 ====
-The `adoc` command covers a small part of the `asciidoctor` CLI. Beyond the
-`-a`/`--attribute` option shown above, it does not yet accept the many behavior
-options that `asciidoctor` provides, and its `--help` output is a single usage
-statement rather than the topic-grouped help of `asciidoctor`; the `manpage` help
-topic is not available.
+The `adoc` command does not have every option of `asciidoctor`. See
+xref:options.adoc[] for those that it has and those that it leaves out. The
+`manpage` help topic is not available.
 The short form of `--version` is `-V`. As with `asciidoctor`, `-v` on its own also
 prints the version, but only if standard input is a terminal; otherwise `adoc`
 converts standard input.

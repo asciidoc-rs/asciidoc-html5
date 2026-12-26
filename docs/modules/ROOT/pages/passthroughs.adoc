@@ -134,5 +134,7 @@ inline.
 The block and inline passthrough forms shown here all match Asciidoctor's
 output: the delimited block, the `pass` paragraph style, the `subs` attribute,
 the `pass:[]` macro with and without substitution values, and the single,
-double, and triple plus shorthands. To see which other markup the renderer
-supports today, see the xref:ROOT:index.adoc[introduction].
+double, and triple plus shorthands.
+
+A passthrough puts raw HTML into the output in every safe mode. If you do not trust
+the author of a document, see xref:safe-modes.adoc#untrusted-input[Untrusted input].

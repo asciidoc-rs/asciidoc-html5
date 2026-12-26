@@ -13,9 +13,9 @@
 //!
 //! # Examples
 //!
-//! ```no_run
+//! ```
 //! let html = asciidoc_html5::convert("= Hello\n\nWorld.");
-//! println!("{html}");
+//! assert!(html.contains("<p>World.</p>"));
 //! ```
 //!
 //! To convert an AsciiDoc file on disk, use [`convert_file`]:
@@ -45,6 +45,21 @@
 //! on `asciidoc-parser` works too, but its version must be compatible with the
 //! one this crate uses.
 //!
+//! # Security
+//!
+//! **The output is not sanitized.** AsciiDoc lets a document put raw HTML into
+//! the output, and no [`SafeMode`] changes that. Before you serve the HTML of a
+//! document that you do not trust, run it through an HTML sanitizer.
+//!
+//! The safe mode limits the files that a document can read and write. The
+//! default here is [`SafeMode::Secure`], which is the one to use for documents
+//! that you do not trust. (The default of the `adoc` command is
+//! [`SafeMode::Unsafe`].) No mode reads over the network.
+//!
+//! For the files that each mode can read and write, and for limits on time and
+//! memory, see [Safe Modes].
+//!
+//! [Safe Modes]: https://github.com/asciidoc-rs/asciidoc-html5/blob/main/docs/modules/ROOT/pages/safe-modes.adoc
 //! [Asciidoctor]: https://asciidoctor.org
 
 #![deny(missing_docs)]
@@ -94,6 +109,11 @@ pub use render_warning::{RenderFileKind, RenderWarning};
 
 #[cfg(test)]
 mod tests;
+
+/// Runs the examples in the README as tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
 
 /// Parses `source` as AsciiDoc and renders it to *embedded*, body-only HTML5.
 ///
@@ -275,9 +295,9 @@ fn emit_stylesheet_copy(
 /// document.
 ///
 /// This is the file-based counterpart to [`convert`]: it reads `path` as UTF-8
-/// and hands the contents to [`convert`]. It is the simplest way to turn an
-/// AsciiDoc file on disk into a full HTML5 document, mirroring Asciidoctor's
-/// `convert_file`.
+/// and renders the contents. Unlike [`convert`], it returns a complete document
+/// rather than only the body, and it knows the name and directory of the file.
+/// It mirrors Asciidoctor's `convert_file`.
 ///
 /// # Errors
 ///
@@ -607,22 +627,11 @@ fn read_input(path: &Path) -> Result<String, Error> {
 /// This crate does not re-implement inline formatting; it only assembles block
 /// structure around those fragments.
 ///
-/// # Baseline coverage
+/// # Coverage
 ///
-/// This crate now renders the document skeleton and header, paragraphs,
-/// sections, the preamble, verbatim (listing/literal/source) blocks, the
-/// delimited example/sidebar/open blocks, admonitions, quotes/verses, lists
-/// (unordered/ordered/description/callout), tables, STEM blocks, the media
-/// blocks (block images plus video/audio), the `toc::[]` macro, and thematic
-/// and page breaks. A construct the renderer does not handle emits a visible
-/// `<!-- asciidoc-html5: unsupported … -->` comment so the output stays
-/// well-formed and the gap is easy to see. The aim, as coverage grows, is
-/// parity with Asciidoctor's `html5` backend; icons are the main remaining
-/// gap. (Interactive SVG renders as an `<object>`; an `opts=inline` SVG embeds
-/// the file's `<svg>` contents — for both the inline `image:` and block
-/// `image::` forms; and `data-uri` embeds referenced images and image-mode
-/// icons as base64 `data:` URIs below `Secure` — each honoring the safe mode
-/// that the document was loaded under.)
+/// Every kind of block that `asciidoc-parser` produces is rendered. If a later
+/// version of it adds one that this crate does not know, the output has a
+/// visible `<!-- asciidoc-html5: unsupported … -->` comment in its place.
 ///
 /// # Files read while rendering
 ///

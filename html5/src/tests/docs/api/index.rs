@@ -344,11 +344,13 @@ document was loaded with.
 ====
 Asciidoctor's Ruby API converts to several backends (HTML5, DocBook, man pages,
 and more) and can register extensions and write output directly to a file.
-`asciidoc-html5` currently offers only HTML5 conversion, returning the rendered
-HTML as a `String`; apart from the document attributes shown above, it accepts no
-processing options and supports no extensions. Writing the output to a file is
-the job of the `adoc` CLI.
+`asciidoc-html5` offers only HTML5 conversion, returning the rendered HTML as a
+`String`, and supports no extensions. Writing the output to a file is the job of
+the `adoc` CLI.
 ====
+
+For the other settings that a conversion takes, such as the safe mode and the base
+directory, see xref:options.adoc[].
 
 == Next steps
 
