@@ -94,10 +94,10 @@ different directory from the source.
 
 If that path leads outside the output directory (`-a stylesdir=../css`, or an
 absolute path), the file is written there only in the `unsafe` mode, which is
-the default for `adoc`. In the other modes nothing is copied. Asciidoctor
-instead copies the file to a location inside the output directory, which the
-HTML does not link to. Those modes also refuse to write through a symbolic link
-in the output directory, which Asciidoctor follows.
+the default for `adoc`. In the other modes nothing is copied, and `adoc` warns
+about it. Asciidoctor instead copies the file to a location inside the output
+directory, which the HTML does not link to. Those modes also refuse to write
+through a symbolic link in the output directory, which Asciidoctor follows.
 
  $ adoc -a linkcss my-document.adoc
 
