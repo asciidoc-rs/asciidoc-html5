@@ -1,5 +1,9 @@
 use std::{fs, path::PathBuf};
 
+use asciidoc_parser::parser::{
+    IncludeContent, IncludeContext, IncludeFileHandler, IncludeResolution,
+};
+
 use crate::{tests::sdd::*, DirAssetWriter, Options, SafeMode};
 
 // These tests assert the standalone document shell (its stylesheet linking), so
@@ -269,9 +273,13 @@ it is not followed.
 if the caller unsets `linkcss`.
 
 The base directory is the one that contains the document, unless you set another.
-The API has none for a string, unless you set `Options::base_dir` or
-`Options::input_file`. Without one, a conversion reads no files, whatever the safe
-mode.
+The API has none for a string, unless you set `Options::base_dir`,
+`Options::input_file` or the `docdir` attribute. Without one, a conversion reads no
+files, whatever the safe mode.
+
+All of this is about the files that `asciidoc-html5` reads itself. If you supply a
+handler, such as `Options::include_file_handler`, it decides what to read for the
+files that it is asked for. It is not asked for any under `secure`.
 
 The library writes one file at most, and only if you call a `_with_writer` entry
 point: the linked stylesheet, copied under `copycss`. The `adoc` command writes it
@@ -348,6 +356,33 @@ A conversion does not read over the network in any mode, even with
     let source = format!("include::{}[]", base.join("part.adoc").display());
     let html = convert_with(&source, &Options::new().safe_mode(SafeMode::Unsafe));
     assert!(!html.contains("included text"));
+
+    // The `docdir` attribute gives one, but not if the document sets it.
+    let docdir = base.display().to_string();
+    let options_with_docdir = Options::new()
+        .safe_mode(SafeMode::Safe)
+        .attribute("docdir", &docdir);
+    let html = convert_with("include::part.adoc[]", &options_with_docdir);
+    assert!(html.contains("included text"));
+    let source = format!(":docdir: {docdir}\n\ninclude::part.adoc[]");
+    let html = convert_with(&source, &Options::new().safe_mode(SafeMode::Unsafe));
+    assert!(!html.contains("included text"));
+
+    // A handler from the caller is not confined, and not used under `secure`.
+    #[derive(Debug)]
+    struct Handler;
+
+    impl IncludeFileHandler for Handler {
+        fn resolve_target(&self, _context: &IncludeContext<'_>) -> IncludeResolution {
+            IncludeResolution::Found(IncludeContent::new("handler text"))
+        }
+    }
+
+    for (mode, used) in [(SafeMode::Server, true), (SafeMode::Secure, false)] {
+        let options = options(mode).include_file_handler(Handler);
+        let html = convert_with("include::../outside.adoc[]", &options);
+        assert_eq!(html.contains("handler text"), used);
+    }
 
     // The copy of the stylesheet, which replaces a file in the output
     // directory.
