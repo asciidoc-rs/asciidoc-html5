@@ -2427,14 +2427,28 @@ fn render_warning_subject(document: &Document, warning: &RenderWarning) -> Strin
 /// Whether `warning` is about a stylesheet that need not be copied, because its
 /// source is its destination in `output_dir`, or because the destination
 /// exists. As in Asciidoctor, that is not worth a warning.
+///
+/// A path that climbs out of `output_dir`, or an absolute one elsewhere, is
+/// worth a warning even if the file exists, again as in Asciidoctor.
 fn stylesheet_is_in_place(warning: &RenderWarning, output_dir: &Path) -> bool {
-    let RenderWarning::StylesheetNotCopied { path, dest, .. } = warning else {
-        return false;
-    };
+    match warning {
+        RenderWarning::StylesheetNotCopied { path, dest, .. } => {
+            let dest = output_dir.join(dest);
+            dest.is_file()
+                || normalize_lexically(&dest)
+                    .is_some_and(|dest| Some(dest) == normalize_lexically(path))
+        }
 
-    let dest = output_dir.join(dest);
-    dest.is_file()
-        || normalize_lexically(&dest).is_some_and(|dest| Some(dest) == normalize_lexically(path))
+        RenderWarning::StylesheetOutsideOutputDir { dest, .. } => {
+            dest.is_absolute()
+                && dest.is_file()
+                && normalize_lexically(output_dir)
+                    .zip(normalize_lexically(dest))
+                    .is_some_and(|(dir, dest)| dest.starts_with(dir))
+        }
+
+        _ => false,
+    }
 }
 
 /// Locks `mutex`, whether or not a panic interrupted an earlier use of it.

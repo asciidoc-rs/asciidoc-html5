@@ -8,7 +8,7 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-/// What a file that rendering reads is for.
+/// What a file that the conversion reads is for.
 ///
 /// More kinds may be added, so a `match` on this needs a wildcard arm.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -30,6 +30,9 @@ pub enum RenderFileKind {
 
     /// A docinfo file.
     Docinfo,
+
+    /// The target of an `include::` directive.
+    Include,
 }
 
 impl RenderFileKind {
@@ -41,6 +44,7 @@ impl RenderFileKind {
             Self::Image => "image",
             Self::Svg => "SVG",
             Self::Docinfo => "file",
+            Self::Include => "include file",
         }
     }
 
@@ -59,7 +63,8 @@ impl RenderFileKind {
 ///
 /// None of these stops the conversion. Asciidoctor logs each of them as a
 /// warning, and [`Display`](fmt::Display) gives the text of its message, without
-/// the name of the document that some of its messages start with.
+/// the name of the document that some of its messages start with. The text
+/// differs where this crate does something else than Asciidoctor.
 ///
 /// More problems may be added, and more fields to each, so a `match` on this
 /// needs a wildcard arm and a `..` in each pattern.
@@ -89,6 +94,19 @@ pub enum RenderWarning {
         path: PathBuf,
 
         /// Where the copy would have gone, relative to the output directory.
+        dest: PathBuf,
+    },
+
+    /// The stylesheet that the page links to was not copied, because its
+    /// destination is an absolute path or climbs out of the output directory,
+    /// which the safe mode does not allow.
+    ///
+    /// Asciidoctor copies it to somewhere in the output directory instead,
+    /// where the page does not link to.
+    #[non_exhaustive]
+    StylesheetOutsideOutputDir {
+        /// The path that the page links to, relative to the output directory
+        /// unless it is absolute.
         dest: PathBuf,
     },
 
@@ -123,7 +141,9 @@ pub enum RenderWarning {
         /// What the file is for.
         kind: RenderFileKind,
 
-        /// The path as the document gives it.
+        /// The path as the document gives it. In an included file, the target
+        /// of an `include::` directive has the directory of that file in
+        /// front.
         target: String,
     },
 
@@ -144,7 +164,9 @@ impl RenderWarning {
     #[must_use]
     pub fn file_kind(&self) -> RenderFileKind {
         match self {
-            Self::StylesheetNotCopied { .. } => RenderFileKind::StylesheetCopy,
+            Self::StylesheetNotCopied { .. } | Self::StylesheetOutsideOutputDir { .. } => {
+                RenderFileKind::StylesheetCopy
+            }
 
             Self::NotReadable { kind, .. }
             | Self::Empty { kind, .. }
@@ -173,6 +195,13 @@ impl fmt::Display for RenderWarning {
                 "{} does not exist or cannot be read: {}",
                 kind.name(),
                 path.display()
+            ),
+
+            Self::StylesheetOutsideOutputDir { dest } => write!(
+                f,
+                "stylesheet not copied to {}: the safe mode only allows a relative path within \
+                 the output directory",
+                dest.display()
             ),
 
             Self::Empty { path, .. } => {

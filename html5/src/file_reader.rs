@@ -14,8 +14,8 @@ use asciidoc_parser::SafeMode;
 
 use crate::{
     include_handler::{
-        jail_breach, read_confined, read_confined_bytes, resolve_in_dir, ReadBytesOutcome,
-        ReadOutcome,
+        jail_breach, read_confined, read_confined_bytes, resolve_in_dir, JailBreach,
+        ReadBytesOutcome, ReadOutcome,
     },
     render_warning::{RenderFileKind, RenderWarning, WarningLog},
     renderer::looks_like_uri,
@@ -191,19 +191,7 @@ impl FileReader {
     fn locate(&self, kind: RenderFileKind, dir: &str, target: &str) -> PathBuf {
         if let Some(base_dir) = &self.base_dir {
             let breach = jail_breach(base_dir, self.safe, dir, target);
-            if breach.climbs {
-                self.report(RenderWarning::ClimbsOutOfBaseDir {
-                    kind,
-                    target: join(dir, target),
-                });
-            }
-
-            if breach.outside {
-                self.report(RenderWarning::OutsideBaseDir {
-                    kind,
-                    target: join(dir, target),
-                });
-            }
+            report_breach(&self.log, kind, breach, dir, target);
         }
 
         self.resolve(dir, target)
@@ -232,6 +220,30 @@ impl FileReader {
             ReadBytesOutcome::Read(bytes) => Some(bytes),
             ReadBytesOutcome::NotFound | ReadBytesOutcome::NotReadable => None,
         }
+    }
+}
+
+/// Reports to `log` that `target`, in the directory `dir`, breaks out of the
+/// jail, if `breach` says that it does.
+pub(crate) fn report_breach(
+    log: &WarningLog,
+    kind: RenderFileKind,
+    breach: JailBreach,
+    dir: &str,
+    target: &str,
+) {
+    if breach.climbs {
+        log.report(RenderWarning::ClimbsOutOfBaseDir {
+            kind,
+            target: join(dir, target),
+        });
+    }
+
+    if breach.outside {
+        log.report(RenderWarning::OutsideBaseDir {
+            kind,
+            target: join(dir, target),
+        });
     }
 }
 
