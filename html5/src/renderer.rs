@@ -19,13 +19,9 @@
 //! [`FindBlocks::child_blocks`], so the same machinery handles arbitrary
 //! nesting.
 //!
-//! This is a *baseline*: the constructs wired up below (the document skeleton,
-//! header, paragraphs, sections, the preamble, verbatim blocks, and thematic
-//! and page breaks) exercise every mechanism the full renderer needs.
-//! Everything else falls through [`Renderer::unsupported`], which emits a
-//! visible HTML comment rather than guessing — so output stays well-formed and
-//! coverage gaps are obvious. Adding a construct means adding one arm and one
-//! `render_*` method.
+//! Every block that the parser produces has a method here. A kind of block that
+//! a later parser adds falls through to [`Renderer::unsupported`], which emits
+//! a visible HTML comment rather than guessing.
 
 use std::{borrow::Cow, collections::HashSet, ops::Range};
 
@@ -4594,8 +4590,7 @@ impl<'a> Renderer<'a> {
     /// image gains a captioned `Figure N.` title *after* its content
     /// (unlike most blocks, whose title precedes their content).
     ///
-    /// The remaining advanced image mode builds on this baseline in its own
-    /// issue: icons (#50). Below `Secure`, an interactive SVG target
+    /// Below `Secure`, an interactive SVG target
     /// (`opts=interactive`) renders as an `<object>`, and an `opts=inline` SVG
     /// embeds the file's `<svg>` contents directly (see the SVG handling
     /// below); at `Secure` or above both fall back to a plain `<img>`.
@@ -5110,7 +5105,7 @@ impl<'a> Renderer<'a> {
         }
     }
 
-    /// Emits a visible placeholder for a construct the baseline does not yet
+    /// Emits a visible placeholder for a construct that the renderer does not
     /// handle, keeping the output well-formed while making the gap obvious.
     fn unsupported(&mut self, context: &str) {
         self.line(&format!(
@@ -10203,7 +10198,7 @@ mod tests {
     #[test]
     fn unsupported_block_emits_a_visible_placeholder_comment() {
         // `unsupported` is the documented forward-compat fallback for a
-        // construct the baseline does not yet render (see ARCHITECTURE.md). No
+        // construct the renderer does not handle (see ARCHITECTURE.md). No
         // document currently reaches it — every parser block context is either
         // handled or dropped — so its contract is pinned here directly: a
         // single well-formed HTML comment naming the offending context.
