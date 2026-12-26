@@ -102,19 +102,18 @@ pub(crate) fn prepare_inline_svg(
     // `<!DOCTYPE …>`), but only when the content does not already start with
     // the tag, matching Asciidoctor's `SvgPreambleRx` guard.
     if !svg.starts_with("<svg") {
-        if let Some(start) = find_svg_tag_start(&svg) {
-            svg = svg[start..].to_string();
+        if let Some(without_preamble) = strip_svg_preamble(&svg) {
+            svg = without_preamble.to_string();
         }
     }
 
     // Rewrite the opening tag's dimensions only when at least one was supplied.
-    if let Some(old_tag) = svg_start_tag(&svg).filter(|_| width.is_some() || height.is_some()) {
-        let old_tag = old_tag.to_string();
-
-        // Drop the tag's existing width/height/style, then re-close it with the
+    if let Some((tag, rest)) =
+        split_svg_start_tag(&svg).filter(|_| width.is_some() || height.is_some())
+    {
+        // Drop the tag's existing width/height/style, then close it with the
         // requested dimensions appended (width before height, each when given).
-        let mut new_tag = strip_svg_dimension_attrs(&old_tag);
-        new_tag.pop(); // The trailing `>`, re-added after the new dimensions.
+        let mut new_tag = strip_svg_dimension_attrs(tag);
 
         if let Some(width) = width {
             new_tag.push_str(&format!(r#" width="{width}""#));
@@ -124,47 +123,38 @@ pub(crate) fn prepare_inline_svg(
             new_tag.push_str(&format!(r#" height="{height}""#));
         }
 
-        new_tag.push('>');
-        svg = format!("{new_tag}{}", &svg[old_tag.len()..]);
+        svg = format!("{new_tag}>{rest}");
     }
 
     Some(svg)
 }
 
-/// Finds the byte offset of the first `<svg` opening tag — a `<svg` immediately
+/// Returns `svg` from its first `<svg` opening tag on — a `<svg` immediately
 /// followed by whitespace or `>` — or `None` when the content has none.
 ///
-/// This is the target of Asciidoctor's `SvgPreambleRx`
-/// (`/\A.*?(?=<svg[\s>])/`): everything before that offset is the preamble to
-/// strip.
-fn find_svg_tag_start(svg: &str) -> Option<usize> {
-    let mut from = 0;
-    while let Some(rel) = svg[from..].find("<svg") {
-        let index = from + rel;
-        match svg[index + 4..].chars().next() {
-            Some(next) if next == '>' || next.is_whitespace() => return Some(index),
-            _ => from = index + 4,
-        }
-    }
-    None
+/// Everything before that tag is the preamble that Asciidoctor's
+/// `SvgPreambleRx` (`/\A.*?(?=<svg[\s>])/`) matches.
+fn strip_svg_preamble(svg: &str) -> Option<&str> {
+    svg.match_indices("<svg")
+        .filter_map(|(index, _)| svg.get(index..))
+        .find(|rest| {
+            rest.strip_prefix("<svg").is_some_and(|after_name| {
+                after_name.starts_with(|c: char| c == '>' || c.is_whitespace())
+            })
+        })
 }
 
-/// Returns the opening `<svg …>` tag at the very start of `svg`, or `None` when
-/// the content does not begin with one.
+/// Splits `svg` around the `>` that ends the opening `<svg …>` tag at its very
+/// start, or returns `None` when the content does not begin with one.
 ///
 /// Ports Asciidoctor's `SvgStartTagRx` (`/\A<svg(?:\s[^>]*)?>/`): the tag is
 /// `<svg` followed either directly by `>` or by whitespace, then the run of
 /// attribute characters up to the first `>`.
-fn svg_start_tag(svg: &str) -> Option<&str> {
-    let rest = svg.strip_prefix("<svg")?;
-    match rest.chars().next() {
-        Some('>') => Some(&svg[.."<svg>".len()]),
-        Some(next) if next.is_whitespace() => {
-            let close = rest.find('>')?;
-            Some(&svg[..4 + close + 1])
-        }
-        _ => None,
-    }
+fn split_svg_start_tag(svg: &str) -> Option<(&str, &str)> {
+    svg.split_once('>').filter(|(tag, _)| {
+        tag.strip_prefix("<svg")
+            .is_some_and(|attrs| attrs.is_empty() || attrs.starts_with(char::is_whitespace))
+    })
 }
 
 /// Removes every `width`, `height`, and `style` attribute (each with its
@@ -176,51 +166,36 @@ fn svg_start_tag(svg: &str) -> Option<&str> {
 /// to its matching closing quote.
 fn strip_svg_dimension_attrs(tag: &str) -> String {
     let mut result = String::with_capacity(tag.len());
-    let mut index = 0;
+    let mut chars = tag.chars();
 
-    while index < tag.len() {
-        if let Some(end) = match_dimension_attr(tag, index) {
-            index = end;
-            continue;
+    loop {
+        if let Some(rest) = strip_dimension_attr(chars.as_str()) {
+            chars = rest.chars();
+        } else if let Some(ch) = chars.next() {
+            result.push(ch);
+        } else {
+            return result;
         }
-
-        let ch = tag[index..]
-            .chars()
-            .next()
-            .expect("index is a char boundary");
-        result.push(ch);
-        index += ch.len_utf8();
     }
-
-    result
 }
 
-/// If a ` width="…"`, ` height="…"`, or ` style="…"` attribute (single- or
-/// double-quoted) begins at byte `start` in `tag`, returns the byte offset just
-/// past its closing quote; otherwise `None`.
-fn match_dimension_attr(tag: &str, start: usize) -> Option<usize> {
+/// If `tag` begins with a ` width="…"`, ` height="…"`, or ` style="…"`
+/// attribute (single- or double-quoted), returns what follows its closing
+/// quote; otherwise `None`.
+fn strip_dimension_attr(tag: &str) -> Option<&str> {
     // Exactly one leading whitespace character, matching the regex's `\s`.
-    let whitespace = tag[start..].chars().next()?;
-    if !whitespace.is_whitespace() {
-        return None;
-    }
-    let mut pos = start + whitespace.len_utf8();
+    let attr = tag.strip_prefix(char::is_whitespace)?;
 
     // One of the dimension attribute names, immediately followed by `=`.
-    let name = ["width=", "height=", "style="]
+    let value = ["width=", "height=", "style="]
         .into_iter()
-        .find(|name| tag[pos..].starts_with(name))?;
-    pos += name.len();
+        .find_map(|name| attr.strip_prefix(name))?;
 
     // A quote, then everything up to its next occurrence (the lazy `CC_ANY*?`).
-    let quote = tag[pos..].chars().next()?;
-    if quote != '"' && quote != '\'' {
-        return None;
-    }
-    pos += quote.len_utf8();
-
-    let close = tag[pos..].find(quote)?;
-    Some(pos + close + quote.len_utf8())
+    let (_, rest) = ['"', '\'']
+        .into_iter()
+        .find_map(|quote| value.strip_prefix(quote)?.split_once(quote))?;
+    Some(rest)
 }
 
 #[cfg(test)]
@@ -390,8 +365,8 @@ mod tests {
     /// regex-free helpers that back them.
     mod prepare {
         use super::super::{
-            find_svg_tag_start, match_dimension_attr, normalize_source, prepare_inline_svg,
-            strip_svg_dimension_attrs, svg_start_tag,
+            normalize_source, prepare_inline_svg, split_svg_start_tag, strip_dimension_attr,
+            strip_svg_dimension_attrs, strip_svg_preamble,
         };
 
         const SAMPLE: &str = concat!(
@@ -463,21 +438,24 @@ mod tests {
         }
 
         #[test]
-        fn find_svg_tag_start_skips_the_preamble() {
-            assert_eq!(find_svg_tag_start("<?xml?>\n<svg >"), Some(8));
-            assert_eq!(find_svg_tag_start("<svg>"), Some(0));
+        fn strip_svg_preamble_finds_the_opening_tag() {
+            assert_eq!(strip_svg_preamble("<?xml?>\n<svg >"), Some("<svg >"));
+            assert_eq!(strip_svg_preamble("<svg>"), Some("<svg>"));
             // A `<svgfoo` that is not a real tag is skipped for a later one.
-            assert_eq!(find_svg_tag_start("<svgfoo><svg>"), Some(8));
-            assert_eq!(find_svg_tag_start("no tag here"), None);
+            assert_eq!(strip_svg_preamble("<svgfoo><svg>"), Some("<svg>"));
+            assert_eq!(strip_svg_preamble("no tag here"), None);
         }
 
         #[test]
-        fn svg_start_tag_matches_the_opening_tag() {
-            assert_eq!(svg_start_tag("<svg>rest"), Some("<svg>"));
-            assert_eq!(svg_start_tag(r#"<svg a="1">rest"#), Some(r#"<svg a="1">"#));
+        fn split_svg_start_tag_matches_the_opening_tag() {
+            assert_eq!(split_svg_start_tag("<svg>rest"), Some(("<svg", "rest")));
+            assert_eq!(
+                split_svg_start_tag(r#"<svg a="1">rest"#),
+                Some((r#"<svg a="1""#, "rest"))
+            );
             // `<svgfoo>` is not an opening `<svg>` tag (no whitespace or `>`).
-            assert_eq!(svg_start_tag("<svgfoo>"), None);
-            assert_eq!(svg_start_tag("nope"), None);
+            assert_eq!(split_svg_start_tag("<svgfoo>"), None);
+            assert_eq!(split_svg_start_tag("nope"), None);
         }
 
         #[test]
@@ -496,21 +474,23 @@ mod tests {
         }
 
         #[test]
-        fn match_dimension_attr_boundaries() {
-            let tag = r#" width="1" x="2""#;
-            // Matches the leading ` width="1"` (bytes 0..10).
-            assert_eq!(match_dimension_attr(tag, 0), Some(10));
+        fn strip_dimension_attr_boundaries() {
+            // Strips the leading ` width="1"` and nothing after it.
+            assert_eq!(
+                strip_dimension_attr(r#" width="1" x="2""#),
+                Some(r#" x="2""#)
+            );
             // A non-dimension attribute does not match.
-            assert_eq!(match_dimension_attr(tag, 10), None);
+            assert_eq!(strip_dimension_attr(r#" x="2""#), None);
             // Without leading whitespace, no match.
-            assert_eq!(match_dimension_attr(r#"width="1""#, 0), None);
+            assert_eq!(strip_dimension_attr(r#"width="1""#), None);
             // An opening quote with no closing quote does not match (the value
             // scan runs off the end), so a malformed tag is left intact rather
             // than swallowing the rest of the string.
-            assert_eq!(match_dimension_attr(r#" width="unclosed"#, 0), None);
+            assert_eq!(strip_dimension_attr(r#" width="unclosed"#), None);
             // A value character that is not a quote after `name=` does not
             // match.
-            assert_eq!(match_dimension_attr(r#" width=bare"#, 0), None);
+            assert_eq!(strip_dimension_attr(r#" width=bare"#), None);
         }
 
         // A malformed opening tag whose `width` has no closing quote is left

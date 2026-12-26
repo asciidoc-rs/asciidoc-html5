@@ -1,0 +1,60 @@
+name: Fuzz smoke test
+
+# A short, cheap fuzzing pass over the cargo-fuzz target. It runs weekly and on
+# demand only, never on pull requests, so it never blocks a merge. Longer runs
+# are meant to be done locally; see `fuzz/README.md`.
+on:
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: How long to fuzz, in seconds
+        default: "300"
+  schedule:
+    - cron: "17 7 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    name: Fuzz convert
+
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install nightly Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: nightly
+
+      - name: Install cargo-fuzz
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        with:
+          tool: cargo-fuzz
+
+      - name: Build seed corpus
+        working-directory: fuzz
+        run: python3 seed_corpus.py
+
+      - name: Fuzz
+        working-directory: fuzz
+        env:
+          SECONDS_TO_FUZZ: ${{ inputs.seconds || '300' }}
+        run: >
+          cargo +nightly fuzz run convert corpus/convert --
+          -dict=asciidoc.dict
+          -max_total_time="$SECONDS_TO_FUZZ"
+          -timeout=10
+          -rss_limit_mb=2048
+          -malloc_limit_mb=1024
+          -max_len=16384
+
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-artifacts
+          path: fuzz/artifacts/convert

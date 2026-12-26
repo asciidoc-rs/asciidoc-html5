@@ -23,29 +23,34 @@ pub(crate) fn encode(bytes: &[u8]) -> String {
     for chunk in bytes.chunks(3) {
         // Pack the (up to three) bytes into a 24-bit big-endian group; the
         // missing bytes of a short final chunk are treated as zero.
-        let b0 = chunk[0] as u32;
-        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
-        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
-        let group = (b0 << 16) | (b1 << 8) | b2;
+        let byte = |index| u32::from(chunk.get(index).copied().unwrap_or_default());
+        let group = (byte(0) << 16) | (byte(1) << 8) | byte(2);
 
         // Emit four 6-bit sextets, replacing the ones that decode only padding
         // bytes with `=`: one `=` when the chunk had two bytes, two when it had
         // one.
-        out.push(ALPHABET[(group >> 18) as usize & 0x3f] as char);
-        out.push(ALPHABET[(group >> 12) as usize & 0x3f] as char);
+        out.push(sextet(group >> 18));
+        out.push(sextet(group >> 12));
         out.push(if chunk.len() > 1 {
-            ALPHABET[(group >> 6) as usize & 0x3f] as char
+            sextet(group >> 6)
         } else {
             '='
         });
-        out.push(if chunk.len() > 2 {
-            ALPHABET[group as usize & 0x3f] as char
-        } else {
-            '='
-        });
+        out.push(if chunk.len() > 2 { sextet(group) } else { '=' });
     }
 
     out
+}
+
+/// The character for the low six bits of `bits`.
+fn sextet(bits: u32) -> char {
+    // Six bits always index into the 64 characters of the alphabet.
+    char::from(
+        ALPHABET
+            .get(bits as usize & 0x3f)
+            .copied()
+            .unwrap_or_default(),
+    )
 }
 
 #[cfg(test)]

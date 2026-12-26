@@ -62,6 +62,22 @@
 //! [Safe Modes]: https://github.com/asciidoc-rs/asciidoc-html5/blob/main/docs/modules/ROOT/pages/safe-modes.adoc
 //! [Asciidoctor]: https://asciidoctor.org
 
+#![deny(missing_docs)]
+#![forbid(unsafe_code)]
+// No input may make the renderer panic. These lints reject the constructs that
+// could, including string slices, which panic if an index falls inside a
+// character. The unit tests are exempt, because a panic there is a failed test.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        clippy::panic,
+        clippy::string_slice,
+        clippy::unwrap_used
+    )
+)]
+
 use std::{fs, path::Path, sync::Arc};
 
 mod asset_writer;

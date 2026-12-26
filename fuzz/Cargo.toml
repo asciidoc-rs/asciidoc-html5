@@ -1,0 +1,29 @@
+[package]
+edition = "2021"
+name = "asciidoc-html5-fuzz"
+publish = false
+version = "0.0.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+asciidoc-html5 = { path = "../html5" }
+libfuzzer-sys = "0.4.13"
+
+# Keep this crate out of the main workspace so that `cargo test --workspace`
+# on stable never tries to build libFuzzer.
+[workspace]
+members = ["."]
+
+# Some mistakes, such as an integer overflow, only panic with these on.
+[profile.release]
+debug-assertions = true
+overflow-checks = true
+
+[[bin]]
+bench = false
+doc = false
+name = "convert"
+path = "fuzz_targets/convert.rs"
+test = false

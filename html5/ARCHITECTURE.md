@@ -460,6 +460,9 @@ returned HTML is byte-identical to the writer-less path.
 - **Parity tests** live in `src/tests`. They port the pinned Ruby suite in
   `ref/asciidoctor/test`, which encodes the exact tags, classes and ids that we
   target, and check the claims of the AsciiDoc and Asciidoctor documentation.
+- **Fuzzing**: the `convert` target in [`fuzz/`](../fuzz/README.md) runs weekly
+  and looks for input that panics, hangs or exhausts memory. The lints at the
+  top of `lib.rs` reject the constructs that could panic in the first place.
 - The three CI gates in [`CLAUDE.md`](../CLAUDE.md) (`fmt`, `clippy -D warnings`,
   `test`) all pass.
 
