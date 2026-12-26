@@ -40,8 +40,86 @@ and every footnote has its own number. Asciidoctor can give two footnotes the sa
 number and id.
 * An empty `table-caption` or `appendix-caption` turns the numbered label off, like
 an unset one. Asciidoctor drops the word but keeps the number.
-* A file that includes itself is repeated once. Asciidoctor repeats it up to the
-maximum include depth.
+* An `include` directive for a file that is already being included with the same
+attributes stays text, with an error. This is so even if a condition in the file
+would end the repetition. A document that includes itself is therefore repeated
+once. Asciidoctor follows such an `include` until the condition or the maximum
+include depth stops it.
+
+== Safe modes
+
+The xref:safe-modes.adoc[safe modes] are stricter than in Asciidoctor in these
+places:
+
+* In `server` mode, a document that sets `docinfo` does not get its docinfo files.
+Set the attribute from the CLI or the API instead.
+Asciidoctor documents the same rule but does not apply it.
+* In `safe` and `server` mode, the value of an attribute is cut off after 4,096
+bytes, without a warning. Asciidoctor does this only in `secure` mode. To change
+the limit, set `max-attribute-value-size` from the CLI or the API.
+* A document cannot set the `safe-mode-<name>` attribute of another mode. In
+Asciidoctor, `:safe-mode-unsafe:` works in every mode.
+* In `safe` and `server` mode, a symbolic link in the base directory that leads out
+of it is not followed. This applies to every file that a document can name: an
+include, a docinfo file, a stylesheet, and an image or icon to embed. Asciidoctor
+checks only the path of the link, and reads the file.
+
+== Warnings
+
+The wording of a warning is not meant to match Asciidoctor's, so a program that
+reads the messages has to know both. These are the most common ones that differ:
+
+[cols="1,1"]
+|===
+|Asciidoctor |`asciidoc-html5`
+
+|`unterminated listing block`
+|`closing marker for delimited block not found`
+
+|`section title out of sequence`
+|`section heading level skipped`
+
+|`id assigned to block already in use: a`
+|`duplicate ID: "a" is already registered`
+
+|`multiple ids detected in style attribute`
+|`multiple IDs were found in a shorthand element attribute; only the last one is used`
+
+|`level 0 sections can only be used when doctype is book`
+|`level 0 section headings not supported`
+
+|`dropping cell because it exceeds specified number of columns`
+|`dropping table cell because it exceeds the specified number of columns`
+
+|`dropping cells from incomplete row detected end of table`
+|`dropping cells from incomplete row; detected end of table`
+
+|`table missing leading separator; recovering automatically`
+|`table is missing a leading separator; recovering automatically`
+
+|`invalid substitution type for paragraph: a`
+|`invalid substitution type for block: a`
+
+|`unknown style for paragraph: a`
+|`unknown style for paragraph block: a`
+|===
+
+Some warnings also differ in what they report:
+
+* A missing include file is named as the document writes it. Asciidoctor gives the
+full path.
+* A warning about the tags of an include file names the tag, but not the file or the
+line in it.
+* A warning about an `endif` that does not match does not say which one was expected.
+* A duplicate id is reported at the line that sets the id. Asciidoctor gives the
+line of the block or section title below it.
+* An `ifdef`, `ifndef` or `ifeval` without an `endif` is reported at its own line.
+Asciidoctor gives the last line of the file.
+* An undefined cross reference, a reference to a missing attribute and an unknown
+footnote are reported with their line. Asciidoctor gives none.
+* There are warnings for things that Asciidoctor passes over in silence: a block
+title or attribute list with no block after it, a block anchor whose name is empty
+or not valid, and a section title below the deepest level.
 
 == The page
 
