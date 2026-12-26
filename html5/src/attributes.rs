@@ -319,7 +319,7 @@ impl<'a> HeaderState<'a> {
         }
 
         let header = options
-            .apply(Parser::default())
+            .apply(Parser::default(), &std::sync::Arc::default())
             .parse(&state.header_source());
 
         let toc = state.changes_any(&TOC_ATTRIBUTES);
@@ -481,7 +481,9 @@ impl<'a> HeaderState<'a> {
 
         // Resolve it again, with every value that the body changes locked to
         // the one in `attributes`.
-        let mut parser = self.options.apply(Parser::default());
+        let mut parser = self
+            .options
+            .apply(Parser::default(), &std::sync::Arc::default());
         for name in &self.changed {
             let lock = ModificationContext::ApiOnly;
             parser = match &*attributes.value(name) {
@@ -636,7 +638,10 @@ mod tests {
     /// Loads `source` under `options`, but does not tell the document what they
     /// are.
     fn without_options(source: &str, options: &Options) -> Document {
-        options.parser_for(source).parse(source).into()
+        options
+            .parser_for(source, &std::sync::Arc::default())
+            .parse(source)
+            .into()
     }
 
     fn embed(source: &str) -> String {

@@ -34,10 +34,12 @@ use asciidoc_parser::{
 use crate::{
     attributes::resolve_alias,
     docinfo_handler::FsDocinfoFileHandler,
+    file_reader::FileReader,
     image_file_handler::{
         resume_image_file_handler, FsImageFileHandler, InlineSvgRenderer, PausableImageFileHandler,
     },
     include_handler::{normalize, FsIncludeFileHandler},
+    render_warning::{RenderWarning, RenderWarningHandler, WarningLog},
     svg_file_handler::FsSvgFileHandler,
 };
 
@@ -284,6 +286,12 @@ pub struct Options {
     /// and the `Arc`/`Send + Sync` note on
     /// [`include_file_handler`](Self::include_file_handler).
     image_file_handler: Option<Arc<dyn ImageFileHandler + Send + Sync>>,
+
+    /// Called with each problem found while rendering. `None` discards them.
+    /// See [`render_warning_handler`](Self::render_warning_handler) and the
+    /// `Arc`/`Send + Sync` note on
+    /// [`include_file_handler`](Self::include_file_handler).
+    render_warning_handler: Option<RenderWarningHandler>,
 }
 
 /// One recorded attribute directive: a name, what to do with it, and whether
@@ -840,6 +848,59 @@ impl Options {
         self
     }
 
+    /// Supplies a function to call with each problem found while rendering,
+    /// such as an image to embed that does not exist. By default such problems
+    /// go unnoticed: the output is the same as Asciidoctor's, which logs a
+    /// warning for each.
+    ///
+    /// The problems are those of the files that the conversion reads: a custom
+    /// stylesheet to embed or to copy, an image embedded under the `data-uri`
+    /// attribute, an SVG image with `opts=inline`, and a docinfo file (only
+    /// where its path leaves the base directory). A file that a custom handler,
+    /// such as an [`svg_file_handler`](Self::svg_file_handler), was asked for
+    /// is that handler's to report. The problems found while parsing, such as a
+    /// missing include file, are in the
+    /// [`warnings`](asciidoc_parser::Document::warnings) of the
+    /// [`Document`](crate::Document) instead.
+    ///
+    /// The function is called on the thread that renders the document, before
+    /// the converted document is returned. This includes the problems with
+    /// images in inline content, though those are read when the document is
+    /// loaded. Each conversion gives the same warning only once, even if the
+    /// document uses the file more than once.
+    ///
+    /// The function must be `Send + Sync` — see the note on
+    /// [`include_file_handler`](Self::include_file_handler).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::{Arc, Mutex};
+    ///
+    /// use asciidoc_html5::{convert_with, Options, SafeMode};
+    ///
+    /// let warnings = Arc::new(Mutex::new(vec![]));
+    /// let sink = warnings.clone();
+    /// let options = Options::new()
+    ///     .safe_mode(SafeMode::Safe)
+    ///     .base_dir(".")
+    ///     .set_attribute("data-uri")
+    ///     .render_warning_handler(move |warning| sink.lock().unwrap().push(warning.to_string()));
+    ///
+    /// let html = convert_with("image::no-such-image.png[]", &options);
+    /// assert!(html.contains(r#"src="data:image/png;base64,""#));
+    ///
+    /// let warnings = warnings.lock().unwrap();
+    /// assert!(warnings[0].starts_with("image to embed not found or not readable: "));
+    /// ```
+    pub fn render_warning_handler<F: Fn(&RenderWarning) + Send + Sync + 'static>(
+        mut self,
+        handler: F,
+    ) -> Self {
+        self.render_warning_handler = Some(RenderWarningHandler(Arc::new(handler)));
+        self
+    }
+
     /// Overrides the attribute `name` with an explicit string `value`.
     ///
     /// This is Asciidoctor's `-a name=value`: the value wins over any
@@ -915,7 +976,10 @@ impl Options {
     /// Seeds `parser` with the safe mode and the recorded attribute directives,
     /// returning the parser ready to parse. Directives are applied in order, so
     /// a later one for the same name wins.
-    pub(crate) fn apply(&self, mut parser: Parser) -> Parser {
+    ///
+    /// The files that the parser reads to render inline content, and the
+    /// docinfo files, are reported to `log` if they can't be read.
+    pub(crate) fn apply(&self, mut parser: Parser, log: &Arc<WarningLog>) -> Parser {
         // The safe mode is established first. `with_safe_mode` also populates
         // the `safe-mode-*` intrinsic attributes, which a bare `Parser` does
         // not set on its own.
@@ -1263,6 +1327,7 @@ impl Options {
         // get filesystem-backed docinfo, SVG, and image resolution from a base
         // directory, or replace any subset of the four.
         let base_dir = self.effective_base_dir();
+        let files = self.file_reader(log.clone());
         match (&self.include_file_handler, &base_dir) {
             (Some(handler), _) => {
                 parser = parser.with_include_file_handler(DynIncludeFileHandler(handler.clone()));
@@ -1275,9 +1340,9 @@ impl Options {
         }
         let docinfo_file_handler = match (&self.docinfo_file_handler, &base_dir) {
             (Some(handler), _) => Some(handler.clone()),
-            (None, Some(base)) => {
+            (None, Some(_)) => {
                 let handler: Arc<dyn DocinfoFileHandler + Send + Sync> =
-                    Arc::new(FsDocinfoFileHandler::new(base.clone(), mode));
+                    Arc::new(FsDocinfoFileHandler(files.clone()));
                 Some(handler)
             }
             (None, None) => None,
@@ -1288,20 +1353,18 @@ impl Options {
                 unnamed: docfile_source.is_none(),
             });
         }
-        match (&self.svg_file_handler, &base_dir) {
-            (Some(handler), _) => {
-                parser = parser.with_svg_file_handler(DynSvgFileHandler(handler.clone()));
-            }
-            (None, Some(base)) => {
-                parser = parser.with_svg_file_handler(FsSvgFileHandler::new(base.clone(), mode));
-            }
-            (None, None) => {}
-        }
+
+        // Without a base directory, an inline SVG shows its alt text whether or
+        // not there is a handler, but only the handler can report it.
+        parser = match &self.svg_file_handler {
+            Some(handler) => parser.with_svg_file_handler(DynSvgFileHandler(handler.clone())),
+            None => parser.with_svg_file_handler(FsSvgFileHandler(files.clone())),
+        };
         let image_file_handler = match (&self.image_file_handler, base_dir) {
             (Some(handler), _) => Some(handler.clone()),
-            (None, Some(base)) => {
+            (None, Some(_)) => {
                 let handler: Arc<dyn ImageFileHandler + Send + Sync> =
-                    Arc::new(FsImageFileHandler::new(base, mode));
+                    Arc::new(FsImageFileHandler(files));
                 Some(handler)
             }
             (None, None) => None,
@@ -1362,8 +1425,8 @@ impl Options {
     /// whose replacement text is the only output that shows it. The parser
     /// skips preprocessing for a source that has neither a name nor any
     /// preprocessor directive, which is much of the cost of a small document.
-    pub(crate) fn parser_for(&self, source: &str) -> Parser {
-        let parser = self.apply(Parser::default());
+    pub(crate) fn parser_for(&self, source: &str, log: &Arc<WarningLog>) -> Parser {
+        let parser = self.apply(Parser::default(), log);
         if parser.primary_file_name().is_none() && source.contains("include::") {
             parser.with_primary_file_name(UNNAMED_DOCUMENT)
         } else {
@@ -1519,6 +1582,11 @@ impl Options {
                 .stylesheet_content
                 .clone_from(&overrides.stylesheet_content);
         }
+        if overrides.render_warning_handler.is_some() {
+            options
+                .render_warning_handler
+                .clone_from(&overrides.render_warning_handler);
+        }
         options
     }
 
@@ -1548,6 +1616,29 @@ impl Options {
             .find(|mode| level == Some(*mode as u32));
 
         Self::default().safe_mode(mode.unwrap_or(SafeMode::Secure))
+    }
+
+    /// The log for the warnings of one rendering, which passes them on to the
+    /// caller's handler.
+    pub(crate) fn warning_log(&self) -> Arc<WarningLog> {
+        Arc::new(WarningLog::with_handler(
+            self.render_warning_handler.clone(),
+        ))
+    }
+
+    /// The reader for the files that the conversion needs, which reports to
+    /// `log` those that can't be read.
+    pub(crate) fn file_reader(&self, log: Arc<WarningLog>) -> FileReader {
+        let allow_uri_read = matches!(
+            self.last_action("allow-uri-read"),
+            Some(Action::Set | Action::Value(_))
+        );
+        FileReader::new(
+            self.effective_base_dir(),
+            self.safe_mode_or_default(),
+            allow_uri_read,
+            log,
+        )
     }
 
     /// The safe mode conversion runs under, defaulting to [`SafeMode::Secure`]

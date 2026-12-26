@@ -4,7 +4,8 @@
 //! Behavioral unit tests for an individual module stay next to that module's
 //! code. This tree holds the tests that are tied to a tracked specification or
 //! documentation file, plus the shared no-op coverage markers in [`sdd`]. The
-//! one exception is [`page_frame`], whose subject spans several modules.
+//! exceptions are [`page_frame`] and [`render_warnings`], whose subjects span
+//! several modules.
 
 mod asciidoc_lang;
 mod asciidoctor;
@@ -13,4 +14,5 @@ mod assert_html;
 mod docs;
 mod neutralize_datetime;
 mod page_frame;
+mod render_warnings;
 mod sdd;

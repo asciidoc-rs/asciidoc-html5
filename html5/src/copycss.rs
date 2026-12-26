@@ -27,6 +27,7 @@ use asciidoc_parser::{document::InterpretedValue, SafeMode};
 
 use crate::{
     attributes::Attributes,
+    file_reader::FileReader,
     include_handler,
     options::Options,
     renderer::{
@@ -69,6 +70,7 @@ pub(crate) enum StylesheetDest {
 pub(crate) fn stylesheet_copy(
     attributes: &Attributes<'_>,
     options: &Options,
+    files: &FileReader,
 ) -> Option<StylesheetCopy> {
     // Asciidoctor copies the stylesheet only when converting below `secure`;
     // under `secure` the stylesheet is linked but never copied. This safe-mode
@@ -102,7 +104,9 @@ pub(crate) fn stylesheet_copy(
         }),
 
         // A custom stylesheet: mirror its web path and read its bytes.
-        Some(stylesheet) => custom_stylesheet_copy(attributes, options, &stylesheet, &stylesdir),
+        Some(stylesheet) => {
+            custom_stylesheet_copy(attributes, options, files, &stylesheet, &stylesdir)
+        }
     }
 }
 
@@ -122,6 +126,7 @@ fn copycss_enabled(attributes: &Attributes<'_>) -> bool {
 fn custom_stylesheet_copy(
     attributes: &Attributes<'_>,
     options: &Options,
+    files: &FileReader,
     stylesheet: &str,
     stylesdir: &str,
 ) -> Option<StylesheetCopy> {
@@ -139,7 +144,8 @@ fn custom_stylesheet_copy(
     // goes, not where it comes from. (An *embedded* stylesheet, by contrast, is
     // read from `stylesdir`.)
     let target = read_override(attributes).unwrap_or_else(|| stylesheet.to_string());
-    let content = read_source(options, &target)?;
+    let (StylesheetDest::Inside(path) | StylesheetDest::Outside(path)) = &dest;
+    let content = files.read_stylesheet_to_copy(&target, path)?;
 
     Some(StylesheetCopy { dest, content })
 }
@@ -152,27 +158,6 @@ fn read_override(attributes: &Attributes<'_>) -> Option<String> {
     match attributes.value("copycss").into_owned() {
         InterpretedValue::Value(path) if !path.is_empty() => Some(path),
         _ => None,
-    }
-}
-
-/// Reads the stylesheet source at `target`, resolving it against the base
-/// directory and confining the read to the safe mode's jail — the same
-/// machinery that reads an `include::` target or an embedded stylesheet.
-/// Returns `None` when there is no base directory to anchor the read or the
-/// file cannot be read.
-fn read_source(options: &Options, target: &str) -> Option<String> {
-    let base_dir = options.effective_base_dir()?;
-    let safe = options.safe_mode_or_default();
-
-    let path = include_handler::resolve(&base_dir, safe, None, target);
-
-    // A stylesheet source only needs its content; a missing, unreadable, or
-    // non-UTF-8 file is simply unavailable here.
-    match include_handler::read_confined(&base_dir, safe, &path) {
-        include_handler::ReadOutcome::Read(content) => Some(content),
-        include_handler::ReadOutcome::NotFound
-        | include_handler::ReadOutcome::NotReadable
-        | include_handler::ReadOutcome::NotDecodable => None,
     }
 }
 
@@ -258,7 +243,7 @@ fn has_drive_prefix(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::{path::PathBuf, sync::Arc};
 
     use crate::{
         attributes::Attributes,
@@ -274,9 +259,10 @@ mod tests {
     fn plan(source: &str, options: &Options) -> Option<(String, String)> {
         // Only a standalone document has a stylesheet by default.
         let options = &options.clone().standalone(true);
-        let mut parser = options.apply(asciidoc_parser::Parser::default());
+        let mut parser = options.apply(asciidoc_parser::Parser::default(), &Arc::default());
         let document = parser.parse(source);
-        stylesheet_copy(&Attributes::of(&document), options).map(|copy| {
+        let files = options.file_reader(Arc::default());
+        stylesheet_copy(&Attributes::of(&document), options, &files).map(|copy| {
             let (StylesheetDest::Inside(dest) | StylesheetDest::Outside(dest)) = copy.dest;
             (dest.to_string_lossy().replace('\\', "/"), copy.content)
         })

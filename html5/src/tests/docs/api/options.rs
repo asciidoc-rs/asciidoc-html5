@@ -1,3 +1,5 @@
+use std::sync::{Arc, Mutex};
+
 use crate::{convert, convert_with, load_with, tests::sdd::*, Options, SafeMode};
 
 track_file!("docs/modules/api/pages/options.adoc");
@@ -5,9 +7,9 @@ track_file!("docs/modules/api/pages/options.adoc");
 // This crate's "API Options" page. It documents the subset of Asciidoctor's API
 // options that `asciidoc_html5` supports, mapped onto the `Options` builder:
 // `attribute`/`attribute_default`, `standalone`/`embedded`, `safe_mode`,
-// `base_dir`, and `catalog_assets`. Each shown Rust snippet is verified here;
-// the surrounding prose, the summary table, and the closing "Options without a
-// counterpart" list are non-normative.
+// `base_dir`, `catalog_assets`, and `render_warning_handler`. Each shown Rust
+// snippet is verified here; the surrounding prose, the summary table, and the
+// closing "Options without a counterpart" list are non-normative.
 
 non_normative!(
     r#"
@@ -49,6 +51,11 @@ documented behavior is guaranteed.
 |`:doctype`
 |`doctype`
 |The document type: `Doctype::Article` (the default) or `Doctype::Inline`.
+
+|`:logger`
+|`render_warning_handler`
+|A function to call with each problem found while rendering. (The problems found
+while parsing are in `Document::warnings`.)
 
 |`:safe`
 |`safe_mode`
@@ -263,6 +270,55 @@ non_normative!(
 See xref:catalog-assets.adoc[Catalog Assets] for the full picture, including how
 an image entry's `imagesdir` field is populated.
 
+== Report files that cannot be read
+
+A conversion does not fail if it cannot read a file that it needs, such as a custom
+stylesheet, or an image to embed under the `data-uri` attribute. To find out, give
+`render_warning_handler` a function to call with each such problem:
+
+"#
+);
+
+// `render_warning_handler` is called with each file that can't be read.
+#[test]
+fn render_warning_handler_reports_unreadable_files() {
+    verifies!(
+        r#"
+[,rust]
+----
+use asciidoc_html5::{convert_with, Options, SafeMode};
+
+let opts = Options::new()
+    .safe_mode(SafeMode::Safe)
+    .base_dir("docs")
+    .set_attribute("data-uri")
+    .render_warning_handler(|warning| eprintln!("warning: {warning}"));
+let html = convert_with("image::missing.png[]", &opts);
+----
+
+"#
+    );
+
+    let warnings = Arc::new(Mutex::new(vec![]));
+    let sink = warnings.clone();
+    let opts = Options::new()
+        .safe_mode(SafeMode::Safe)
+        .base_dir("docs")
+        .set_attribute("data-uri")
+        .render_warning_handler(move |warning| sink.lock().unwrap().push(warning.to_string()));
+    let _html = convert_with("image::missing.png[]", &opts);
+
+    let warnings = warnings.lock().unwrap();
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].starts_with("image to embed not found or not readable: "));
+}
+
+non_normative!(
+    r#"
+The function is called while the document is rendered. It gets a `RenderWarning`,
+whose text is that of the warning Asciidoctor logs. Problems found while parsing,
+such as a missing include file, are in `Document::warnings` instead.
+
 == Options without a counterpart
 
 Many Asciidoctor API options do not apply to this library:
@@ -273,7 +329,7 @@ Many Asciidoctor API options do not apply to this library:
   always tracked; an opt-in `source_locations` additionally embeds them into
   the rendered HTML. See xref:sourcemap.adoc[Source Locations].
 * *Ruby and template machinery.* `:converter`, `:eruby`, `:extensions`,
-  `:extension_registry`, `:logger`, the `:template_*` options, and `:timings`
+  `:extension_registry`, the `:template_*` options, and `:timings`
   are specific to Asciidoctor's Ruby runtime and template engines.
 * *Output writing.* `:to_file`, `:to_dir`, and `:mkdirs` do not apply because
   the library returns a `String`; the xref:cli:options.adoc[`adoc` CLI] handles

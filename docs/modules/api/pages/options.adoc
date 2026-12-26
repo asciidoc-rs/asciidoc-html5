@@ -37,6 +37,11 @@ documented behavior is guaranteed.
 |`doctype`
 |The document type: `Doctype::Article` (the default) or `Doctype::Inline`.
 
+|`:logger`
+|`render_warning_handler`
+|A function to call with each problem found while rendering. (The problems found
+while parsing are in `Document::warnings`.)
+
 |`:safe`
 |`safe_mode`
 |The xref:ROOT:safe-modes.adoc[safe mode]; defaults to `secure`.
@@ -132,6 +137,28 @@ assert_eq!(doc.catalog().links(), ["https://example.org"]);
 See xref:catalog-assets.adoc[Catalog Assets] for the full picture, including how
 an image entry's `imagesdir` field is populated.
 
+== Report files that cannot be read
+
+A conversion does not fail if it cannot read a file that it needs, such as a custom
+stylesheet, or an image to embed under the `data-uri` attribute. To find out, give
+`render_warning_handler` a function to call with each such problem:
+
+[,rust]
+----
+use asciidoc_html5::{convert_with, Options, SafeMode};
+
+let opts = Options::new()
+    .safe_mode(SafeMode::Safe)
+    .base_dir("docs")
+    .set_attribute("data-uri")
+    .render_warning_handler(|warning| eprintln!("warning: {warning}"));
+let html = convert_with("image::missing.png[]", &opts);
+----
+
+The function is called while the document is rendered. It gets a `RenderWarning`,
+whose text is that of the warning Asciidoctor logs. Problems found while parsing,
+such as a missing include file, are in `Document::warnings` instead.
+
 == Options without a counterpart
 
 Many Asciidoctor API options do not apply to this library:
@@ -142,7 +169,7 @@ Many Asciidoctor API options do not apply to this library:
   always tracked; an opt-in `source_locations` additionally embeds them into
   the rendered HTML. See xref:sourcemap.adoc[Source Locations].
 * *Ruby and template machinery.* `:converter`, `:eruby`, `:extensions`,
-  `:extension_registry`, `:logger`, the `:template_*` options, and `:timings`
+  `:extension_registry`, the `:template_*` options, and `:timings`
   are specific to Asciidoctor's Ruby runtime and template engines.
 * *Output writing.* `:to_file`, `:to_dir`, and `:mkdirs` do not apply because
   the library returns a `String`; the xref:cli:options.adoc[`adoc` CLI] handles

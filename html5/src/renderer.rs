@@ -27,7 +27,7 @@
 //! coverage gaps are obvious. Adding a construct means adding one arm and one
 //! `render_*` method.
 
-use std::{borrow::Cow, collections::HashSet, ops::Range, path::PathBuf};
+use std::{borrow::Cow, collections::HashSet, ops::Range};
 
 use asciidoc_parser::{
     attributes::{Attrlist, ElementAttribute},
@@ -45,6 +45,7 @@ use asciidoc_parser::{
 
 use crate::{
     attributes::{entry_name, locked_in_cell, Attributes, HeaderState},
+    file_reader::FileReader,
     html::{class_attribute, escape_quote, id_attribute, source_line_attribute, strip_tags},
     svg_file_handler,
 };
@@ -574,21 +575,19 @@ pub(crate) fn custom_stylesheet_value(attributes: &Attributes<'_>) -> Option<Str
     }
 }
 
-/// The relative filesystem path of a custom stylesheet that should be *embedded
-/// from disk*, or `None` when there is nothing to read: the stylesheet is the
-/// default, unset, *linked* (so only a `<link>` is needed), or a URI (which the
-/// library never fetches). The returned target joins `stylesdir` and
-/// `stylesheet` the way Asciidoctor's `normalize_system_path` would, ready to
-/// resolve against the base directory.
+/// The location of a custom stylesheet that should be *embedded*, or `None`
+/// when there is nothing to read: the stylesheet is the default, unset, or
+/// *linked* (so only a `<link>` is needed). It is a relative filesystem path,
+/// or a URI (which the library never fetches). The returned target joins
+/// `stylesdir` and `stylesheet` the way Asciidoctor's `normalize_system_path`
+/// would, ready to resolve against the base directory.
 ///
-/// Reading the file is left to [`convert_with`](crate::convert_with), which
-/// holds the base directory and safe mode; the renderer itself stays free of
-/// filesystem access.
+/// Reading the file is left to [`convert_with`](crate::convert_with).
 pub(crate) fn embeddable_stylesheet_target(attributes: &Attributes<'_>) -> Option<String> {
     let stylesheet = custom_stylesheet_value(attributes)?;
 
-    // A linked stylesheet needs no file read; a URI cannot be read from disk.
-    if links_stylesheet(attributes) || looks_like_uri(&stylesheet) {
+    // A linked stylesheet needs no file read.
+    if links_stylesheet(attributes) {
         return None;
     }
 
@@ -600,10 +599,13 @@ pub(crate) fn embeddable_stylesheet_target(attributes: &Attributes<'_>) -> Optio
 /// resolve — the path from which a custom stylesheet is read to embed it. A
 /// trailing separator on `stylesdir` is dropped so the join never doubles the
 /// `/`; an empty `stylesdir` leaves the stylesheet untouched, as does an
-/// absolute `stylesheet`, which already names its own location.
+/// absolute `stylesheet` or a URI, which already names its own location.
 fn stylesdir_join(attributes: &Attributes<'_>, stylesheet: &str) -> String {
     let stylesdir = attribute_str(attributes, "stylesdir").unwrap_or_default();
-    if stylesdir.is_empty() || crate::include_handler::is_absolute(stylesheet) {
+    if stylesdir.is_empty()
+        || crate::include_handler::is_absolute(stylesheet)
+        || looks_like_uri(stylesheet)
+    {
         stylesheet.to_string()
     } else {
         format!("{}/{stylesheet}", stylesdir.trim_end_matches(['/', '\\']))
@@ -1468,34 +1470,6 @@ fn toc_container(class: &str, title: &str, outline: &str) -> String {
     )
 }
 
-/// The filesystem anchor for reading an SVG file to embed inline in a *block*
-/// image (`image::…[opts=inline]`): the base directory the target resolves
-/// against and the safe mode that confines the read.
-///
-/// This mirrors the include/docinfo handlers' anchoring (see
-/// [`crate::svg_file_handler`]); *inline* images (`image:…`) are handled by the
-/// parser through its own registered handler, so this is only for block images.
-/// A `None` `svg_source` at [`render_document`] (the plain string
-/// [`convert`](crate::convert), which has no base directory) leaves a block
-/// `opts=inline` SVG unreadable, so it falls back to its alt text — matching
-/// Asciidoctor when it cannot read the file.
-#[derive(Clone, Debug)]
-pub(crate) struct SvgSource {
-    /// The base directory the (imagesdir-prefixed) target resolves against and,
-    /// when jailed, the boundary the read may not cross.
-    base_dir: PathBuf,
-
-    /// The safe mode in force, which confines the read.
-    safe: SafeMode,
-}
-
-impl SvgSource {
-    /// Creates an SVG read anchor at `base_dir`, confined by `safe`.
-    pub(crate) fn new(base_dir: PathBuf, safe: SafeMode) -> Self {
-        Self { base_dir, safe }
-    }
-}
-
 /// Renders a parsed [`Document`] to an HTML5 string.
 ///
 /// `standalone` selects the output mode: `true` emits the complete
@@ -1510,19 +1484,15 @@ impl SvgSource {
 /// [`convert`](crate::convert) entry point. It is ignored in embedded output,
 /// which emits no stylesheet.
 ///
-/// `svg_source` anchors the render-time filesystem reads: a block image's
-/// inline-embedded SVG (`image::…[opts=inline]`) and the `data-uri` embedding
-/// of images and image-mode icons. It carries the base directory those targets
-/// resolve against and the safe mode confining the read. It is `None` for
-/// callers with no base directory (the string-only
-/// [`convert`](crate::convert)), which leaves a block `opts=inline` SVG
-/// unreadable — so it falls back to its alt text — and a `data-uri` image
-/// embedded as an empty data URI. See [`SvgSource`].
+/// `files` reads the files that the render needs: a block image's
+/// inline-embedded SVG (`image::…[opts=inline]`), and the images and image-mode
+/// icons embedded under `data-uri`. If it can't read one, the SVG falls back to
+/// its alt text and the image is embedded as an empty data URI.
 pub(crate) fn render_document<'a>(
     header: &'a HeaderState<'a>,
     custom_stylesheet: Option<&'a str>,
     standalone: bool,
-    svg_source: Option<&'a SvgSource>,
+    files: &'a FileReader,
     source_locations: bool,
 ) -> String {
     let document = header.document;
@@ -1578,7 +1548,7 @@ pub(crate) fn render_document<'a>(
         source_highlighter: Highlighter::from_attributes(&header.attributes),
         default_icontype: icontype.as_deref().unwrap_or("png"),
         svg_below_secure: !header.attributes.safe_mode_at_least(SafeMode::Secure),
-        svg_source,
+        files,
         source_locations,
     };
     renderer.document(header);
@@ -1851,16 +1821,11 @@ struct Renderer<'a> {
     /// AsciiDoc table cell) inherits this from its parent.
     svg_below_secure: bool,
 
-    /// The filesystem anchor (base directory and safe mode) for the renderer's
-    /// render-time reads: a block image's inline-embedded SVG
-    /// (`image::…[opts=inline]`) and the `data-uri` embedding of images and
-    /// image-mode icons. `None` when no base directory anchors the read — a
-    /// plain string conversion with no base directory or input file — in which
-    /// case a block inline SVG falls back to its alt text and a `data-uri`
-    /// image embeds as an empty data URI. Inherited by a document-less
-    /// sub-renderer (an AsciiDoc table cell) so its block images embed the
-    /// same way. See [`SvgSource`].
-    svg_source: Option<&'a SvgSource>,
+    /// Reads the files that the renderer needs: a block image's inline-embedded
+    /// SVG (`image::…[opts=inline]`), and the images and image-mode icons
+    /// embedded under `data-uri`. Inherited by a document-less sub-renderer (an
+    /// AsciiDoc table cell) so its block images embed the same way.
+    files: &'a FileReader,
 }
 
 impl<'a> Renderer<'a> {
@@ -4599,26 +4564,15 @@ impl<'a> Renderer<'a> {
     /// ([`data_uri_mimetype`]). The file is resolved the way Asciidoctor's
     /// `normalize_system_path` resolves it — `target` against `asset_dir`,
     /// confined to the base directory's jail under `safe`/`server` — and read
-    /// as raw bytes, using the base directory and safe mode carried by
-    /// [`svg_source`](Self::svg_source). An unreadable target (missing, outside
-    /// the jail, or — as when no [`SvgSource`] anchors the lookup —
-    /// unresolvable) yields an *empty* data URI (`data:<mime>;base64,`),
-    /// matching Asciidoctor's fallback for an image it cannot embed.
-    /// (Asciidoctor also logs a warning there; this renderer, which has no
-    /// warning channel, matches only the output.)
+    /// as raw bytes, through [`files`](Self::files). An unreadable target
+    /// (missing, outside the jail, or — as without a base directory —
+    /// unresolvable) is reported and yields an *empty* data URI
+    /// (`data:<mime>;base64,`), matching Asciidoctor's fallback for an image it
+    /// cannot embed.
     fn generate_data_uri(&self, target: &str, asset_dir: &str) -> String {
         let mimetype = data_uri_mimetype(target);
 
-        let bytes = self.svg_source.and_then(|svg| {
-            let path =
-                crate::include_handler::resolve_in_dir(&svg.base_dir, svg.safe, asset_dir, target);
-            match crate::include_handler::read_confined_bytes(&svg.base_dir, svg.safe, &path) {
-                crate::include_handler::ReadBytesOutcome::Read(bytes) => Some(bytes),
-                crate::include_handler::ReadBytesOutcome::NotFound
-                | crate::include_handler::ReadBytesOutcome::NotReadable => None,
-            }
-        });
-
+        let bytes = self.files.read_image(asset_dir, target);
         match bytes {
             Some(bytes) => format!("data:{mimetype};base64,{}", crate::base64::encode(&bytes)),
             None => format!("data:{mimetype};base64,"),
@@ -4653,7 +4607,10 @@ impl<'a> Renderer<'a> {
     fn image<'src>(&mut self, block: &'src Block<'src>, media: &'src MediaBlock<'src>) {
         let attrs = MediaAttrs::new(block, media.macro_attrlist());
         let target = media.resolved_target();
-        let src = self.image_uri(target, &self.imagesdir());
+
+        // Left uncalled for an inline SVG, which must not be read (and reported
+        // if that fails) a second time under `data-uri`.
+        let src = || escape_quote(&self.image_uri(target, &self.imagesdir()));
 
         // Asciidoctor's `attributes['alt'] ||= style || default-alt`: an
         // explicit alt from the macro (or block attribute line) wins;
@@ -4685,7 +4642,7 @@ impl<'a> Renderer<'a> {
         // through to a plain `<img>`), matching Asciidoctor's `convert_image`:
         //
         // * `opts=inline` embeds the SVG *file's contents* directly as an
-        //   `<svg>` element (read through [`SvgSource`], prepared by
+        //   `<svg>` element (read through a [`FileReader`], prepared by
         //   [`svg_file_handler::prepare_inline_svg`]); when the file cannot be
         //   read it falls back to a `<span class="alt">`, as Asciidoctor does.
         // * `opts=interactive` embeds a live `<object>` so its scripting and
@@ -4736,13 +4693,10 @@ impl<'a> Renderer<'a> {
 
             format!(
                 "<object type=\"image/svg+xml\" data=\"{}\"{dimensions}>{fallback}</object>",
-                escape_quote(&src),
+                src(),
             )
         } else {
-            format!(
-                "<img src=\"{}\" alt=\"{alt_attr}\"{dimensions}>",
-                escape_quote(&src),
-            )
+            format!("<img src=\"{}\" alt=\"{alt_attr}\"{dimensions}>", src(),)
         };
 
         // A `link` wraps the image in an anchor whose `href` is the link value
@@ -4808,14 +4762,13 @@ impl<'a> Renderer<'a> {
     ///
     /// `src` is the resolved web-path `src` (the target joined with
     /// `imagesdir`), the same value passed to the parser's inline-image
-    /// handler. It is resolved against the [`SvgSource`] base directory and
-    /// confined by the safe mode's jail ([`svg_file_handler::read_svg_file`]),
+    /// handler. It is resolved against the base directory and confined by the
+    /// safe mode's jail ([`FileReader::read_svg`]),
     /// then prepared — preamble stripped and dimensions rewritten when
     /// `width`/`height` are given — by
     /// [`svg_file_handler::prepare_inline_svg`].
     fn inline_svg(&self, src: &str, width: Option<&str>, height: Option<&str>) -> Option<String> {
-        let source = self.svg_source?;
-        let raw = svg_file_handler::read_svg_file(&source.base_dir, source.safe, src)?;
+        let raw = self.files.read_svg(src)?;
         svg_file_handler::prepare_inline_svg(raw, width, height)
     }
 
@@ -5440,7 +5393,7 @@ fn render_cell_document<'s>(
         source_highlighter: parent.source_highlighter,
         default_icontype: parent.default_icontype,
         svg_below_secure: parent.svg_below_secure,
-        svg_source: parent.svg_source,
+        files: parent.files,
         source_locations: parent.source_locations,
     };
     if let Some(title) = title {
@@ -9044,7 +8997,9 @@ mod tests {
         let options = Options::new().attribute("asset-uri-scheme", "https");
         let document = crate::load_with(&source, &options);
         assert!(!crate::convert_document(&document).contains(relative));
-        let parsed = options.parser_for(&source).parse(&source);
+        let parsed = options
+            .parser_for(&source, &std::sync::Arc::default())
+            .parse(&source);
         assert!(!crate::convert_document(&parsed.into()).contains(relative));
 
         let options = Options::new();
@@ -10221,7 +10176,10 @@ mod tests {
     /// A minimal, document-less [`Renderer`] for exercising a single helper in
     /// isolation. Every field takes its neutral default; call the method under
     /// test and inspect [`Renderer::out`].
-    fn bare_renderer(document: &Document) -> super::Renderer<'_> {
+    fn bare_renderer<'a>(
+        document: &'a Document,
+        files: &'a super::FileReader,
+    ) -> super::Renderer<'a> {
         super::Renderer {
             out: String::new(),
             header: None,
@@ -10237,7 +10195,7 @@ mod tests {
             source_highlighter: None,
             default_icontype: "png",
             svg_below_secure: false,
-            svg_source: None,
+            files,
             source_locations: false,
         }
     }
@@ -10250,7 +10208,8 @@ mod tests {
         // handled or dropped — so its contract is pinned here directly: a
         // single well-formed HTML comment naming the offending context.
         let document = crate::load("");
-        let mut renderer = bare_renderer(&document);
+        let files = crate::Options::new().file_reader(std::sync::Arc::default());
+        let mut renderer = bare_renderer(&document, &files);
         renderer.unsupported("mystery");
         assert_eq!(
             renderer.out,
@@ -10275,7 +10234,8 @@ mod tests {
         let item = list.child_blocks().next().unwrap();
 
         let document = crate::load("");
-        let mut renderer = bare_renderer(&document);
+        let files = crate::Options::new().file_reader(std::sync::Arc::default());
+        let mut renderer = bare_renderer(&document, &files);
         renderer.block(item);
         assert!(
             renderer
@@ -10298,7 +10258,8 @@ mod tests {
         let paragraph = doc.child_blocks().next().unwrap();
 
         let document = crate::load("");
-        let mut renderer = bare_renderer(&document);
+        let files = crate::Options::new().file_reader(std::sync::Arc::default());
+        let mut renderer = bare_renderer(&document, &files);
         renderer.list_item(paragraph, None);
         assert!(renderer.out.is_empty(), "{}", renderer.out);
     }
