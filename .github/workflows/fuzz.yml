@@ -1,14 +1,16 @@
 name: Fuzz smoke test
 
-# A short, cheap fuzzing pass over the cargo-fuzz target. It runs on demand
-# only, never on pull requests, so it never blocks a merge. Longer runs are
-# meant to be done locally; see `fuzz/README.md`.
+# A short, cheap fuzzing pass over the cargo-fuzz target. It runs weekly and on
+# demand only, never on pull requests, so it never blocks a merge. Longer runs
+# are meant to be done locally; see `fuzz/README.md`.
 on:
   workflow_dispatch:
     inputs:
       seconds:
         description: How long to fuzz, in seconds
         default: "300"
+  schedule:
+    - cron: "17 7 * * 1"
 
 permissions:
   contents: read

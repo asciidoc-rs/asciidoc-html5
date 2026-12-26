@@ -70,7 +70,7 @@ size. `-max_len` keeps that within the limits above.
 
 ## CI
 
-`.github/workflows/fuzz.yml` runs the target for five minutes, on demand from the
-Actions tab. It never runs on its own or on pull requests.
+`.github/workflows/fuzz.yml` runs the target for five minutes every week, and on
+demand from the Actions tab. It never runs on pull requests.
 
 [cargo-fuzz]: https://rust-fuzz.github.io/book/cargo-fuzz.html
