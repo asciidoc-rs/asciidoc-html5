@@ -149,7 +149,7 @@ non_normative!(
 
 == API examples
 
-The Rust API has three conversion entry points. Matching Asciidoctor, they
+The Rust API has three basic conversion entry points. Matching Asciidoctor, they
 differ in their default output: the file-based `convert_file` shown above returns
 a complete, standalone HTML5 document, while the string entry points — `convert`,
 for AsciiDoc you already hold in memory, and `convert_document`, for a document

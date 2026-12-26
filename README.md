@@ -13,7 +13,7 @@ A Rust HTML5 renderer for [AsciiDoc](https://asciidoc.org), built on the [`ascii
 
 ## Status of this project
 
-As of July 2026, this project is in its infancy and should not be expected to be meaningfully useful. I am building this based on [`asciidoc-parser`](https://github.com/asciidoc-rs/asciidoc-parser), which is largely feature-complete. 
+The renderer handles every kind of block and inline markup of an AsciiDoc article, and its output is meant to match that of Asciidoctor 2.0.26. [Differences from Asciidoctor](docs/modules/ROOT/pages/differences.adoc) lists where it deliberately does not. It has not reached 1.0, so a new minor version (0.x) can change the API of the library. I am building this based on [`asciidoc-parser`](https://github.com/asciidoc-rs/asciidoc-parser).
 
 This project targets HTML5 output only. Asciidoctor's other backends are out of scope; in particular, **DocBook and man page output are not planned**, and the renderer emits HTML5 syntax only — **Asciidoctor's XHTML syntax (the `xhtml`/`xhtml5` backends) is not supported.** If you need to generate DocBook, man pages, or XHTML from AsciiDoc, use [Asciidoctor](https://asciidoctor.org) itself. Neither the library nor the `adoc` CLI reads over the network: **fetching a remote resource to embed it (for example, a remote stylesheet via `allow-uri-read`) is not planned** — a remote reference is linked, never inlined.
 
@@ -22,6 +22,27 @@ The renderer supports the two *client-side* syntax highlighters Asciidoctor ship
 **An extension mechanism is not planned for 1.0**, but may be considered for a later version. Asciidoctor exposes an [extension API](https://docs.asciidoctor.org/asciidoctor/latest/extensions/) with a range of extension points (preprocessors, tree processors, postprocessors, block and macro processors, and more); this renderer does not implement any of them yet, and none is part of the 1.0 scope.
 
 The `include::` directive's `encoding` attribute is honored only for two legacy single-byte encodings, ISO-8859-1 and windows-1252; a file in any other non-UTF-8 encoding is dropped with a warning rather than transcoded. **Broader include-encoding coverage — more single-byte code pages, or general multi-byte transcoding via a crate such as [`encoding_rs`](https://crates.io/crates/encoding_rs) — is not planned for 1.0.** Adding it would mean taking on this library's first runtime dependency beyond `asciidoc-parser`, a trade-off deferred past 1.0 (see [#252](https://github.com/asciidoc-rs/asciidoc-html5/issues/252)).
+
+## Security: rendering untrusted input
+
+**If you serve HTML that comes from AsciiDoc you do not trust, run it through an HTML sanitizer (such as [`ammonia`](https://crates.io/crates/ammonia)) first.** The output of this project is not sanitized. AsciiDoc lets a document put raw HTML into the output, with a passthrough for example, and no safe mode changes that. Asciidoctor does the same.
+
+The [safe mode](docs/modules/ROOT/pages/safe-modes.adoc) limits the files that a document can read and write. As in Asciidoctor, **the library and the command have different defaults**:
+
+| | Default | What a document can read | What a document can write |
+|---|---|---|---|
+| Library | `secure` | Nothing | Nothing |
+| `adoc` | `unsafe` | Any file that the process can read | A copy of a stylesheet, to any place |
+
+In between, `safe` and `server` keep a document to the base directory, which is normally the one that the document is in. [Safe Modes](docs/modules/ROOT/pages/safe-modes.adoc) lists the kinds of files and the few exceptions. Neither the library nor the command reads over the network in any mode.
+
+So for input that you do not trust:
+
+* Use `secure`: the default of the library, and `-S secure` for `adoc`. Besides opening up the file system, `unsafe` removes the limit of 4096 bytes on the value of an attribute, without which a short document can use up all memory.
+* Limit the size of the input, and the time and memory that a conversion may take. Even under `secure`, a short document can have a long output. Each `toc::[]` macro repeats the whole table of contents, for example.
+* Lower the limits of the parser if you need to, with `Options::attribute` or `-a`: `max-attribute-value-size` and `max-attribute-expansion-size`, for example. A document cannot change them.
+
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## Why do this?
 
@@ -37,7 +58,7 @@ For now I’m focused on driving the rendering library to being complete enough 
 
 ## Spec-driven coverage
 
-If you know me from other projects, you know that I value high code coverage. This renderer is still in its infancy, so its coverage isn’t yet where I want it — but I’m building it under the same discipline that carried [`asciidoc-parser`](https://github.com/asciidoc-rs/asciidoc-parser) to extremely high coverage.
+If you know me from other projects, you know that I value high code coverage. I’m building this renderer under the same discipline that carried [`asciidoc-parser`](https://github.com/asciidoc-rs/asciidoc-parser) to extremely high coverage.
 
 With this project, as with the parser, I’m continuing an experiment in what I call **“spec-driven development.”** Since I started, that phrase has taken on a different and now more widely used meaning — [writing a structured specification up front so that an AI coding agent can implement it](https://github.blog/ai-and-ml/generative-ai/spec-driven-development-with-ai-get-started-with-a-new-open-source-toolkit/), as popularized by tooling such as [GitHub’s Spec Kit](https://github.com/github/spec-kit). That is _not_ what I mean here. In my sense the specification already exists — it’s the AsciiDoc language description — and I’m driving the implementation _toward_ it: not only am I monitoring [coverage of the _code_](https://app.codecov.io/gh/asciidoc-rs/asciidoc-html5) but also [coverage of the _spec_](https://app.codecov.io/gh/asciidoc-rs/asciidoc-html5/tree/main/ref%2Fasciidoc-lang%2Fdocs%2Fmodules).
 
@@ -47,7 +68,7 @@ That spec coverage is generated by a small [`sdd`](sdd/) tool that reads spec ma
 
 ## Documentation
 
-The documentation suite lives under [`docs/`](docs/) as an [Antora](https://antora.org) component. It’s a placeholder for now — the goal is a docs suite that will eventually become part of a larger `asciidoc-rs.org` site. To preview it locally you need [Node.js](https://nodejs.org); then, from the repository root:
+The documentation suite lives under [`docs/`](docs/) as an [Antora](https://antora.org) component. It covers the [API](docs/modules/api/pages/index.adoc), the [CLI](docs/modules/cli/pages/index.adoc), and the HTML that they produce, and will eventually become part of a larger `asciidoc-rs.org` site. To preview it locally you need [Node.js](https://nodejs.org); then, from the repository root:
 
 ```sh
 npm install

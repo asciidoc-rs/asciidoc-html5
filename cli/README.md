@@ -20,40 +20,57 @@ inlined.
 This is the **binary** crate of the
 [`asciidoc-html5` workspace](https://github.com/asciidoc-rs/asciidoc-html5). It
 is a thin front end over the [`asciidoc-html5`](../html5/) library: read
-AsciiDoc, call `asciidoc_html5::convert`, write HTML5.
+AsciiDoc, call the library, write HTML5.
 
-## 🚧 Status: placeholder, not ready for use 🚧
-
-**As of July 2026 this tool does not work yet.** The command-line plumbing is in
-place, but the underlying renderer in the
-[`asciidoc-html5`](../html5/) library is unimplemented — so running `adoc`
-against real input will **panic** rather than produce HTML. Nothing here is
-ready for prime-time; the interface and behavior are expected to change without
-notice. Don't install it expecting a working converter yet.
-
-## Intended usage
-
-Once the renderer lands, installing the crate will give you the `adoc` command
-(much as installing ripgrep gives you `rg`):
+## Installation
 
 ```sh
-cargo install adoc            # not useful yet — see status above
+cargo install adoc
 ```
+
+## Usage
 
 ```sh
 adoc input.adoc               # writes input.html (name derived from input)
 adoc input.adoc -o out.html   # write to a named file
 adoc input.adoc -o -          # write HTML5 to stdout
 cat input.adoc | adoc         # read from stdin, write to stdout
+adoc -D site 'docs/**/*.adoc' # convert many files into a directory
 ```
 
-| Argument            | Description                                                  |
-| ------------------- | ----------------------------------------------------------- |
-| `input`             | AsciiDoc input file. Omit (or pass `-`) to read stdin.      |
-| `-o`, `--out-file`  | Output file (`-` for stdout). Default: derived from input.  |
+The options follow those of the `asciidoctor` command. These are the most common:
 
-Run `adoc -h` for a short summary or `adoc --help` for the full description,
-including per-argument details and usage examples.
+| Option                    | Description                                                     |
+| ------------------------- | --------------------------------------------------------------- |
+| `-o`, `--out-file`        | Output file (`-` for stdout). Default: derived from the input.  |
+| `-D`, `--destination-dir` | Output directory. Default: the directory of the input.          |
+| `-a`, `--attribute`       | Set a document attribute: `name`, `name=value` or `name!`.      |
+| `-S`, `--safe-mode`       | `unsafe` (the default), `safe`, `server` or `secure`.           |
+| `-e`, `--embedded`        | Write only the body, without the `<html>` element around it.    |
+| `-n`, `--section-numbers` | Number the section titles.                                      |
+
+Run `adoc -h` for a summary of all options, or `adoc --help` for the full
+description. [CLI Options](https://github.com/asciidoc-rs/asciidoc-html5/blob/main/docs/modules/cli/pages/options.adoc)
+compares them with those of `asciidoctor`. The output is meant to match
+that of Asciidoctor 2.0.26.
+[Differences from Asciidoctor](https://github.com/asciidoc-rs/asciidoc-html5/blob/main/docs/modules/ROOT/pages/differences.adoc)
+lists where it deliberately does not.
+
+## Security: converting untrusted input
+
+**The default safe mode is `unsafe`,** as for the `asciidoctor` command: a document
+can include any file that you can read, and write a stylesheet outside the output
+directory. For a document that you do not trust, use `-S secure`.
+
+**The output is not sanitized,** whatever the safe mode. AsciiDoc lets a document put
+raw HTML into the output, so run the HTML of a document that you do not trust through
+an HTML sanitizer before you serve it.
+
+See [Safe Modes](https://github.com/asciidoc-rs/asciidoc-html5/blob/main/docs/modules/ROOT/pages/safe-modes.adoc) for what
+each mode allows, and for limits on time and memory. To report a vulnerability, see
+the [security policy](https://github.com/asciidoc-rs/asciidoc-html5/blob/main/SECURITY.md).
+
+## Development
 
 To run from a checkout of the workspace:
 
