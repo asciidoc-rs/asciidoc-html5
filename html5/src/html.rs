@@ -26,21 +26,17 @@ pub(crate) fn strip_tags(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     let mut rest = value;
 
-    while let Some(start) = rest.find('<') {
-        let (text, tag) = rest.split_at(start);
-        out.push_str(text);
+    while let Some((text, tag)) = rest.split_once('<') {
+        let Some((name, after)) = tag.split_once('>') else {
+            break;
+        };
 
-        match tag.find('>') {
-            None => {
-                rest = tag;
-                break;
-            }
-            Some(1) => {
-                out.push_str("<>");
-                rest = &tag[2..];
-            }
-            Some(end) => rest = &tag[end + 1..],
+        out.push_str(text);
+        if name.is_empty() {
+            out.push_str("<>");
         }
+
+        rest = after;
     }
 
     out.push_str(rest);

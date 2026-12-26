@@ -515,15 +515,15 @@ fn leading_anchors_len(title: &str) -> usize {
 
     while let Some(after_open) = rest.strip_prefix("<a id=\"") {
         // The id runs up to the next `"`; `[^"]+` requires at least one char.
-        let Some(quote) = after_open.find('"') else {
+        let Some((id, after_id)) = after_open.split_once('"') else {
             break;
         };
 
-        if quote == 0 {
+        if id.is_empty() {
             break;
         }
 
-        let Some(after_anchor) = after_open[quote + 1..].strip_prefix("></a>") else {
+        let Some(after_anchor) = after_id.strip_prefix("></a>") else {
             break;
         };
 
@@ -695,10 +695,9 @@ pub(crate) fn resolve_web_path(target: &str, start: &str) -> String {
 /// scheme of two or more characters (so a Windows drive letter like `c:` is not
 /// mistaken for one) starting with a letter, followed by a colon.
 pub(crate) fn looks_like_uri(value: &str) -> bool {
-    let Some(scheme_end) = value.find(':') else {
+    let Some((scheme, _)) = value.split_once(':') else {
         return false;
     };
-    let scheme = &value[..scheme_end];
     scheme.len() >= 2
         && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
         && scheme
@@ -735,17 +734,13 @@ fn media_uri(target: &str, imagesdir: &str) -> String {
 /// and up to two slashes), or 0 when it is not a URI. This is the text that
 /// Asciidoctor's `UriSniffRx` matches.
 fn uri_prefix_len(value: &str) -> usize {
-    if !looks_like_uri(value) {
-        return 0;
+    match value.split_once(':') {
+        Some((scheme, rest)) if looks_like_uri(value) => {
+            let slashes = rest.bytes().take(2).take_while(|&b| b == b'/').count();
+            scheme.len() + 1 + slashes
+        }
+        _ => 0,
     }
-
-    let after_colon = value.find(':').map_or(0, |colon| colon + 1);
-    let slashes = value[after_colon..]
-        .bytes()
-        .take(2)
-        .take_while(|&b| b == b'/')
-        .count();
-    after_colon + slashes
 }
 
 /// Whether `path`'s final segment carries a file extension, mirroring
@@ -763,12 +758,14 @@ fn has_file_extension(path: &str) -> bool {
 /// end, unless that dot lies in a directory component (a `/` follows it), in
 /// which case the path has no extension.
 fn asset_extname(path: &str) -> Option<&str> {
-    let dot = path.rfind('.')?;
-    if path[dot..].contains('/') {
-        None
-    } else {
-        Some(&path[dot..])
-    }
+    path.get(path.rfind('.')?..)
+        .filter(|extension| !extension.contains('/'))
+}
+
+/// The MIME type `image/<ext>` for a file extension from [`asset_extname`],
+/// whose leading dot is left out.
+fn image_mimetype(extension: &str) -> String {
+    format!("image/{}", extension.strip_prefix('.').unwrap_or(extension))
 }
 
 /// The MIME type embedded in a `data:` URI for the image at `target`, mirroring
@@ -788,7 +785,7 @@ fn asset_extname(path: &str) -> Option<&str> {
 fn data_uri_mimetype(target: &str) -> String {
     match asset_extname(target) {
         Some(".svg") => "image/svg+xml".to_string(),
-        Some(ext) => format!("image/{}", &ext[1..]),
+        Some(ext) => image_mimetype(ext),
         None => "application/octet-stream".to_string(),
     }
 }
@@ -813,7 +810,7 @@ fn favicon_link(attributes: &Attributes<'_>) -> Option<(String, String)> {
 
     let icon_type = match asset_extname(&href) {
         Some(".ico") => "image/x-icon".to_string(),
-        Some(ext) => format!("image/{}", &ext[1..]),
+        Some(ext) => image_mimetype(ext),
         None => "image/x-icon".to_string(),
     };
 
@@ -1042,11 +1039,13 @@ fn continuation_before_first_child(item: &ListItem<'_>, first: &Block<'_>) -> bo
     let item_src = item_span.data();
 
     // The first child lies within the item, so its offset is at or past the
-    // item's; `saturating_sub` and the `min` keep the slice in bounds even if a
-    // span were ever malformed.
+    // item's; `saturating_sub` and the fallback keep the slice in bounds even
+    // if a span were ever malformed.
     let start = item_span.byte_offset();
     let end = first.span().byte_offset();
-    let between = &item_src[..end.saturating_sub(start).min(item_src.len())];
+    let between = item_src
+        .get(..end.saturating_sub(start))
+        .unwrap_or(item_src);
 
     // Skip the term line itself; a `+` alone on any later line is a
     // continuation that attached the first block.
@@ -1101,9 +1100,13 @@ pub(crate) fn ruby_to_i(value: &str) -> i64 {
 /// `String#lstrip` strips is counted; every such byte is one column, so the
 /// count doubles as a byte offset into the line.
 fn leading_whitespace_len(line: &str) -> usize {
-    line.bytes()
-        .take_while(|b| matches!(b, b' ' | b'\t' | b'\r' | 0x0b | 0x0c | 0))
-        .count()
+    line.len() - trim_leading_whitespace(line).len()
+}
+
+/// Returns `line` without the whitespace that [`leading_whitespace_len`]
+/// counts.
+fn trim_leading_whitespace(line: &str) -> &str {
+    line.trim_start_matches([' ', '\t', '\r', '\x0b', '\x0c', '\0'])
 }
 
 /// Restores the original leading indentation of an *implicit* literal
@@ -1134,15 +1137,17 @@ fn restore_literal_paragraph_indent(lines: &mut [String], raw_span: &str) {
     // Only the trailing lines of the raw span are content; skip any leading
     // metadata lines.
     let offset = raw_lines.len() - lines.len();
-    for (line, raw) in lines.iter_mut().zip(&raw_lines[offset..]) {
-        let indent = &raw[..leading_whitespace_len(raw)];
+    for (line, raw) in lines.iter_mut().zip(raw_lines.iter().skip(offset)) {
+        let indent = raw
+            .strip_suffix(trim_leading_whitespace(raw))
+            .unwrap_or_default();
         if indent.is_empty() {
             continue;
         }
 
         // Replace the residual indentation the parser left with the raw line's
         // full leading whitespace.
-        let body = &line[leading_whitespace_len(line)..];
+        let body = trim_leading_whitespace(line);
         *line = format!("{indent}{body}");
     }
 }
@@ -1257,7 +1262,7 @@ fn restore_list_principal_indent(
                 block_indent.min(raw_indent)
             };
 
-            &raw[start..raw_indent]
+            raw.get(start..raw_indent).unwrap_or_default()
         })
         .collect();
 
@@ -1268,7 +1273,7 @@ fn restore_list_principal_indent(
     for (line, indent) in lines.iter_mut().zip(indents) {
         // Replace the parser's residual leading whitespace with the recovered
         // indentation.
-        let body = &line[leading_whitespace_len(line)..];
+        let body = trim_leading_whitespace(line);
         *line = format!("{indent}{body}");
     }
 }
@@ -1281,7 +1286,7 @@ fn restore_list_principal_indent(
 /// its end. A kept line has one or the other: a line that renders empty still
 /// has its line feed, and the last line, which has none, has its text.
 fn is_line_kept(source: &str, line: Range<usize>, nodes: &[Range<usize>]) -> bool {
-    let indent = leading_whitespace_len(&source[line.clone()]);
+    let indent = leading_whitespace_len(source.get(line.clone()).unwrap_or_default());
     nodes
         .iter()
         .any(|node| node.start < line.end && node.end > line.start + indent)
@@ -1391,8 +1396,10 @@ fn attribution_line_parts(source: &str) -> (&str, Option<&str>) {
 /// Puts the leading and trailing spaces of `raw` around `text`.
 fn with_surrounding_spaces(text: &str, raw: &str) -> String {
     let rest = raw.trim_start_matches(' ');
-    let leading = &raw[..raw.len() - rest.len()];
-    let trailing = &rest[rest.trim_end_matches(' ').len()..];
+    let leading = raw.strip_suffix(rest).unwrap_or_default();
+    let trailing = rest
+        .strip_prefix(rest.trim_end_matches(' '))
+        .unwrap_or_default();
     format!("{leading}{text}{trailing}")
 }
 
@@ -1606,11 +1613,12 @@ fn rewrite_asciimath_breaks(equation: &str, open: &str, close: &str) -> String {
     let mut i = 0;
     let mut copied = 0;
 
-    while i < bytes.len() {
+    while let Some(&byte) = bytes.get(i) {
         if let Some(end) = match_stem_break(bytes, i) {
-            out.push_str(&equation[copied..i]);
+            out.push_str(equation.get(copied..i).unwrap_or_default());
 
-            let breaks = bytes[i..end].iter().filter(|&&b| b == b'\n').count();
+            let matched = bytes.get(i..end).unwrap_or_default();
+            let breaks = matched.iter().filter(|&&b| b == b'\n').count();
             out.push_str(close);
             for _ in 1..breaks {
                 out.push_str("\n<br>");
@@ -1620,7 +1628,7 @@ fn rewrite_asciimath_breaks(equation: &str, open: &str, close: &str) -> String {
 
             i = end;
             copied = end;
-        } else if bytes[i] == b' ' {
+        } else if byte == b' ' {
             // No break follows this run of spaces, so none can start partway
             // through it either. Skip the whole run rather than rescanning it
             // from each of its spaces.
@@ -1632,7 +1640,7 @@ fn rewrite_asciimath_breaks(equation: &str, open: &str, close: &str) -> String {
         }
     }
 
-    out.push_str(&equation[copied..]);
+    out.push_str(equation.get(copied..).unwrap_or_default());
     out
 }
 
@@ -3832,20 +3840,21 @@ impl<'a> Renderer<'a> {
             self.line("<p></p>");
         }
 
-        let foldable = !empty_text
-            && blocks.first().is_some_and(|first| {
-                first.resolved_context().as_ref() == "paragraph"
-                    && !continuation_before_first_child(description, first)
-            });
+        let foldable = |first: &Block<'_>| {
+            !empty_text
+                && first.resolved_context().as_ref() == "paragraph"
+                && !continuation_before_first_child(description, first)
+        };
 
-        let attached = if foldable {
-            let text = list_principal_content(blocks[0], description.span().line());
-            if !text.is_empty() {
-                self.line(&format!("<p>{text}</p>"));
+        let attached = match blocks.split_first() {
+            Some((first, rest)) if foldable(first) => {
+                let text = list_principal_content(first, description.span().line());
+                if !text.is_empty() {
+                    self.line(&format!("<p>{text}</p>"));
+                }
+                rest
             }
-            &blocks[1..]
-        } else {
-            &blocks[..]
+            _ => &blocks,
         };
 
         for &block in attached {
@@ -5186,24 +5195,26 @@ fn column_pcwidths(columns: &[TableColumn]) -> Vec<String> {
         base = 100.0;
     }
 
-    let mut pcwidths = vec![0.0_f64; n];
+    let mut pcwidths = Vec::with_capacity(n);
     let mut total = 0.0_f64;
     let mut last = 0.0_f64;
-    for (i, col) in columns.iter().enumerate() {
+    for col in columns {
         let width = if col.is_autowidth() {
             autowidth_value
         } else {
             col.width() as f64
         };
         let pc = truncate4(width * 100.0 / base);
-        pcwidths[i] = pc;
+        pcwidths.push(pc);
         total += pc;
         last = pc;
     }
 
     // Any rounding balance is donated to the final column (half-up rounding).
-    if n > 0 && (total - 100.0).abs() > f64::EPSILON {
-        pcwidths[n - 1] = round4(100.0 - total + last);
+    if (total - 100.0).abs() > f64::EPSILON {
+        if let Some(final_width) = pcwidths.last_mut() {
+            *final_width = round4(100.0 - total + last);
+        }
     }
 
     pcwidths.iter().map(|pc| format_pcwidth(*pc)).collect()
@@ -5289,25 +5300,12 @@ fn cell_paragraphs(cell: &TableCell<'_>, content: &str) -> String {
 /// Ruby's `String#split` does.
 fn split_blank_lines(text: &str) -> impl Iterator<Item = &str> {
     let mut parts: Vec<&str> = vec![];
-    let bytes = text.as_bytes();
-    let mut start = 0;
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'\n' {
-            let mut j = i + 1;
-            while j < bytes.len() && bytes[j] == b'\n' {
-                j += 1;
-            }
-            if j - i >= 2 {
-                parts.push(&text[start..i]);
-                start = j;
-                i = j;
-                continue;
-            }
-        }
-        i += 1;
+    let mut rest = text;
+    while let Some((part, after)) = rest.split_once("\n\n") {
+        parts.push(part);
+        rest = after.trim_start_matches('\n');
     }
-    parts.push(&text[start..]);
+    parts.push(rest);
 
     // Ruby's default split trims trailing empty strings.
     while parts.last() == Some(&"") {

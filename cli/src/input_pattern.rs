@@ -21,20 +21,20 @@ const BACKSLASH_ESCAPES: bool = !cfg!(windows);
 /// Groups may be nested, and a pattern may hold several of them. As in Ruby, a
 /// brace that has no partner is an ordinary character, and duplicates are kept.
 pub(crate) fn expand_braces(pattern: &str) -> Vec<String> {
-    let Some((open, close)) = find_brace_group(pattern) else {
+    let Some((prefix, group, suffix)) = split_brace_group(pattern) else {
         return vec![pattern.to_string()];
     };
 
-    let (prefix, suffix) = (&pattern[..open], &pattern[close + 1..]);
-    split_alternatives(&pattern[open + 1..close])
+    split_alternatives(group)
         .into_iter()
         .flat_map(|alternative| expand_braces(&format!("{prefix}{alternative}{suffix}")))
         .collect()
 }
 
-/// The byte offsets of the first top-level `{` in `pattern` and the `}` that
-/// closes it, or `None` when there is no complete group.
-fn find_brace_group(pattern: &str) -> Option<(usize, usize)> {
+/// Splits `pattern` around the first top-level `{` and the `}` that closes it:
+/// the text before the group, inside it, and after it. Returns `None` when
+/// there is no complete group.
+fn split_brace_group(pattern: &str) -> Option<(&str, &str, &str)> {
     let mut open = None;
     let mut depth = 0usize;
     let mut chars = pattern.char_indices();
@@ -51,7 +51,11 @@ fn find_brace_group(pattern: &str) -> Option<(usize, usize)> {
                 if let Some(open) = open {
                     depth -= 1;
                     if depth == 0 {
-                        return Some((open, index));
+                        return Some((
+                            pattern.get(..open)?,
+                            pattern.get(open + 1..index)?,
+                            pattern.get(index + 1..)?,
+                        ));
                     }
                 }
             }
@@ -76,13 +80,13 @@ fn split_alternatives(group: &str) -> Vec<&str> {
             '{' => depth += 1,
             '}' => depth -= 1,
             ',' if depth == 0 => {
-                alternatives.push(&group[start..index]);
+                alternatives.push(group.get(start..index).unwrap_or_default());
                 start = index + 1;
             }
             _ => {}
         }
     }
-    alternatives.push(&group[start..]);
+    alternatives.push(group.get(start..).unwrap_or_default());
     alternatives
 }
 

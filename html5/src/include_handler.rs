@@ -491,10 +491,12 @@ impl LegacyEncoding {
         match self {
             Self::Iso8859_1 => byte as char,
 
-            Self::Windows1252 => match byte {
-                0x80..=0x9f => WINDOWS_1252_C1[(byte - 0x80) as usize],
-                other => other as char,
-            },
+            // A byte outside the table's rows maps to the scalar of the same
+            // value. One below them wraps around to an index past its end.
+            Self::Windows1252 => WINDOWS_1252_C1
+                .get(usize::from(byte).wrapping_sub(0x80))
+                .copied()
+                .unwrap_or(byte as char),
         }
     }
 }
@@ -584,10 +586,8 @@ fn strip_utf8_bom(mut content: String) -> String {
 /// Both `/` and `\` are honored as separators, since an include's `source` may
 /// have been supplied on either platform.
 fn directory_of(path: &str) -> &str {
-    match path.rfind(['/', '\\']) {
-        Some(index) => &path[..index],
-        None => "",
-    }
+    path.rsplit_once(['/', '\\'])
+        .map_or("", |(directory, _)| directory)
 }
 
 /// Whether `path` is absolute: it begins with a `/` (or `\`) or with a Windows
@@ -620,15 +620,12 @@ fn strip_root(path: &str) -> &str {
 
     // A drive prefix (`C:` or `C:/`): skip the letter, the colon, and any
     // separator that follows.
-    let mut chars = path.char_indices();
-    match (chars.next(), chars.next()) {
-        (Some((_, letter)), Some((colon_index, ':'))) if letter.is_ascii_alphabetic() => {
-            let after_colon = colon_index + 1;
-            path[after_colon..]
-                .strip_prefix(['/', '\\'])
-                .unwrap_or(&path[after_colon..])
-        }
-        _ => path,
+    match path
+        .strip_prefix(|letter: char| letter.is_ascii_alphabetic())
+        .and_then(|rest| rest.strip_prefix(':'))
+    {
+        Some(rest) => rest.strip_prefix(['/', '\\']).unwrap_or(rest),
+        None => path,
     }
 }
 

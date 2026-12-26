@@ -199,37 +199,35 @@ fn drop_anchor_tags(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;
 
-    while !rest.is_empty() {
-        if let Some(after) = rest.strip_prefix("</a>") {
+    while let Some((text, tag)) = rest.split_once('<') {
+        if let Some(after) = tag.strip_prefix("/a>") {
+            out.push_str(text);
             rest = after;
-        } else if let Some(after_open) = anchor_open_len(rest) {
-            rest = &rest[after_open..];
+        } else if is_anchor_name(tag) {
+            // With no `>` left, no tag can end, so there are none to remove.
+            let Some((_, after)) = tag.split_once('>') else {
+                break;
+            };
+
+            out.push_str(text);
+            rest = after;
         } else {
-            let ch = rest.chars().next().unwrap();
-            out.push(ch);
-            rest = &rest[ch.len_utf8()..];
+            out.push_str(text);
+            out.push('<');
+            rest = tag;
         }
     }
 
+    out.push_str(rest);
     out
 }
 
-/// If `rest` begins with an `<a …>` opening anchor tag, returns the byte length
-/// of that tag (through the closing `>`); otherwise `None`. The character after
-/// `a` must be a word boundary — anything but an ASCII letter, digit, or `_` —
-/// so `<abbr>` is not mistaken for an anchor.
-fn anchor_open_len(rest: &str) -> Option<usize> {
-    let after_a = rest.strip_prefix("<a")?;
-    let boundary = after_a
-        .chars()
-        .next()
-        .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
-    if !boundary {
-        return None;
-    }
-
-    // Consume through the tag's closing `>`.
-    after_a.find('>').map(|end| "<a".len() + end + 1)
+/// Whether `tag`, the text after a `<`, begins with the element name `a`. The
+/// character after `a` must be a word boundary — anything but an ASCII letter,
+/// digit, or `_` — so `<abbr>` is not mistaken for an anchor.
+fn is_anchor_name(tag: &str) -> bool {
+    tag.strip_prefix('a')
+        .is_some_and(|after| !after.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
 }
 
 #[cfg(test)]
@@ -372,5 +370,12 @@ mod tests {
         // boundary in Asciidoctor's `DropAnchorRx`.
         let input = r##"<a href="#x">link</a> and <abbr>HTML</abbr>"##;
         assert_eq!(super::drop_anchor_tags(input), "link and <abbr>HTML</abbr>");
+
+        // Without a `>` to end it, an opener isn't a tag. What comes before it
+        // still counts.
+        assert_eq!(
+            super::drop_anchor_tags("a < b <a>c</a> <a d <a e"),
+            "a < b c <a d <a e"
+        );
     }
 }

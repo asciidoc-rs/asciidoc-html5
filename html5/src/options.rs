@@ -1723,10 +1723,11 @@ fn file_basename(path: &str) -> String {
 /// the last `.` to the end, unless that dot lies in a directory component (a
 /// path separator follows it) or there is no dot at all.
 fn file_extension(path: &str) -> String {
-    match path.rfind('.') {
-        Some(idx) if !path[idx..].contains(['/', '\\']) => path[idx..].to_string(),
-        _ => String::new(),
-    }
+    path.rfind('.')
+        .and_then(|dot| path.get(dot..))
+        .filter(|extension| !extension.contains(['/', '\\']))
+        .unwrap_or_default()
+        .to_string()
 }
 
 /// The `docname` value for `path`: its basename with the trailing `suffix`

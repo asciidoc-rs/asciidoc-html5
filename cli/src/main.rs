@@ -9,6 +9,20 @@
 //! (`'*.adoc'`) is expanded by `adoc` itself the way `asciidoctor` does, so it
 //! works the same on every platform.
 
+#![forbid(unsafe_code)]
+// No input may make the command panic. The library denies the same lints. The
+// unit tests are exempt, because a panic there is a failed test.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::expect_used,
+        clippy::indexing_slicing,
+        clippy::panic,
+        clippy::string_slice,
+        clippy::unwrap_used
+    )
+)]
+
 mod input_pattern;
 
 use std::{
@@ -625,7 +639,7 @@ fn log(message: impl std::fmt::Display) {
 /// name, not a flag.
 fn syntax_help_topic(args: &[OsString]) -> bool {
     let options_end = args.iter().position(|arg| arg == "--");
-    let args = &args[..options_end.unwrap_or(args.len())];
+    let args = options_end.and_then(|end| args.get(..end)).unwrap_or(args);
 
     args.iter().enumerate().any(|(i, arg)| {
         // `--help=syntax`, `-h=syntax`, `-hsyntax`: the topic is joined to the
@@ -1219,7 +1233,7 @@ fn print_usage(stderr: &mut dyn Write) -> io::Result<()> {
 fn resolve_inputs(inputs: &[PathBuf]) -> io::Result<Vec<InputSource>> {
     // No input argument, or a single `-`, reads standard input — the same two
     // spellings the single-file path already treats as stdin.
-    if inputs.is_empty() || (inputs.len() == 1 && inputs[0].as_os_str() == "-") {
+    if inputs.is_empty() || matches!(inputs, [input] if input.as_os_str() == "-") {
         return Ok(vec![InputSource::Stdin]);
     }
 
@@ -1391,11 +1405,14 @@ fn expand_glob(pattern: &Path) -> io::Result<Vec<PathBuf>> {
         // Keep only file matches, discarding entries the glob crate could not
         // stat, any directories it matched, and hidden files the pattern does
         // not ask for.
-        let start = matches.len();
-        matches.extend(paths.filter_map(Result::ok).filter(|path| {
-            path.is_file() && input_pattern::spells_out_leading_dots(&alternative, path)
-        }));
-        matches[start..].sort();
+        let mut files: Vec<PathBuf> = paths
+            .filter_map(Result::ok)
+            .filter(|path| {
+                path.is_file() && input_pattern::spells_out_leading_dots(&alternative, path)
+            })
+            .collect();
+        files.sort();
+        matches.append(&mut files);
     }
 
     Ok(matches)
