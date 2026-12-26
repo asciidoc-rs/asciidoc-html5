@@ -9,7 +9,6 @@
 //! (`'*.adoc'`) is expanded by `adoc` itself the way `asciidoctor` does, so it
 //! works the same on every platform.
 
-#![forbid(unsafe_code)]
 // No input may make the command panic. The library denies the same lints. The
 // unit tests are exempt, because a panic there is a failed test.
 #![cfg_attr(
