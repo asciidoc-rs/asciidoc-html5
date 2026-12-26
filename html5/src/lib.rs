@@ -1305,11 +1305,8 @@ mod load_tests {
         let dir =
             std::env::temp_dir().join(format!("adoc-load-deferred-svg-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("create dir");
-        std::fs::write(
-            dir.join("sample.svg"),
-            "<svg viewBox=\"0 0 4 4\"><circle/></svg>\n",
-        )
-        .expect("write svg");
+        let svg = "<svg viewBox=\"0 0 4 4\"><circle/></svg>";
+        std::fs::write(dir.join("sample.svg"), svg).expect("write svg");
         let main = dir.join("main.adoc");
         let source =
             "[#target]\n== Section\n\nimage:sample.svg[Diagram,opts=inline] see <<target>>.\n";
@@ -1323,10 +1320,7 @@ mod load_tests {
             let resolver = CatalogResolver::new(&catalog);
             doc.resolve_references(&resolver, &HtmlInlineRenderer::new());
             let html = convert_document(&doc);
-            assert!(
-                html.contains("<svg viewBox=\"0 0 4 4\"><circle/></svg>"),
-                "{html}"
-            );
+            assert!(html.contains(svg), "{html}");
             assert!(html.contains("<a href=\"#target\">Section</a>"), "{html}");
             assert_eq!(html, crate::convert_with(source, &opts));
         }
