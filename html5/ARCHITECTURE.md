@@ -461,8 +461,8 @@ returned HTML is byte-identical to the writer-less path.
 - **Parity tests** (next phase) will render fixtures and compare against
   Asciidoctor's expected HTML. The pinned Ruby suite in `ref/asciidoctor/test`
   encodes the exact tags/classes/ids we target; those become the oracle.
-- **Fuzzing**: the `convert` target in [`fuzz/`](../fuzz/README.md) runs weekly
-  and looks for input that panics, hangs or exhausts memory. The lints at the
+- **Fuzzing**: the `convert` target in [`fuzz/`](../fuzz/README.md) looks for
+  input that panics, hangs or exhausts memory. The lints at the
   top of `lib.rs` reject the constructs that could panic in the first place.
 - The three CI gates in [`CLAUDE.md`](../CLAUDE.md) (`fmt`, `clippy -D warnings`,
   `test`) all pass on the baseline.
