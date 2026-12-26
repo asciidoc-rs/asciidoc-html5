@@ -162,6 +162,30 @@ fn files_that_are_read_or_not_needed_are_not_reported() {
     assert_eq!(warnings.messages(), [""; 0]);
 }
 
+// The path of an inline image has each space written `%20`, so a file whose
+// name has one of the two can be taken for the other.
+#[test]
+fn a_file_name_with_a_space_comes_before_an_encoded_one() {
+    let scratch = Scratch::new(&[
+        ("base/a b.png", b"GIF"),
+        ("base/a%20b.png", b"PNG"),
+        ("base/a b.svg", b"<svg>space</svg>"),
+        ("base/a%20b.svg", b"<svg>encoded</svg>"),
+        ("base/c%20d.svg", b"<svg>only</svg>"),
+    ]);
+    let (options, warnings) = scratch.options(SafeMode::Safe);
+    let options = options.set_attribute("data-uri");
+
+    let html = convert_with(
+        "image:a b.png[] image:a b.svg[opts=inline] image:c%20d.svg[opts=inline]",
+        &options,
+    );
+    assert!(html.contains("base64,R0lG\""), "{html}");
+    assert!(html.contains("<svg>space</svg>"), "{html}");
+    assert!(html.contains("<svg>only</svg>"), "{html}");
+    assert_eq!(warnings.messages(), [""; 0]);
+}
+
 #[test]
 fn a_refused_path_is_reported() {
     let scratch = Scratch::new(&[

@@ -6,7 +6,6 @@
 //! or refused, identically whichever of the two asks for it.
 
 use std::{
-    borrow::Cow,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -69,8 +68,8 @@ impl FileReader {
             return None;
         }
 
-        let path = self.locate(kind, "", &self.decode_web_path(target));
-        let Some(content) = self.read_text(&path) else {
+        let (path, content) = self.read_at_web_path(kind, target, Self::read_text);
+        let Some(content) = content else {
             self.report(RenderWarning::NotReadable { kind, path });
             return None;
         };
@@ -100,7 +99,12 @@ impl FileReader {
     ///
     /// [`read_image`]: Self::read_image
     pub(crate) fn read_image_at_web_path(&self, target: &str) -> Option<Vec<u8>> {
-        self.read_image("", &self.decode_web_path(target))
+        let kind = RenderFileKind::Image;
+        let (path, bytes) = self.read_at_web_path(kind, target, Self::read_bytes);
+        if bytes.is_none() {
+            self.report(RenderWarning::NotReadable { kind, path });
+        }
+        bytes
     }
 
     /// Reads the docinfo file at `target`, and [normalizes](normalize_source)
@@ -159,14 +163,27 @@ impl FileReader {
         remote
     }
 
-    /// Restores the spaces in the web path `target`, where each is written
-    /// `%20`, unless there is a file whose name really has `%20`.
-    fn decode_web_path<'a>(&self, target: &'a str) -> Cow<'a, str> {
-        if !target.contains("%20") || self.read_bytes(&self.resolve("", target)).is_some() {
-            Cow::Borrowed(target)
-        } else {
-            Cow::Owned(target.replace("%20", " "))
+    /// Reads the file at the web path `target` with `read`, and returns the
+    /// path that was read or, if none could be, the one to report.
+    ///
+    /// Each space of the file name is written `%20` in a web path. A file whose
+    /// name really has `%20` is the rare case, so that is tried last.
+    fn read_at_web_path<T>(
+        &self,
+        kind: RenderFileKind,
+        target: &str,
+        read: impl Fn(&Self, &Path) -> Option<T>,
+    ) -> (PathBuf, Option<T>) {
+        let path = self.locate(kind, "", &target.replace("%20", " "));
+        let content = read(self, &path);
+        if content.is_none() && target.contains("%20") {
+            let literal = self.resolve("", target);
+            if let Some(content) = read(self, &literal) {
+                return (literal, Some(content));
+            }
         }
+
+        (path, content)
     }
 
     /// Resolves `target` in the directory `dir`, reporting it if the safe mode
