@@ -24,9 +24,9 @@ use std::{
 use asciidoc_parser::{
     document::InterpretedValue,
     parser::{
-        DocinfoContext, DocinfoFileHandler, ImageFileHandler, IncludeContext, IncludeFileHandler,
-        IncludeResolution, IntrinsicAttributeOptions, ModificationContext, SvgContext,
-        SvgFileHandler,
+        DocinfoContext, DocinfoFileHandler, ImageContext, ImageFileHandler, IncludeContext,
+        IncludeFileHandler, IncludeResolution, IntrinsicAttributeOptions, ModificationContext,
+        SvgContext, SvgFileHandler,
     },
     Document, Parser, ReferenceTime, SafeMode,
 };
@@ -35,9 +35,7 @@ use crate::{
     attributes::resolve_alias,
     docinfo_handler::FsDocinfoFileHandler,
     file_reader::FileReader,
-    image_file_handler::{
-        resume_image_file_handler, FsImageFileHandler, InlineSvgRenderer, PausableImageFileHandler,
-    },
+    image_file_handler::FsImageFileHandler,
     include_handler::{normalize, FsIncludeFileHandler},
     render_warning::{RenderWarning, RenderWarningHandler, WarningLog},
     svg_file_handler::FsSvgFileHandler,
@@ -417,8 +415,19 @@ struct DynSvgFileHandler(Arc<dyn SvgFileHandler + Send + Sync>);
 
 impl SvgFileHandler for DynSvgFileHandler {
     fn resolve_svg(&self, context: &SvgContext<'_>) -> Option<String> {
-        resume_image_file_handler();
         self.0.resolve_svg(context)
+    }
+}
+
+/// Delegates to an [`ImageFileHandler`] trait object, either supplied by the
+/// caller and stored in [`Options`] or this crate's own. See the note above
+/// [`DynIncludeFileHandler`].
+#[derive(Clone, Debug)]
+struct DynImageFileHandler(Arc<dyn ImageFileHandler + Send + Sync>);
+
+impl ImageFileHandler for DynImageFileHandler {
+    fn resolve_image(&self, context: &ImageContext<'_>) -> Option<Vec<u8>> {
+        self.0.resolve_image(context)
     }
 }
 
@@ -1370,11 +1379,7 @@ impl Options {
             (None, None) => None,
         };
         if let Some(handler) = image_file_handler {
-            // The renderer keeps the image handler from hiding the path of an
-            // inline SVG from the SVG handler.
-            parser = parser
-                .with_image_file_handler(PausableImageFileHandler(handler))
-                .with_inline_renderer(InlineSvgRenderer);
+            parser = parser.with_image_file_handler(DynImageFileHandler(handler));
         }
 
         // Pin the clock that drives the time-dependent document attributes, if

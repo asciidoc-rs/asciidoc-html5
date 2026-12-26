@@ -13,22 +13,8 @@
 //!
 //! Both read through a [`FileReader`], so an image is embedded, or
 //! refused, identically wherever it appears.
-//!
-//! # Inline SVG
-//!
-//! An `opts=inline` SVG embeds the *contents* of the file, whether or not
-//! `data-uri` is set. The parser asks its SVG handler for the file by the
-//! image's `src`, and so, if the image handler has already turned that `src`
-//! into a `data:` URI, asks for a file that does not exist.
-//! [`InlineSvgRenderer`] prevents this: it holds back the image handler while
-//! such an image is rendered, so that the SVG handler is given the path.
 
-use std::{cell::Cell, sync::Arc};
-
-use asciidoc_parser::{
-    inlines::Image,
-    parser::{HtmlInlineRenderer, ImageContext, ImageFileHandler, InlineRenderer, RenderContext},
-};
+use asciidoc_parser::parser::{ImageContext, ImageFileHandler};
 
 use crate::{file_reader::FileReader, renderer::looks_like_uri};
 
@@ -52,73 +38,5 @@ impl ImageFileHandler for FsImageFileHandler {
         }
 
         Some(self.0.read_image_at_web_path(target).unwrap_or_default())
-    }
-}
-
-thread_local! {
-    /// Whether this thread is rendering an inline SVG, for which
-    /// [`PausableImageFileHandler`] must not resolve the image.
-    static RENDERING_INLINE_SVG: Cell<bool> = const { Cell::new(false) };
-}
-
-/// Delegates to another [`ImageFileHandler`], except while
-/// [`InlineSvgRenderer`] renders an inline SVG.
-#[derive(Clone, Debug)]
-pub(crate) struct PausableImageFileHandler(pub(crate) Arc<dyn ImageFileHandler + Send + Sync>);
-
-impl ImageFileHandler for PausableImageFileHandler {
-    fn resolve_image(&self, context: &ImageContext<'_>) -> Option<Vec<u8>> {
-        if RENDERING_INLINE_SVG.get() {
-            return None;
-        }
-
-        self.0.resolve_image(context)
-    }
-}
-
-/// The parser's HTML renderer, except that an `opts=inline` SVG image is
-/// rendered with the [`PausableImageFileHandler`] held back. See the
-/// [module documentation](self).
-#[derive(Debug)]
-pub(crate) struct InlineSvgRenderer;
-
-impl InlineRenderer for InlineSvgRenderer {
-    fn render_image(&self, image: &Image<'_>, context: &RenderContext, dest: &mut String) {
-        // The parser's own test for an SVG image. The option has no effect on
-        // any other image, which is embedded as usual.
-        let is_svg = image.target.contains(".svg")
-            || image
-                .attrs
-                .named_attribute("format")
-                .is_some_and(|format| format.value() == "svg");
-
-        let _paused = (is_svg && image.attrs.has_option("inline")).then(PauseGuard::new);
-        HtmlInlineRenderer::default().render_image(image, context, dest);
-    }
-}
-
-/// Lets the image handler resolve images again on this thread.
-///
-/// The parser resolves the image's `src` before it asks the SVG handler for the
-/// file, so by then the image handler need not be held back. A caller's SVG
-/// handler may itself convert a document, whose images must embed as usual.
-pub(crate) fn resume_image_file_handler() {
-    RENDERING_INLINE_SVG.set(false);
-}
-
-/// Holds back the image handler on this thread until dropped, or until
-/// [`resume_image_file_handler`].
-struct PauseGuard;
-
-impl PauseGuard {
-    fn new() -> Self {
-        RENDERING_INLINE_SVG.set(true);
-        Self
-    }
-}
-
-impl Drop for PauseGuard {
-    fn drop(&mut self) {
-        resume_image_file_handler();
     }
 }
