@@ -130,11 +130,13 @@ the command above the same as naming standard output explicitly with `-o -`:
 
     // Naming standard output explicitly with `-o -` routes the same way, and
     // piping to it produces byte-for-byte the same document as the bare `-`.
+    // The document leaves out the footer's "Last updated" line, because the
+    // clock may tick between the two runs.
     assert!(goes_to_stdout(&["adoc", "-o", "-", "-"]));
-    assert_eq!(
-        run_piped(&["adoc", "-"], "= Doc\n\nBody."),
-        run_piped(&["adoc", "-o", "-", "-"], "= Doc\n\nBody.")
-    );
+    let source = "= Doc\n:last-update-label!:\n\nBody.";
+    let html = run_piped(&["adoc", "-"], source);
+    assert!(!html.contains("Last updated"));
+    assert_eq!(html, run_piped(&["adoc", "-o", "-", "-"], source));
 }
 
 // The no-input-file spelling only reads standard input when something is piped
