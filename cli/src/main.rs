@@ -2224,6 +2224,7 @@ fn warning_severity(warning: &Warning<'_>, drop_line: bool) -> Option<LogLevel> 
         | WarningKind::UnterminatedConditionalDirective { .. }
         | WarningKind::Level0SectionHeadingNotSupported
         | WarningKind::SpecialSectionCannotHaveNestedSections { .. }
+        | WarningKind::IllegalTableFormat { .. }
         | WarningKind::TableCellExceedsColumnCount
         | WarningKind::TableCsvDataHasUnclosedQuote
         | WarningKind::TableMissingLeadingSeparator
