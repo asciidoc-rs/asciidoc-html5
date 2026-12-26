@@ -71,6 +71,6 @@ checked, `0` when not) and, for a checked item, the `checked` attribute:
 == Known limitations
 
 Checklists are fully supported: the default Unicode-glyph form and the
-`%interactive` checkbox form both match Asciidoctor 2.0.26's output. Font-based
-checkbox icons are not rendered. For plain unordered lists, see
+`%interactive` checkbox form both match Asciidoctor 2.0.26's output, as do the
+Font Awesome checkboxes that `icons=font` gives. For plain unordered lists, see
 xref:unordered-lists.adoc[].

@@ -132,6 +132,9 @@ the base directory:
 
  adoc: WARNING: image has illegal reference to ancestor of jail; recovering automatically
 
+The same goes for the target of an `include::` directive. If the file is not in the
+base directory either, that is reported first, with its line.
+
 If a document uses the same missing file more than once, `adoc` reports it only
 once.
 
@@ -159,6 +162,16 @@ once.
     let refused = "adoc: WARNING: image has illegal reference to ancestor of jail; recovering \
                    automatically\n";
     assert_eq!(stderr, format!("{refused}{}", missing("logo.png")));
+
+    // The same goes for an include target.
+    let (_, _, stderr) = run_piped(&["-S", "safe", "-o", "-"], "include::../no.adoc[]\n");
+    let (first, second) = stderr.split_once('\n').expect("two lines");
+    assert!(first.starts_with("adoc: ERROR: <stdin>: line 1: include file not found: "));
+    assert_eq!(
+        second,
+        "adoc: WARNING: include file has illegal reference to ancestor of jail; recovering \
+         automatically\n"
+    );
 
     let (_, _, stderr) = run_piped(&args, "image::missing.png[]\n\nimage:missing.png[]\n");
     assert_eq!(stderr, missing("missing.png"));

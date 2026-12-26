@@ -89,6 +89,3 @@ xref:stylesheet-modes.adoc[Stylesheet Modes]. One Asciidoctor stylesheet feature
 is *not planned*: fetching a _remote_ stylesheet (an `http`/`https` URL) to
 embed it. Neither the library nor the `adoc` CLI reads over the network, so a
 remote stylesheet can only be linked.
-
-To pin down exactly which markup the renderer supports today, see the
-xref:ROOT:index.adoc[introduction].

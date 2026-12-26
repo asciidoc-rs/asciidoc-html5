@@ -24,9 +24,8 @@ use std::{
 use asciidoc_parser::{
     document::InterpretedValue,
     parser::{
-        DocinfoContext, DocinfoFileHandler, ImageContext, ImageFileHandler, IncludeContext,
-        IncludeFileHandler, IncludeResolution, IntrinsicAttributeOptions, ModificationContext,
-        SvgContext, SvgFileHandler,
+        DocinfoContext, DocinfoFileHandler, ImageFileHandler, IncludeFileHandler,
+        IntrinsicAttributeOptions, ModificationContext, SvgFileHandler,
     },
     Document, Parser, ReferenceTime, SafeMode,
 };
@@ -250,45 +249,34 @@ pub struct Options {
     /// filesystem handler (or unresolved, absent a base directory). See
     /// [`include_file_handler`](Self::include_file_handler).
     ///
-    /// Stored behind an `Arc` (rather than a cheaper `Rc`) — and bounded by
-    /// `Send + Sync` — so that `Options` itself stays `Send + Sync`: every
-    /// other field is plain data, so without this bound a single trait-object
-    /// field would silently strip those auto traits from the whole type,
-    /// breaking a caller who moves an `Options` into a worker thread (e.g. to
-    /// convert several documents in parallel).
-    include_file_handler: Option<Arc<dyn IncludeFileHandler + Send + Sync>>,
+    /// Stored behind an `Arc` (rather than a cheaper `Rc`) so that `Options`
+    /// is `Send + Sync`, for a caller who converts several documents in
+    /// parallel. The handler traits require both of any handler.
+    include_file_handler: Option<Arc<dyn IncludeFileHandler>>,
 
     /// A caller-supplied [`DocinfoFileHandler`], taking precedence over the
     /// filesystem handler [`effective_base_dir`](Self::effective_base_dir)
     /// would otherwise install. `None` leaves docinfo resolution to the
     /// filesystem handler (or unresolved, absent a base directory). See
-    /// [`docinfo_file_handler`](Self::docinfo_file_handler) and the `Arc`/
-    /// `Send + Sync` note on
-    /// [`include_file_handler`](Self::include_file_handler).
-    docinfo_file_handler: Option<Arc<dyn DocinfoFileHandler + Send + Sync>>,
+    /// [`docinfo_file_handler`](Self::docinfo_file_handler).
+    docinfo_file_handler: Option<Arc<dyn DocinfoFileHandler>>,
 
     /// A caller-supplied [`SvgFileHandler`], taking precedence over the
     /// filesystem handler [`effective_base_dir`](Self::effective_base_dir)
     /// would otherwise install. `None` leaves inline-SVG resolution to the
     /// filesystem handler (or undegraded to alt text, absent a base
-    /// directory). See [`svg_file_handler`](Self::svg_file_handler) and the
-    /// `Arc`/`Send + Sync` note on
-    /// [`include_file_handler`](Self::include_file_handler).
-    svg_file_handler: Option<Arc<dyn SvgFileHandler + Send + Sync>>,
+    /// directory). See [`svg_file_handler`](Self::svg_file_handler).
+    svg_file_handler: Option<Arc<dyn SvgFileHandler>>,
 
     /// A caller-supplied [`ImageFileHandler`], taking precedence over the
     /// filesystem handler [`effective_base_dir`](Self::effective_base_dir)
     /// would otherwise install. `None` leaves the `data-uri` embedding of
     /// inline images to the filesystem handler (or leaves them linked, absent a
-    /// base directory). See [`image_file_handler`](Self::image_file_handler)
-    /// and the `Arc`/`Send + Sync` note on
-    /// [`include_file_handler`](Self::include_file_handler).
-    image_file_handler: Option<Arc<dyn ImageFileHandler + Send + Sync>>,
+    /// base directory). See [`image_file_handler`](Self::image_file_handler).
+    image_file_handler: Option<Arc<dyn ImageFileHandler>>,
 
     /// Called with each problem found while rendering. `None` discards them.
-    /// See [`render_warning_handler`](Self::render_warning_handler) and the
-    /// `Arc`/`Send + Sync` note on
-    /// [`include_file_handler`](Self::include_file_handler).
+    /// See [`render_warning_handler`](Self::render_warning_handler).
     render_warning_handler: Option<RenderWarningHandler>,
 }
 
@@ -356,41 +344,18 @@ impl Precedence {
     }
 }
 
-// `Parser::with_include_file_handler` (and its docinfo/SVG counterparts) are
-// generic over a `Sized` handler type, which it wraps in its own `Rc`.
-// `asciidoc-parser` supplies a blanket `impl<T: Trait + ?Sized> Trait for
-// Rc<T>` (see asciidoc-rs/asciidoc-parser#1391), but not one for `Arc<T>` —
-// and `Options` stores its caller-supplied handlers behind `Arc`, not `Rc`,
-// specifically so `Options` itself stays `Send + Sync` (see the field-level
-// note on `Options::include_file_handler`). Each wrapper below is a local,
-// `Sized` type that holds the `Arc<dyn Trait>` and delegates to it, satisfying
-// `Parser`'s `Sized` bound while keeping the handler behind the one `Arc`
-// `Options` can cheaply clone.
-
-/// Delegates to a caller-supplied [`IncludeFileHandler`] trait object stored in
-/// [`Options`]. See the module note above [`DynIncludeFileHandler`] itself.
-#[derive(Clone, Debug)]
-struct DynIncludeFileHandler(Arc<dyn IncludeFileHandler + Send + Sync>);
-
-impl IncludeFileHandler for DynIncludeFileHandler {
-    fn resolve_target(&self, context: &IncludeContext<'_>) -> IncludeResolution {
-        self.0.resolve_target(context)
-    }
-}
-
 /// Delegates to a [`DocinfoFileHandler`] trait object, either supplied by the
 /// caller and stored in [`Options`] or this crate's own, after refusing the
-/// private docinfo of a document without a file. See the note above
-/// [`DynIncludeFileHandler`].
+/// private docinfo of a document without a file.
 #[derive(Clone, Debug)]
-struct DynDocinfoFileHandler {
-    handler: Arc<dyn DocinfoFileHandler + Send + Sync>,
+struct NamedDocinfoFileHandler {
+    handler: Arc<dyn DocinfoFileHandler>,
 
     /// Whether the document is without a file, and so has no private docinfo.
     unnamed: bool,
 }
 
-impl DocinfoFileHandler for DynDocinfoFileHandler {
+impl DocinfoFileHandler for NamedDocinfoFileHandler {
     fn resolve_docinfo(&self, context: &DocinfoContext<'_>) -> Option<String> {
         // The parser derives the name of a private docinfo file from the name
         // of the document. For a document without a file, `<stdin>` is only a
@@ -405,29 +370,6 @@ impl DocinfoFileHandler for DynDocinfoFileHandler {
         }
 
         self.handler.resolve_docinfo(context)
-    }
-}
-
-/// Delegates to a caller-supplied [`SvgFileHandler`] trait object stored in
-/// [`Options`]. See the note above [`DynIncludeFileHandler`].
-#[derive(Clone, Debug)]
-struct DynSvgFileHandler(Arc<dyn SvgFileHandler + Send + Sync>);
-
-impl SvgFileHandler for DynSvgFileHandler {
-    fn resolve_svg(&self, context: &SvgContext<'_>) -> Option<String> {
-        self.0.resolve_svg(context)
-    }
-}
-
-/// Delegates to an [`ImageFileHandler`] trait object, either supplied by the
-/// caller and stored in [`Options`] or this crate's own. See the note above
-/// [`DynIncludeFileHandler`].
-#[derive(Clone, Debug)]
-struct DynImageFileHandler(Arc<dyn ImageFileHandler + Send + Sync>);
-
-impl ImageFileHandler for DynImageFileHandler {
-    fn resolve_image(&self, context: &ImageContext<'_>) -> Option<Vec<u8>> {
-        self.0.resolve_image(context)
     }
 }
 
@@ -754,7 +696,7 @@ impl Options {
     /// are likewise overridden.
     ///
     /// For a directive in the primary document,
-    /// [`IncludeContext::source`] is the base name of the
+    /// [`IncludeContext::source`](asciidoc_parser::parser::IncludeContext::source) is the base name of the
     /// [`input_file`](Self::input_file), or `<stdin>` without one. For a
     /// directive in an included file, it is that file's path relative to the
     /// primary document.
@@ -763,14 +705,8 @@ impl Options {
     /// consulting any handler) under [`SafeMode::Secure`] and above, so a
     /// handler installed here is only ever asked to resolve a target under
     /// `unsafe`, `safe`, or `server`.
-    ///
-    /// The handler must be `Send + Sync` so that `Options` itself stays
-    /// `Send + Sync` — see the field-level note on why that matters.
-    pub fn include_file_handler<H: IncludeFileHandler + Send + Sync + 'static>(
-        mut self,
-        handler: H,
-    ) -> Self {
-        let handler: Arc<dyn IncludeFileHandler + Send + Sync> = Arc::new(handler);
+    pub fn include_file_handler<H: IncludeFileHandler + 'static>(mut self, handler: H) -> Self {
+        let handler: Arc<dyn IncludeFileHandler> = Arc::new(handler);
         self.include_file_handler = Some(handler);
         self
     }
@@ -789,14 +725,8 @@ impl Options {
     /// ever asked to resolve a file under `unsafe`, `safe`, or `server`.
     ///
     /// [docinfo]: https://docs.asciidoctor.org/asciidoc/latest/docinfo/
-    ///
-    /// The handler must be `Send + Sync` — see the note on
-    /// [`include_file_handler`](Self::include_file_handler).
-    pub fn docinfo_file_handler<H: DocinfoFileHandler + Send + Sync + 'static>(
-        mut self,
-        handler: H,
-    ) -> Self {
-        let handler: Arc<dyn DocinfoFileHandler + Send + Sync> = Arc::new(handler);
+    pub fn docinfo_file_handler<H: DocinfoFileHandler + 'static>(mut self, handler: H) -> Self {
+        let handler: Arc<dyn DocinfoFileHandler> = Arc::new(handler);
         self.docinfo_file_handler = Some(handler);
         self
     }
@@ -815,14 +745,8 @@ impl Options {
     /// ordinary `<img>` without consulting any handler, so a handler
     /// installed here is only ever asked to resolve a target under `unsafe`,
     /// `safe`, or `server`.
-    ///
-    /// The handler must be `Send + Sync` — see the note on
-    /// [`include_file_handler`](Self::include_file_handler).
-    pub fn svg_file_handler<H: SvgFileHandler + Send + Sync + 'static>(
-        mut self,
-        handler: H,
-    ) -> Self {
-        let handler: Arc<dyn SvgFileHandler + Send + Sync> = Arc::new(handler);
+    pub fn svg_file_handler<H: SvgFileHandler + 'static>(mut self, handler: H) -> Self {
+        let handler: Arc<dyn SvgFileHandler> = Arc::new(handler);
         self.svg_file_handler = Some(handler);
         self
     }
@@ -845,14 +769,8 @@ impl Options {
     /// Images are embedded only below [`SafeMode::Secure`], so a handler
     /// installed here is only ever asked to resolve a target under `unsafe`,
     /// `safe`, or `server`.
-    ///
-    /// The handler must be `Send + Sync` — see the note on
-    /// [`include_file_handler`](Self::include_file_handler).
-    pub fn image_file_handler<H: ImageFileHandler + Send + Sync + 'static>(
-        mut self,
-        handler: H,
-    ) -> Self {
-        let handler: Arc<dyn ImageFileHandler + Send + Sync> = Arc::new(handler);
+    pub fn image_file_handler<H: ImageFileHandler + 'static>(mut self, handler: H) -> Self {
+        let handler: Arc<dyn ImageFileHandler> = Arc::new(handler);
         self.image_file_handler = Some(handler);
         self
     }
@@ -864,8 +782,10 @@ impl Options {
     ///
     /// The problems are those of the files that the conversion reads: a custom
     /// stylesheet to embed or to copy, an image embedded under the `data-uri`
-    /// attribute, an SVG image with `opts=inline`, and a docinfo file (only
-    /// where its path leaves the base directory). A file that a custom handler,
+    /// attribute, an SVG image with `opts=inline`, and a docinfo file or the
+    /// target of an `include::` directive (only where its path leaves the base
+    /// directory). So is a stylesheet that is not copied because its
+    /// destination leaves the output directory. A file that a custom handler,
     /// such as an [`svg_file_handler`](Self::svg_file_handler), was asked for
     /// is that handler's to report. The problems found while parsing, such as a
     /// missing include file, are in the
@@ -874,12 +794,12 @@ impl Options {
     ///
     /// The function is called on the thread that renders the document, before
     /// the converted document is returned. This includes the problems with
-    /// images in inline content, though those are read when the document is
-    /// loaded. Each conversion gives the same warning only once, even if the
-    /// document uses the file more than once.
+    /// images in inline content and with include targets, though those are read
+    /// when the document is loaded. Each conversion gives the same warning only
+    /// once, even if the document uses the file more than once.
     ///
-    /// The function must be `Send + Sync` — see the note on
-    /// [`include_file_handler`](Self::include_file_handler).
+    /// The function must be `Send + Sync`, so that `Options` can be sent to and
+    /// shared with other threads.
     ///
     /// # Examples
     ///
@@ -987,7 +907,8 @@ impl Options {
     /// a later one for the same name wins.
     ///
     /// The files that the parser reads to render inline content, and the
-    /// docinfo files, are reported to `log` if they can't be read.
+    /// docinfo files, are reported to `log` if they can't be read. So are
+    /// include targets that leave the base directory.
     pub(crate) fn apply(&self, mut parser: Parser, log: &Arc<WarningLog>) -> Parser {
         // The safe mode is established first. `with_safe_mode` also populates
         // the `safe-mode-*` intrinsic attributes, which a bare `Parser` does
@@ -1339,25 +1260,28 @@ impl Options {
         let files = self.file_reader(log.clone());
         match (&self.include_file_handler, &base_dir) {
             (Some(handler), _) => {
-                parser = parser.with_include_file_handler(DynIncludeFileHandler(handler.clone()));
+                parser = parser.with_include_file_handler(handler.clone());
             }
             (None, Some(base)) => {
-                parser =
-                    parser.with_include_file_handler(FsIncludeFileHandler::new(base.clone(), mode));
+                parser = parser.with_include_file_handler(FsIncludeFileHandler::new(
+                    base.clone(),
+                    mode,
+                    log.clone(),
+                ));
             }
             (None, None) => {}
         }
         let docinfo_file_handler = match (&self.docinfo_file_handler, &base_dir) {
             (Some(handler), _) => Some(handler.clone()),
             (None, Some(_)) => {
-                let handler: Arc<dyn DocinfoFileHandler + Send + Sync> =
+                let handler: Arc<dyn DocinfoFileHandler> =
                     Arc::new(FsDocinfoFileHandler(files.clone()));
                 Some(handler)
             }
             (None, None) => None,
         };
         if let Some(handler) = docinfo_file_handler {
-            parser = parser.with_docinfo_file_handler(DynDocinfoFileHandler {
+            parser = parser.with_docinfo_file_handler(NamedDocinfoFileHandler {
                 handler,
                 unnamed: docfile_source.is_none(),
             });
@@ -1366,20 +1290,19 @@ impl Options {
         // Without a base directory, an inline SVG shows its alt text whether or
         // not there is a handler, but only the handler can report it.
         parser = match &self.svg_file_handler {
-            Some(handler) => parser.with_svg_file_handler(DynSvgFileHandler(handler.clone())),
+            Some(handler) => parser.with_svg_file_handler(handler.clone()),
             None => parser.with_svg_file_handler(FsSvgFileHandler(files.clone())),
         };
         let image_file_handler = match (&self.image_file_handler, base_dir) {
             (Some(handler), _) => Some(handler.clone()),
             (None, Some(_)) => {
-                let handler: Arc<dyn ImageFileHandler + Send + Sync> =
-                    Arc::new(FsImageFileHandler(files));
+                let handler: Arc<dyn ImageFileHandler> = Arc::new(FsImageFileHandler(files));
                 Some(handler)
             }
             (None, None) => None,
         };
         if let Some(handler) = image_file_handler {
-            parser = parser.with_image_file_handler(DynImageFileHandler(handler));
+            parser = parser.with_image_file_handler(handler);
         }
 
         // Pin the clock that drives the time-dependent document attributes, if
