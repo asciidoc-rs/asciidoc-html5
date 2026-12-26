@@ -4,12 +4,37 @@
 use std::path::{Path, PathBuf};
 
 use crate::{
-    convert, convert_file_with, convert_with, convert_with_writer,
+    convert, convert_file_with, convert_with, convert_with_writer, load_with,
     tests::{assert_html::assert_css, sdd::*},
     Asset, AssetWriter, Options, SafeMode,
 };
 
 track_file!("docs/modules/ROOT/pages/differences.adoc");
+
+/// A directory for the files of one test, removed when dropped.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let dir =
+            std::env::temp_dir().join(format!("adoc-differences-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create scratch dir");
+        Self(dir)
+    }
+
+    fn write(&self, name: &str, content: &str) -> PathBuf {
+        let path = self.0.join(name);
+        std::fs::write(&path, content).expect("write scratch file");
+        path
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
 
 non_normative!(
     r#"
@@ -93,8 +118,11 @@ and every footnote has its own number. Asciidoctor can give two footnotes the sa
 number and id.
 * An empty `table-caption` or `appendix-caption` turns the numbered label off, like
 an unset one. Asciidoctor drops the word but keeps the number.
-* A file that includes itself is repeated once. Asciidoctor repeats it up to the
-maximum include depth.
+* An `include` directive for a file that is already being included with the same
+attributes stays text, with an error. This is so even if a condition in the file
+would end the repetition. A document that includes itself is therefore repeated
+once. Asciidoctor follows such an `include` until the condition or the maximum
+include depth stops it.
 
 "#
     );
@@ -113,14 +141,354 @@ maximum include depth.
     assert!(html.contains("<caption class=\"title\">T</caption>"));
     assert!(html.contains("<h2 id=\"_app\">A. App</h2>"));
 
-    let dir = std::env::temp_dir().join(format!("adoc-differences-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).expect("create scratch dir");
-    let file = dir.join("doc.adoc");
-    std::fs::write(&file, "x\n\ninclude::doc.adoc[]\n").expect("write scratch file");
+    let scratch = Scratch::new("includes");
     let options = Options::new().safe_mode(SafeMode::Safe).standalone(false);
-    let html = convert_file_with(&file, &options).expect("a readable file");
-    let _ = std::fs::remove_dir_all(&dir);
+    let doc = scratch.write("doc.adoc", "x\n\ninclude::doc.adoc[]\n");
+    let html = convert_file_with(&doc, &options).expect("a readable file");
     assert_eq!(html.matches("<p>x</p>").count(), 2);
+    assert!(html.contains("<p>include::doc.adoc[]</p>"));
+
+    scratch.write(
+        "guarded.adoc",
+        "x\n\nifndef::done[]\n:done:\ninclude::guarded.adoc[]\nendif::[]\n",
+    );
+    let doc = scratch.write("main.adoc", "include::guarded.adoc[]\n");
+    let html = convert_file_with(&doc, &options).expect("a readable file");
+    assert_eq!(html.matches("<p>x</p>").count(), 1);
+    assert!(html.contains("<p>include::guarded.adoc[]</p>"));
+
+    // Other attributes make it another include.
+    scratch.write(
+        "tagged.adoc",
+        "include::tagged.adoc[tag=a]\n\n// tag::a[]\nx\n// end::a[]\n",
+    );
+    let doc = scratch.write("main.adoc", "include::tagged.adoc[]\n");
+    let html = convert_file_with(&doc, &options).expect("a readable file");
+    assert_eq!(html.matches("<p>x</p>").count(), 2);
+    assert!(!html.contains("include::"));
+}
+
+#[test]
+fn safe_modes() {
+    verifies!(
+        r#"
+== Safe modes
+
+The xref:safe-modes.adoc[safe modes] are stricter than in Asciidoctor in these
+places:
+
+* In `server` mode, a document that sets `docinfo` does not get its docinfo files.
+Set the attribute from the CLI or the API instead.
+Asciidoctor documents the same rule but does not apply it.
+* In `safe` and `server` mode, the value of an attribute is cut off after 4,096
+bytes, without a warning. Asciidoctor does this only in `secure` mode. To change
+the limit, set `max-attribute-value-size` from the CLI or the API.
+* A document cannot set the `safe-mode-<name>` attribute of another mode. In
+Asciidoctor, `:safe-mode-unsafe:` works in every mode.
+* In `safe` and `server` mode, a symbolic link in the base directory that leads out
+of it is not followed. This applies to every file that a document can name: an
+include, a docinfo file, a stylesheet, and an image or icon to embed. Asciidoctor
+checks only the path of the link, and reads the file.
+
+"#
+    );
+
+    let scratch = Scratch::new("safe-modes");
+    scratch.write("docinfo.html", "<!-- docinfo -->");
+
+    // The document's own `docinfo` counts in `safe` mode but not in `server`
+    // mode, where the caller's still does.
+    let options = |mode| {
+        Options::new()
+            .safe_mode(mode)
+            .standalone(true)
+            .base_dir(scratch.0.clone())
+    };
+    let source = "= T\n:docinfo: shared\n\nx";
+    let has_docinfo = |html: String| html.contains("<!-- docinfo -->");
+    assert!(has_docinfo(convert_with(source, &options(SafeMode::Safe))));
+    assert!(!has_docinfo(convert_with(
+        source,
+        &options(SafeMode::Server)
+    )));
+    assert!(has_docinfo(convert_with(
+        "= T\n\nx",
+        &options(SafeMode::Server).attribute("docinfo", "shared")
+    )));
+
+    let source = format!(":big: {}\n\n{{big}}", "x".repeat(5000));
+    for (mode, length) in [
+        (SafeMode::Unsafe, 5000),
+        (SafeMode::Safe, 4096),
+        (SafeMode::Server, 4096),
+        (SafeMode::Secure, 4096),
+    ] {
+        let options = Options::new().safe_mode(mode);
+        let html = convert_with(&source, &options);
+        assert_eq!(html.matches('x').count(), length, "{mode:?}");
+        assert_eq!(load_with(&source, &options).warnings().count(), 0);
+
+        let raised = options.attribute("max-attribute-value-size", "4500");
+        let html = convert_with(&source, &raised);
+        assert_eq!(html.matches('x').count(), 4500, "{mode:?}");
+    }
+
+    let html = convert_with(
+        ":safe-mode-unsafe:\n\nx\n\nifdef::safe-mode-unsafe[y]",
+        &Options::new().safe_mode(SafeMode::Server),
+    );
+    assert!(html.contains("<p>x</p>"));
+    assert!(!html.contains("<p>y</p>"));
+}
+
+// The part of the list above that needs a symbolic link.
+#[cfg(unix)]
+#[test]
+fn a_link_out_of_the_base_directory_is_not_followed() {
+    let scratch = Scratch::new("links");
+    let base = scratch.0.join("base");
+    std::fs::create_dir_all(&base).expect("create base dir");
+
+    // Each file holds a marker, in a form that its use keeps in the page.
+    for (name, content) in [
+        ("part.adoc", "MARKER include"),
+        ("docinfo.html", "<!-- MARKER docinfo -->"),
+        ("style.css", "/*! MARKER stylesheet */"),
+        ("image.svg", "<svg><text>MARKER image</text></svg>"),
+        ("icon.png", "icon"),
+    ] {
+        scratch.write(name, content);
+        std::os::unix::fs::symlink(Path::new("..").join(name), base.join(name))
+            .expect("create symlink");
+    }
+
+    let source = "= T\n:docinfo: shared\n:data-uri:\n:icons: image\n:iconsdir: .\n\n\
+                  include::part.adoc[]\n\nimage::image.svg[opts=inline]\n\nicon:icon[]";
+    let convert = |mode| {
+        convert_with(
+            source,
+            &Options::new()
+                .safe_mode(mode)
+                .standalone(true)
+                .attribute("stylesheet", "style.css")
+                .attribute("docinfo", "shared")
+                .base_dir(base.clone()),
+        )
+    };
+
+    // "icon" in base64.
+    let icon = "data:image/png;base64,aWNvbg==";
+
+    let html = convert(SafeMode::Unsafe);
+    for marker in ["include", "docinfo", "stylesheet", "image"] {
+        assert!(html.contains(&format!("MARKER {marker}")), "{marker}");
+    }
+    assert!(html.contains(icon));
+
+    for mode in [SafeMode::Safe, SafeMode::Server] {
+        let html = convert(mode);
+        assert!(!html.contains("MARKER"), "{mode:?}: {html}");
+        assert!(!html.contains(icon), "{mode:?}: {html}");
+    }
+}
+
+#[test]
+fn warnings() {
+    verifies!(
+        r#"
+== Warnings
+
+The wording of a warning is not meant to match Asciidoctor's, so a program that
+reads the messages has to know both. These are the most common ones that differ:
+
+[cols="1,1"]
+|===
+|Asciidoctor |`asciidoc-html5`
+
+|`unterminated listing block`
+|`closing marker for delimited block not found`
+
+|`section title out of sequence`
+|`section heading level skipped`
+
+|`id assigned to block already in use: a`
+|`duplicate ID: "a" is already registered`
+
+|`multiple ids detected in style attribute`
+|`multiple IDs were found in a shorthand element attribute; only the last one is used`
+
+|`level 0 sections can only be used when doctype is book`
+|`level 0 section headings not supported`
+
+|`dropping cell because it exceeds specified number of columns`
+|`dropping table cell because it exceeds the specified number of columns`
+
+|`dropping cells from incomplete row detected end of table`
+|`dropping cells from incomplete row; detected end of table`
+
+|`table missing leading separator; recovering automatically`
+|`table is missing a leading separator; recovering automatically`
+
+|`invalid substitution type for paragraph: a`
+|`invalid substitution type for block: a`
+
+|`unknown style for paragraph: a`
+|`unknown style for paragraph block: a`
+|===
+
+Some warnings also differ in what they report:
+
+* A missing include file is named as the document writes it. Asciidoctor gives the
+full path.
+* A warning about the tags of an include file names the tag, but not the file or the
+line in it.
+* A warning about an `endif` that does not match does not say which one was expected.
+* A duplicate id is reported at the line that sets the id. Asciidoctor gives the
+line of the block or section title below it.
+* An `ifdef`, `ifndef` or `ifeval` without an `endif` is reported at its own line.
+Asciidoctor gives the last line of the file.
+* An undefined cross reference, a reference to a missing attribute and an unknown
+footnote are reported with their line. Asciidoctor gives none.
+* There are warnings for things that Asciidoctor passes over in silence: a block
+title or attribute list with no block after it, a block anchor whose name is empty
+or not valid, and a section title below the deepest level.
+
+"#
+    );
+
+    let scratch = Scratch::new("warnings");
+    scratch.write("tags.txt", "tag::a[]\nx\n");
+
+    // The line and message of each warning for `source`.
+    let warnings = |source: &str| -> Vec<(usize, String)> {
+        let options = Options::new()
+            .safe_mode(SafeMode::Safe)
+            .base_dir(scratch.0.clone());
+        let document = load_with(source, &options);
+        let warnings = document
+            .warnings()
+            .map(|warning| {
+                let line = match &warning.origin {
+                    Some(origin) => origin.line,
+                    None => document.origin_of(warning.location).line,
+                };
+                (line, warning.kind.to_string())
+            })
+            .collect();
+        warnings
+    };
+
+    // The messages in the table.
+    for (source, line, message) in [
+        ("----\nx", 1, "closing marker for delimited block not found"),
+        (
+            "[#a]\nx\n\n[#a]\ny",
+            4,
+            "duplicate ID: \"a\" is already registered",
+        ),
+        (
+            "[#a#b]\nx",
+            1,
+            "multiple IDs were found in a shorthand element attribute; only the last one is used",
+        ),
+        (
+            "= T\n\nx\n\n= U",
+            5,
+            "level 0 section headings not supported",
+        ),
+        (
+            "[cols=1]\n|===\n2+|a\n|===",
+            3,
+            "dropping table cell because it exceeds the specified number of columns",
+        ),
+        (
+            "|===\n|a |b\n\n|c\n|===",
+            4,
+            "dropping cells from incomplete row; detected end of table",
+        ),
+        (
+            "|===\na | b\n|===",
+            2,
+            "table is missing a leading separator; recovering automatically",
+        ),
+        ("[subs=a]\nx", 1, "invalid substitution type for block: a"),
+        ("[a]\nx", 2, "unknown style for paragraph block: a"),
+    ] {
+        assert_eq!(warnings(source), [(line, message.to_string())]);
+    }
+
+    let skipped = warnings("== A\n\n==== B");
+    assert_eq!(skipped.len(), 1);
+    assert!(skipped[0].1.starts_with("section heading level skipped"));
+
+    // What the warnings in the list report.
+    for (source, line, message) in [
+        (
+            "include::nope.adoc[]",
+            1,
+            "include file not found: nope.adoc",
+        ),
+        (
+            "include::tags.txt[tag=b]",
+            1,
+            "tag 'b' not found in include file",
+        ),
+        (
+            "include::tags.txt[tag=a]",
+            1,
+            "detected unclosed tag in include file: 'a'",
+        ),
+        (
+            "== A\n\n[#a]\n== B\n\n[#a]\n== C",
+            6,
+            "duplicate ID: \"a\" is already registered",
+        ),
+        (
+            "x\n\nifndef::a[]\ny\n\nz",
+            3,
+            "detected unterminated preprocessor conditional directive: ifndef::a[]",
+        ),
+        ("x\n\n<<a>>", 3, "possible invalid reference: a"),
+        (
+            ":attribute-missing: warn\n\n{a}",
+            3,
+            "skipping reference to missing attribute: a",
+        ),
+        ("x\n\nfootnote:a[]", 3, "invalid footnote reference: a"),
+        (
+            "x\n\n.T",
+            3,
+            "a block title or attribute list was found without a subsequent block",
+        ),
+        ("[[]]\nx", 1, "block anchor name is empty"),
+        (
+            "[[1a]]\nx",
+            1,
+            "block anchor name contains invalid name characters",
+        ),
+        (
+            "======= A",
+            1,
+            "section heading level exceeds maximum (maximum 5, found 6)",
+        ),
+    ] {
+        assert_eq!(warnings(source), [(line, message.to_string())]);
+    }
+
+    assert_eq!(
+        warnings("ifdef::backend[]\nx\nendif::a[]"),
+        [
+            (
+                1,
+                "detected unterminated preprocessor conditional directive: ifdef::backend[]"
+                    .to_string()
+            ),
+            (
+                3,
+                "mismatched preprocessor directive: endif::a[]".to_string()
+            ),
+        ]
+    );
 }
 
 #[test]
