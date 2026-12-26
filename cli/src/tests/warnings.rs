@@ -254,11 +254,12 @@ fn asciidoctor_errors_are_reported_as_errors() {
         "= T\n\n:leveloffset: -1\n\n== A\n\nx\n",
         "[glossary]\n== G\n\n=== Sub\n\nx\n",
         // Tables: incomplete last row, surplus cell, missing leading separator,
-        // unclosed CSV quote.
+        // unclosed CSV quote, unknown format.
         "|===\n|a |b\n\n|c\n|===\n",
         "[cols=1]\n|===\n|a\n2+|b\n|===\n",
         "|===\nA | here| a\n|===\n",
         ",===\na,b\nc,\"\n,===\n",
+        "[format=xyz]\n|===\n|a |b\n|===\n",
     ] {
         assert_level(source, "ERROR");
     }
