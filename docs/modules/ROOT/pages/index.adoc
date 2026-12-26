@@ -1,6 +1,7 @@
 = AsciiDoc HTML5
 :navtitle: Introduction
 :description: A brief introduction to asciidoc-html5, the Rust HTML5 renderer for AsciiDoc, and how it relates to AsciiDoc and Asciidoctor.
+:url-api: https://docs.rs/asciidoc-html5/latest/asciidoc_html5
 
 `asciidoc-html5` is a Rust library and command-line tool that renders
 https://asciidoc.org[AsciiDoc] into HTML5. It builds on the
@@ -74,7 +75,8 @@ a complete, standalone HTML5 document, while the string entry points — `conver
 for AsciiDoc you already hold in memory, and `convert_document`, for a document
 you have already parsed — return embedded (body-only) output: the converted body
 with no `+++<!DOCTYPE>+++`, `<head>`, or footer frame, ready to drop into a
-surrounding template. Pass `Options::standalone(true)` to a string entry point
+surrounding template. Pass
+{url-api}/struct.Options.html#method.standalone[`Options::standalone(true)`] to a string entry point
 when you want a full document instead.
 
 Convert AsciiDoc held in memory with `convert`:

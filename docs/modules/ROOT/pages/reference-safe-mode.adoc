@@ -1,6 +1,7 @@
 = Safe Mode Specific Content
 :navtitle: Safe Mode Specific Content
 :description: How a document can reference the current safe mode and gate content on it using asciidoc-html5's built-in safe-mode attributes.
+:url-api: https://docs.rs/asciidoc-html5/latest/asciidoc_html5
 
 `asciidoc-html5` exposes the current xref:safe-modes.adoc[safe mode] to a
 document through built-in attributes. You can use them to enable or disable
@@ -50,7 +51,7 @@ to its most restrictive setting, xref:safe-modes.adoc[`secure`].
 These attributes reflect the safe mode the processor was given; a document
 cannot change them itself. Set the safe mode xref:cli:set-safe-mode.adoc[from the
 CLI] with `-S`/`--safe-mode`, or xref:api:set-safe-mode.adoc[from the API] with
-`Options::safe_mode`. The defaults differ to match Asciidoctor: the API defaults
+{url-api}/struct.Options.html#method.safe_mode[`Options::safe_mode`]. The defaults differ to match Asciidoctor: the API defaults
 to `secure`, while the `adoc` command defaults to `unsafe`.
 
 == What the safe mode governs

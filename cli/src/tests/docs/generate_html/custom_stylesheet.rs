@@ -18,6 +18,7 @@ non_normative!(
 = Apply a Custom Stylesheet
 :navtitle: Custom Stylesheet
 :description: How asciidoc-html5 applies a custom stylesheet in place of the default, embedding or linking it per the safe mode.
+:url-api: https://docs.rs/asciidoc-html5/latest/asciidoc_html5
 
 In place of Asciidoctor's default stylesheet, you can tell `asciidoc-html5` to
 apply a custom stylesheet of your own by setting the `stylesheet` document
@@ -113,10 +114,12 @@ Embedding reads the stylesheet from disk, so it resolves against a base
 directory and, under a jailed safe mode (`safe` or `server`), is confined to it
 -- the same rules as an `include::` target. The `adoc` command anchors the read
 at the input file's directory; through the API, name the document with
-`Options::input_file` (or set `Options::base_dir`).
+{url-api}/struct.Options.html#method.input_file[`Options::input_file`] (or set
+{url-api}/struct.Options.html#method.base_dir[`Options::base_dir`]).
 
 If you already hold the stylesheet's contents -- for example, from a resource
-you loaded yourself -- pass them with `Options::stylesheet_content` to embed them
+you loaded yourself -- pass them with
+{url-api}/struct.Options.html#method.stylesheet_content[`Options::stylesheet_content`] to embed them
 without any file access:
 
 [,rust]
@@ -187,7 +190,7 @@ to the HTML. With `copycss` set (its default in the `unsafe` and `safe` modes),
 the `adoc` command copies it into the output directory at the same `stylesdir`
 web path the `<link>` uses; see
 xref:stylesheet-modes.adoc#copy[Copy the stylesheet to the output directory] for
-the full behavior and the `AssetWriter` API the library exposes.
+the full behavior and the {url-api}/trait.AssetWriter.html[`AssetWriter`] API the library exposes.
 
 The `stylesheet` path is resolved against the document's directory to find the
 file to copy. Unlike for an embedded stylesheet, `stylesdir` is not part of that

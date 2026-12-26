@@ -40,6 +40,7 @@ non_normative!(
 = Find Blocks in a Loaded Document Using the API
 :navtitle: Find Blocks
 :description: How to search a loaded document's block tree with the FindBlocks API, the asciidoc-parser counterpart to Asciidoctor's find_by.
+:url-api: https://docs.rs/asciidoc-html5/latest/asciidoc_html5
 
 Once you have loaded a document, you can traverse its block tree to find block
 nodes. `asciidoc-html5` returns an
@@ -68,7 +69,8 @@ behavior is guaranteed.
 fn find_blocks_trait_is_brought_into_scope() {
     verifies!(
         r#"
-`FindBlocks` is a trait implemented for both `Document` and `Block`, so bring it
+`FindBlocks` is a trait implemented for both {url-api}/struct.Document.html[`Document`] and
+https://docs.rs/asciidoc-parser/latest/asciidoc_parser/blocks/enum.Block.html[`Block`], so bring it
 into scope to call its methods on either one:
 
 [,rust]
@@ -150,7 +152,7 @@ non_normative!(
 Because `descendant_blocks` is an ordinary `Iterator` that yields `&Block`, the
 idiomatic way to inspect the result is to compose it with the standard
 combinators. Collecting each block's
-https://docs.rs/asciidoc-parser/latest/asciidoc_parser/blocks/trait.IsBlock.html#tymethod.resolved_context[resolved context]
+https://docs.rs/asciidoc-parser/latest/asciidoc_parser/blocks/trait.IsBlock.html#method.resolved_context[resolved context]
 shows the full walk, in document order:
 
 "#
@@ -515,12 +517,12 @@ value that decides both whether the block is included and whether its children
 are visited. The four variants map one-to-one onto Asciidoctor's `find_by` block
 filter keywords:
 
-`Descend::Accept`:: include the block and descend into its children (Asciidoctor
+https://docs.rs/asciidoc-parser/latest/asciidoc_parser/blocks/enum.Descend.html#variant.Accept[`Descend::Accept`]:: include the block and descend into its children (Asciidoctor
 `:accept` / `true`).
-`Descend::Skip`:: omit the block but still descend into its children (Asciidoctor
+https://docs.rs/asciidoc-parser/latest/asciidoc_parser/blocks/enum.Descend.html#variant.Skip[`Descend::Skip`]:: omit the block but still descend into its children (Asciidoctor
 `:skip` / `false`).
-`Descend::Reject`:: omit the block and skip its children (Asciidoctor `:reject`).
-`Descend::Prune`:: include the block but skip its children (Asciidoctor
+https://docs.rs/asciidoc-parser/latest/asciidoc_parser/blocks/enum.Descend.html#variant.Reject[`Descend::Reject`]:: omit the block and skip its children (Asciidoctor `:reject`).
+https://docs.rs/asciidoc-parser/latest/asciidoc_parser/blocks/enum.Descend.html#variant.Prune[`Descend::Prune`]:: include the block but skip its children (Asciidoctor
 `:prune`).
 
 Here is an efficient way to match every sidebar that is not nested inside another

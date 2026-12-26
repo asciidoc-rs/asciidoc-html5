@@ -1,10 +1,12 @@
 = API Options
 :navtitle: API Options
 :description: The options the asciidoc_html5 conversion API accepts, and how they map to Asciidoctor's API options.
+:url-api: https://docs.rs/asciidoc-html5/latest/asciidoc_html5
 
 Asciidoctor's Ruby API accepts a large table of options. `asciidoc_html5` is a
 focused HTML5 library, so it supports the subset of those options that apply to
-converting AsciiDoc to HTML5. You supply them through the `Options` builder and
+converting AsciiDoc to HTML5. You supply them through the
+{url-api}/struct.Options.html[`Options`] builder and
 pass it to a `_with` entry point (`convert_with` or `convert_file_with`).
 
 [NOTE]
@@ -35,12 +37,13 @@ documented behavior is guaranteed.
 
 |`:doctype`
 |`doctype`
-|The document type: `Doctype::Article` (the default) or `Doctype::Inline`.
+|The document type: {url-api}/enum.Doctype.html#variant.Article[`Doctype::Article`] (the
+default) or {url-api}/enum.Doctype.html#variant.Inline[`Doctype::Inline`].
 
 |`:logger`
 |`render_warning_handler`
 |A function to call with each problem found while rendering. (The problems found
-while parsing are in `Document::warnings`.)
+while parsing are in {url-api}/struct.Document.html#method.warnings[`Document::warnings`].)
 
 |`:safe`
 |`safe_mode`
@@ -155,7 +158,8 @@ let opts = Options::new()
 let html = convert_with("image::missing.png[]", &opts);
 ----
 
-The function is called while the document is rendered. It gets a `RenderWarning`,
+The function is called while the document is rendered. It gets a
+{url-api}/enum.RenderWarning.html[`RenderWarning`],
 whose text is that of the warning Asciidoctor logs, except where the library does
 something else than Asciidoctor. Problems found while parsing, such as a missing
 include file, are in `Document::warnings` instead, but an include target that leaves
@@ -179,7 +183,8 @@ Many Asciidoctor API options do not apply to this library:
 * *Deferred parsing.* `:parse` has no counterpart. In Asciidoctor `:parse =>
   false` returns an unparsed document to configure before an explicit `parse`
   call; here all parse-time configuration is supplied up front through
-  `Options`, and `load`/`load_file` return a fully parsed, owned `Document`.
+  `Options`, and `load`/`load_file` return a fully parsed, owned
+  {url-api}/struct.Document.html[`Document`].
 * *Permanent non-goal.* `:parse_header_only` (stopping the parser after the
   header) would require a change to the pinned `asciidoc-parser` dependency,
   not just this library, so this crate does not plan to support it.
