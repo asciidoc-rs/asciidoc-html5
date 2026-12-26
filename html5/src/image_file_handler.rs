@@ -1,7 +1,7 @@
 //! Filesystem-backed reading of the images that `asciidoc-parser` renders,
-//! anchored at a base directory and confined by the [safe mode](SafeMode).
+//! anchored at a base directory and confined by the [safe mode](crate::SafeMode).
 //!
-//! With `data-uri` set, below [`SafeMode::Secure`], each referenced image is
+//! With `data-uri` set, below [`SafeMode::Secure`](crate::SafeMode::Secure), each referenced image is
 //! embedded as a base64 `data:` URI. Which crate does so depends on where the
 //! image is:
 //!
@@ -11,7 +11,7 @@
 //!   inside a verbatim block are rendered by `asciidoc-parser`, which delegates
 //!   reading the file to an [`ImageFileHandler`]. This module supplies one.
 //!
-//! Both read through [`read_confined_bytes`], so an image is embedded, or
+//! Both read through a [`FileReader`], so an image is embedded, or
 //! refused, identically wherever it appears.
 //!
 //! # Inline SVG
@@ -23,50 +23,21 @@
 //! [`InlineSvgRenderer`] prevents this: it holds back the image handler while
 //! such an image is rendered, so that the SVG handler is given the path.
 
-use std::{cell::Cell, path::PathBuf, sync::Arc};
+use std::{cell::Cell, sync::Arc};
 
 use asciidoc_parser::{
     inlines::Image,
     parser::{HtmlInlineRenderer, ImageContext, ImageFileHandler, InlineRenderer, RenderContext},
-    SafeMode,
 };
 
-use crate::{
-    include_handler::{read_confined_bytes, resolve, ReadBytesOutcome},
-    renderer::looks_like_uri,
-};
+use crate::{file_reader::FileReader, renderer::looks_like_uri};
 
 /// Reads images from the filesystem, anchored at a base directory and honoring
 /// the safe mode's jail (the same one
 /// [`FsIncludeFileHandler`](crate::include_handler::FsIncludeFileHandler)
 /// enforces).
 #[derive(Debug)]
-pub(crate) struct FsImageFileHandler {
-    /// The base directory: the anchor for image targets and, when jailed, the
-    /// boundary reads may not cross. Expected to be absolute.
-    base_dir: PathBuf,
-
-    /// The safe mode in force, which decides whether resolution is jailed.
-    safe: SafeMode,
-}
-
-impl FsImageFileHandler {
-    /// Creates a handler anchored at `base_dir` and confined according to
-    /// `safe`.
-    pub(crate) fn new(base_dir: PathBuf, safe: SafeMode) -> Self {
-        Self { base_dir, safe }
-    }
-
-    /// Reads the file at `target`, or returns `None` when there is none that
-    /// may be read.
-    fn read(&self, target: &str) -> Option<Vec<u8>> {
-        let path = resolve(&self.base_dir, self.safe, None, target);
-        match read_confined_bytes(&self.base_dir, self.safe, &path) {
-            ReadBytesOutcome::Read(bytes) => Some(bytes),
-            ReadBytesOutcome::NotFound | ReadBytesOutcome::NotReadable => None,
-        }
-    }
-}
+pub(crate) struct FsImageFileHandler(pub(crate) FileReader);
 
 impl ImageFileHandler for FsImageFileHandler {
     /// Returns the bytes of the image, or no bytes at all when it cannot be
@@ -80,16 +51,7 @@ impl ImageFileHandler for FsImageFileHandler {
             return None;
         }
 
-        // The target is a web path, in which each space of the file name is
-        // written `%20`. A file whose name really has `%20` is the rare case.
-        let bytes = if target.contains("%20") {
-            self.read(&target.replace("%20", " "))
-                .or_else(|| self.read(target))
-        } else {
-            self.read(target)
-        };
-
-        Some(bytes.unwrap_or_default())
+        Some(self.0.read_image_at_web_path(target).unwrap_or_default())
     }
 }
 

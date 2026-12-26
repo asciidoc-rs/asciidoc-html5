@@ -381,3 +381,90 @@ fn assigning_a_locked_attribute_is_silent() {
         assert!(!failed);
     }
 }
+
+// Files that rendering can't read are reported as Asciidoctor does, by the path
+// of the document for a stylesheet but always by `<stdin>` for an SVG, and
+// count towards `--failure-level` (#389).
+#[test]
+fn unreadable_files_are_warnings() {
+    let dir = std::env::temp_dir().join(format!("adoc-cli-unreadable-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let path = dir.join("doc.adoc");
+    std::fs::write(
+        &path,
+        "= Doc\n:data-uri:\n:stylesheet: no.css\n\n\
+         image::no.png[]\n\nimage::no.svg[opts=inline]\n",
+    )
+    .expect("write source");
+
+    // Loading the document again for its `outfilesuffix` repeats nothing.
+    let suffixed = dir.join("suffixed.adoc");
+    std::fs::write(
+        &suffixed,
+        "= Doc\n:data-uri:\n:outfilesuffix: .htm\n\nimage:no.png[]\n",
+    )
+    .expect("write source");
+
+    let input = path.to_str().unwrap();
+    let (failed, stderr) = run_file(&["--failure-level=WARN", input]);
+    let (tolerated, _) = run_file(&["--failure-level=ERROR", input]);
+    let (quiet_failed, quiet) = run_file(&["-q", "--failure-level=WARN", input, "-o", "-"]);
+    let (_, server) = run_file(&["-S", "server", input]);
+    let (_, reloaded) = run_file(&[suffixed.to_str().unwrap()]);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let file = |name: &str| dir.join(name).display().to_string();
+    let expected = |docfile: &str| {
+        format!(
+            "adoc: WARNING: {docfile}: stylesheet does not exist or cannot be read: {}\n\
+             adoc: WARNING: image to embed not found or not readable: {}\n\
+             adoc: WARNING: <stdin>: SVG does not exist or cannot be read: {}\n",
+            file("no.css"),
+            file("no.png"),
+            file("no.svg"),
+        )
+    };
+    assert_eq!(stderr, expected(&file("doc.adoc")));
+    assert_eq!(server, expected("doc.adoc"));
+    assert!(failed && !tolerated);
+    assert!(quiet_failed && quiet.is_empty(), "{quiet}");
+    assert_eq!(
+        reloaded,
+        format!(
+            "adoc: WARNING: image to embed not found or not readable: {}\n",
+            file("no.png")
+        )
+    );
+}
+
+// A linked stylesheet that can't be read is reported only if it is not already
+// where the page looks for it, and only for a page written to a file.
+#[test]
+fn a_missing_stylesheet_to_copy_is_a_warning() {
+    let dir = std::env::temp_dir().join(format!("adoc-cli-copycss-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("css")).expect("create temp dir");
+    std::fs::write(dir.join("css/there.css"), "p {}").expect("write stylesheet");
+    let path = dir.join("doc.adoc");
+    std::fs::write(&path, "= Doc\n").expect("write source");
+    let input = path.to_str().unwrap();
+
+    let run = |args: &[&str]| run_file(&[&["-a", "linkcss", input], args].concat());
+    let missing = run(&["-a", "stylesheet=no.css", "-a", "stylesdir=css"]);
+    let to_stdout = run(&["-a", "stylesheet=no.css", "-a", "stylesdir=css", "-o", "-"]);
+    let in_place = run(&["-a", "stylesheet=there.css", "-a", "stylesdir=css"]);
+    let same_path = run(&["-a", "stylesheet=no.css"]);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert_eq!(
+        missing.1,
+        format!(
+            "adoc: WARNING: {input}: stylesheet does not exist or cannot be read: {}\n",
+            dir.join("no.css").display()
+        )
+    );
+    for (_, stderr) in [to_stdout, in_place, same_path] {
+        assert_eq!(stderr, "");
+    }
+}

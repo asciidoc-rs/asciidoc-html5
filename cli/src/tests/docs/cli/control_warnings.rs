@@ -4,7 +4,7 @@ use crate::{run_with_streams, tests::sdd::*, Cli, TEST_STDIN_NOT_A_TERMINAL};
 
 track_file!("docs/modules/cli/pages/control-warnings.adoc");
 
-// This crate's "Control Warnings" page. It documents how `adoc` surfaces parser
+// This crate's "Control Warnings" page. It documents how `adoc` surfaces
 // warnings: printed to standard error by default, silenced by `-q`, expanded to
 // the info level by `-v`, turned into a non-zero exit code by
 // `--failure-level`, and accepting Asciidoctor's `-w` as a no-op. Descriptive
@@ -39,7 +39,7 @@ non_normative!(
     r#"
 = Control Warnings
 :navtitle: Control Warnings
-:description: How the adoc command reports parser warnings, and the options that silence them, add detail, or turn them into a failing exit code.
+:description: How the adoc command reports warnings, and the options that silence them, add detail, or turn them into a failing exit code.
 
 When `adoc` parses a document, anything ambiguous or likely unintended -- an
 ordered list whose item numbers skip, a delimited block that is never closed, a
@@ -96,6 +96,86 @@ standard output.
     assert!(stdout.starts_with("<!DOCTYPE html>"));
     assert!(!stdout.contains("WARNING"));
     assert!(!failed);
+}
+
+// A file that rendering needs but can't read is reported like the parser's
+// warnings, as is a path that the safe mode refuses.
+#[test]
+fn unreadable_files_are_reported() {
+    verifies!(
+        r#"
+== Files that cannot be read
+
+`adoc` also warns about a file that it needs for the output but cannot read,
+such as an image to embed under the `data-uri` attribute. The rest of the
+document is still converted:
+
+ $ printf 'image::missing.png[]\n' | adoc -a data-uri -o -
+
+The warning gives the path that was tried, but not the line. If the current
+directory is `/docs`, it is:
+
+ adoc: WARNING: image to embed not found or not readable: /docs/missing.png
+
+The same goes for a custom stylesheet and for an SVG image with the `inline`
+option. As in Asciidoctor, the warning for such an SVG image starts with `<stdin>`
+even if the input is a file.
+
+You also get a warning if the xref:ROOT:safe-modes.adoc[safe mode] does not let a
+path leave the base directory. `adoc` then looks for the file inside the base
+directory:
+
+ $ printf 'image::../logo.png[]\n' | adoc -S safe -a data-uri -o -
+
+The path is reported first, and then the file, unless there is one of that name in
+the base directory:
+
+ adoc: WARNING: image has illegal reference to ancestor of jail; recovering automatically
+
+If a document uses the same missing file more than once, `adoc` reports it only
+once.
+
+"#
+    );
+
+    let cwd = std::env::current_dir().expect("a current directory");
+    let args = ["-a", "data-uri", "-o", "-"];
+
+    let (failed, stdout, stderr) = run_piped(&args, "image::missing.png[]\n");
+    let missing = |name: &str| {
+        format!(
+            "adoc: WARNING: image to embed not found or not readable: {}\n",
+            cwd.join(name).display()
+        )
+    };
+    assert_eq!(stderr, missing("missing.png"));
+    assert!(stdout.contains("data:image/png;base64,\""));
+    assert!(!failed);
+
+    let (_, _, stderr) = run_piped(
+        &["-S", "safe", "-a", "data-uri", "-o", "-"],
+        "image::../logo.png[]\n",
+    );
+    let refused = "adoc: WARNING: image has illegal reference to ancestor of jail; recovering \
+                   automatically\n";
+    assert_eq!(stderr, format!("{refused}{}", missing("logo.png")));
+
+    let (_, _, stderr) = run_piped(&args, "image::missing.png[]\n\nimage:missing.png[]\n");
+    assert_eq!(stderr, missing("missing.png"));
+
+    // The same goes for a stylesheet and an inline SVG.
+    let source = "= Doc\n:stylesheet: missing.css\n\nimage::missing.svg[opts=inline]\n";
+    let (_, _, stderr) = run_piped(&["-o", "-"], source);
+    let expected = |label: &str, name: &str| {
+        format!(
+            "adoc: WARNING: <stdin>: {label} does not exist or cannot be read: {}\n",
+            cwd.join(name).display()
+        )
+    };
+    assert_eq!(
+        stderr,
+        expected("stylesheet", "missing.css") + &expected("SVG", "missing.svg")
+    );
 }
 
 // `-q`/`--quiet` suppresses the warning stream while still converting: the HTML
@@ -275,8 +355,8 @@ fn w_is_accepted_but_has_no_effect() {
 
 Asciidoctor's `-w` (`--warnings`) turns on the Ruby interpreter's own script
 warnings, which have no analog in this native binary. `adoc` accepts `-w` so
-`asciidoctor -w` invocations keep working, but the flag has no effect: parser
-warnings are printed by default regardless, and `-q` is what silences them.
+`asciidoctor -w` invocations keep working, but the flag has no effect: warnings
+are printed by default regardless, and `-q` is what silences them.
 
  $ printf '1. first\n3. third\n' | adoc -w -o -
 "#

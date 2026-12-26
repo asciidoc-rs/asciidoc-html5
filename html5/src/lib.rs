@@ -47,7 +47,7 @@
 //!
 //! [Asciidoctor]: https://asciidoctor.org
 
-use std::{fs, path::Path};
+use std::{fs, path::Path, sync::Arc};
 
 mod asset_writer;
 mod attributes;
@@ -56,11 +56,13 @@ mod copycss;
 mod docinfo_handler;
 mod document;
 mod error;
+mod file_reader;
 mod html;
 mod image_file_handler;
 mod include_handler;
 mod options;
 mod outline;
+mod render_warning;
 mod renderer;
 mod svg_file_handler;
 
@@ -69,8 +71,10 @@ pub use asset_writer::{Asset, AssetKind, AssetWriter, DirAssetWriter};
 use attributes::HeaderState;
 pub use document::Document;
 pub use error::Error;
+use file_reader::FileReader;
 pub use options::{Doctype, Options};
 pub use outline::OutlineOptions;
+pub use render_warning::{RenderFileKind, RenderWarning};
 
 #[cfg(test)]
 mod tests;
@@ -176,35 +180,44 @@ pub fn convert_with_writer(
     render_with_writer(&load_with(source, options), None, writer)
 }
 
-/// Renders `document` to HTML, resolving the embedded custom stylesheet the way
-/// [`convert_with`] does. Shared by the string entry points with and without an
-/// [`AssetWriter`].
-fn render(header: &HeaderState<'_>, options: &Options) -> String {
+/// Renders `document` to HTML under `options`, those that it gives for the
+/// rendering.
+fn render_with(document: &Document, options: &Options) -> String {
+    let files = options.file_reader(options.warning_log());
+    render(document, &document.header_state(options), options, &files)
+}
+
+/// Renders `document` to HTML, reading the files it needs through `files`.
+/// Shared by the entry points with and without an [`AssetWriter`].
+fn render(
+    document: &Document,
+    header: &HeaderState<'_>,
+    options: &Options,
+    files: &FileReader,
+) -> String {
     // A custom, embedded stylesheet takes its CSS from the caller when
     // supplied, otherwise from disk. Keeping this a separate binding keeps
     // the borrow of `document` from the read helper separate from the
-    // render call. (Embedded output emits no stylesheet, so this is unused
-    // there — but resolving it is cheap and keeps the render call uniform.)
-    let stylesheet = options
-        .custom_stylesheet()
-        .map(str::to_owned)
-        .or_else(|| read_embedded_stylesheet(header, options));
+    // render call. Embedded output emits no stylesheet, so none is read there.
+    let stylesheet = options.custom_stylesheet().map(str::to_owned).or_else(|| {
+        let target = renderer::embeddable_stylesheet_target(&header.attributes)
+            .filter(|_| options.is_standalone())?;
+        files.read_stylesheet(&target)
+    });
 
-    // Anchor a block image's inline-embedded SVG (`image::…[opts=inline]`)
-    // read, and the `data-uri` embedding of images and icons, at the same
-    // base directory and safe mode the include/docinfo handlers use; with
-    // no base directory (the plain string `convert`), such an SVG is left
-    // unreadable and falls back to its alt text, and a `data-uri` image
-    // embeds as an empty data URI.
-    let svg_source = options
-        .effective_base_dir()
-        .map(|base| renderer::SvgSource::new(base, options.safe_mode_or_default()));
+    // Report what the parser could not read as well. It resolves the docinfo of
+    // embedded output too, though that has none.
+    for warning in document.load_warnings() {
+        if options.is_standalone() || warning.file_kind() != RenderFileKind::Docinfo {
+            files.report(warning);
+        }
+    }
 
     renderer::render_document(
         header,
         stylesheet.as_deref(),
         options.is_standalone(),
-        svg_source.as_ref(),
+        files,
         options.source_locations_enabled(),
     )
 }
@@ -218,9 +231,10 @@ fn render(header: &HeaderState<'_>, options: &Options) -> String {
 fn emit_stylesheet_copy(
     header: &HeaderState<'_>,
     options: &Options,
+    files: &FileReader,
     writer: &mut (impl AssetWriter + ?Sized),
 ) -> Result<(), Error> {
-    if let Some(copy) = copycss::stylesheet_copy(&header.attributes, options) {
+    if let Some(copy) = copycss::stylesheet_copy(&header.attributes, options, files) {
         match &copy.dest {
             // Leave the path to the writer only if it has opted in to paths
             // that leave the output directory.
@@ -239,29 +253,6 @@ fn emit_stylesheet_copy(
     }
 
     Ok(())
-}
-
-/// Reads a custom stylesheet from disk when the document selects one to
-/// *embed*, resolving it against the base directory the way an `include::`
-/// target resolves and confining the read to the safe mode's jail. Returns
-/// `None` when there is nothing to read — the stylesheet is linked, a URI, the
-/// default, or unset — or when no base directory anchors the lookup (the plain
-/// [`convert`] case) or the file cannot be read.
-fn read_embedded_stylesheet(header: &HeaderState<'_>, options: &Options) -> Option<String> {
-    let target = renderer::embeddable_stylesheet_target(&header.attributes)?;
-    let base_dir = options.effective_base_dir()?;
-    let safe = options.safe_mode_or_default();
-
-    let path = include_handler::resolve(&base_dir, safe, None, &target);
-
-    // An embedded stylesheet only needs its content; a missing, unreadable, or
-    // non-UTF-8 file is simply unavailable here.
-    match include_handler::read_confined(&base_dir, safe, &path) {
-        include_handler::ReadOutcome::Read(content) => Some(content),
-        include_handler::ReadOutcome::NotFound
-        | include_handler::ReadOutcome::NotReadable
-        | include_handler::ReadOutcome::NotDecodable => None,
-    }
 }
 
 /// Reads the AsciiDoc file at `path` and renders it to a complete HTML5
@@ -391,7 +382,9 @@ pub fn load(source: &str) -> Document {
 /// `convert_with(source, options)`.
 pub fn load_with(source: &str, options: &Options) -> Document {
     let options = options.anchored();
-    Document::new(options.parser_for(source).parse(source), options)
+    let log = Arc::default();
+    let parsed = options.parser_for(source, &log).parse(source);
+    Document::new(parsed, options, log)
 }
 
 /// Parses `source` as AsciiDoc into a [`Document`] with cross-references left
@@ -473,7 +466,9 @@ pub fn load_deferred(source: &str) -> Document {
 /// [`InlineRenderer`]: asciidoc_parser::parser::InlineRenderer
 pub fn load_deferred_with(source: &str, options: &Options) -> Document {
     let options = options.anchored();
-    Document::new(options.parser_for(source).parse_deferred(source), options)
+    let log = Arc::default();
+    let parsed = options.parser_for(source, &log).parse_deferred(source);
+    Document::new(parsed, options, log)
 }
 
 /// Reads the AsciiDoc file at `path` and parses it into a [`Document`] with
@@ -633,21 +628,24 @@ fn read_input(path: &Path) -> Result<String, Error> {
 ///
 /// The images in inline content are read when the document is loaded instead.
 ///
+/// To find out about files that can't be read, use
+/// [`Options::render_warning_handler`].
+///
 /// [`InlineRenderer`]: asciidoc_parser::parser::InlineRenderer
 /// [`rendered_content`]: asciidoc_parser::blocks::IsBlock::rendered_content
 /// [`title`]: asciidoc_parser::blocks::IsBlock::title
 #[must_use]
 pub fn convert_document(document: &Document) -> String {
-    let options = document.render_options(None);
-    render(&document.header_state(&options), &options)
+    render_with(document, &document.render_options(None))
 }
 
 /// Renders an already-parsed [`Document`] to HTML5, with the settings that
 /// concern only rendering changed to those in `options`.
 ///
 /// Those settings are the output mode ([`Options::standalone`]), the contents
-/// of a custom stylesheet ([`Options::stylesheet_content`]) and
-/// [`Options::source_locations`]. One that `options` leaves unset keeps the
+/// of a custom stylesheet ([`Options::stylesheet_content`]),
+/// [`Options::source_locations`] and [`Options::render_warning_handler`]. One
+/// that `options` leaves unset keeps the
 /// value the document was loaded with.
 ///
 /// **Everything else in `options` is ignored**, because it took effect when the
@@ -677,8 +675,7 @@ pub fn convert_document(document: &Document) -> String {
 /// ```
 #[must_use]
 pub fn convert_document_with(document: &Document, options: &Options) -> String {
-    let options = document.render_options(Some(options));
-    render(&document.header_state(&options), &options)
+    render_with(document, &document.render_options(Some(options)))
 }
 
 /// Renders an already-parsed [`Document`] like [`convert_document_with`], and
@@ -712,14 +709,15 @@ fn render_with_writer(
 ) -> Result<String, Error> {
     let options = document.render_options(overrides);
     let header = document.header_state(&options);
-    let html = render(&header, &options);
+    let files = options.file_reader(options.warning_log());
+    let html = render(document, &header, &options, &files);
 
     // Embedded output emits no stylesheet, so there is nothing to copy
     // alongside it — matching Asciidoctor, which skips the `copycss` copy
     // for embeddable output. Only a standalone document can reference a
     // copied stylesheet.
     if options.is_standalone() {
-        emit_stylesheet_copy(&header, &options, writer)?;
+        emit_stylesheet_copy(&header, &options, &files, writer)?;
     }
 
     Ok(html)

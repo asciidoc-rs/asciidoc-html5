@@ -1,10 +1,14 @@
 //! A parsed document together with the options it was parsed under.
 
-use std::{borrow::Cow, ops::Deref};
+use std::{borrow::Cow, ops::Deref, sync::Arc};
 
 use asciidoc_parser::parser::{InlineRenderer, ReferenceResolver, ReferenceWarning};
 
-use crate::{attributes::HeaderState, Options};
+use crate::{
+    attributes::HeaderState,
+    render_warning::{RenderWarning, WarningLog},
+    Options,
+};
 
 /// A parsed document, ready to inspect and to render.
 ///
@@ -48,16 +52,25 @@ pub struct Document {
     /// The options that `parsed` was loaded with.
     options: Options,
 
+    /// The problems with files that the parser read to render inline content.
+    load_warnings: Arc<WarningLog>,
+
     /// Whether `options` only stand in for unknown ones.
     assumed: bool,
 }
 
 impl Document {
-    /// Pairs `parsed` with the `options` it was loaded with.
-    pub(crate) fn new(parsed: asciidoc_parser::Document, options: Options) -> Self {
+    /// Pairs `parsed` with the `options` it was loaded with, and the log that
+    /// its parser reports to.
+    pub(crate) fn new(
+        parsed: asciidoc_parser::Document,
+        options: Options,
+        load_warnings: Arc<WarningLog>,
+    ) -> Self {
         Self {
             parsed,
             options,
+            load_warnings,
             assumed: false,
         }
     }
@@ -75,6 +88,11 @@ impl Document {
         renderer: &dyn InlineRenderer,
     ) -> Vec<ReferenceWarning> {
         self.parsed.resolve_references(resolver, renderer)
+    }
+
+    /// The problems found in the files that loading the document has read.
+    pub(crate) fn load_warnings(&self) -> Vec<RenderWarning> {
+        self.load_warnings.warnings()
     }
 
     /// The options to render this document under when the caller asks for
@@ -112,6 +130,7 @@ impl From<asciidoc_parser::Document> for Document {
         Self {
             parsed,
             options,
+            load_warnings: Arc::default(),
             assumed: true,
         }
     }

@@ -226,6 +226,77 @@ fn resolve_jailed(base_dir: &Path, start: &str, target: &str) -> PathBuf {
     path
 }
 
+/// How a path breaks out of the jail, before [`resolve_in_dir`] recovers it.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct JailBreach {
+    /// A `..` in the path climbs out of the base directory.
+    pub(crate) climbs: bool,
+
+    /// The path is absolute and outside the base directory.
+    pub(crate) outside: bool,
+}
+
+/// Checks whether `target`, in the directory `start`, breaks out of the jail
+/// that the safe mode calls for.
+///
+/// This is a port of the checks in Asciidoctor's `PathResolver#system_path`,
+/// which logs a warning for each. As there, an absolute `start` outside the
+/// base directory gives both if it is combined with a `..`.
+pub(crate) fn jail_breach(
+    base_dir: &Path,
+    safe: SafeMode,
+    start: &str,
+    target: &str,
+) -> JailBreach {
+    let mut breach = JailBreach::default();
+    if !jailed(safe) {
+        return breach;
+    }
+
+    let jail = path_segments(&base_dir.to_string_lossy());
+    let mut resolved = Vec::new();
+
+    if is_absolute(target) {
+        for segment in path_segments(target) {
+            if segment == ".." {
+                resolved.pop();
+            } else {
+                resolved.push(segment);
+            }
+        }
+    } else {
+        // A `..` can't climb above the depth of the base directory, even where
+        // an absolute `start` leads elsewhere.
+        if !is_absolute(start) {
+            resolved.clone_from(&jail);
+        }
+
+        for segment in path_segments(start)
+            .into_iter()
+            .chain(path_segments(target))
+        {
+            if segment != ".." {
+                resolved.push(segment);
+            } else if resolved.len() > jail.len() {
+                resolved.pop();
+            } else {
+                breach.climbs = true;
+            }
+        }
+    }
+
+    breach.outside = !resolved.starts_with(&jail);
+    breach
+}
+
+/// Splits `path` at its separators, leaving out empty and `.` segments.
+fn path_segments(path: &str) -> Vec<String> {
+    path.split(['/', '\\'])
+        .filter(|segment| !matches!(*segment, "" | "."))
+        .map(str::to_string)
+        .collect()
+}
+
 /// The outcome of a [`read_confined`] call: the file's UTF-8 content, or the
 /// reason it could not be read.
 ///
@@ -640,8 +711,8 @@ mod tests {
     use asciidoc_parser::SafeMode;
 
     use super::{
-        directory_of, fold_into, is_absolute, normalize, posixify, resolve_in_dir, strip_root,
-        strip_utf8_bom, FsIncludeFileHandler, LegacyEncoding,
+        directory_of, fold_into, is_absolute, jail_breach, normalize, posixify, resolve_in_dir,
+        strip_root, strip_utf8_bom, FsIncludeFileHandler, LegacyEncoding,
     };
 
     const BASE: &str = "/home/user/project";
@@ -731,6 +802,39 @@ mod tests {
         assert_eq!(strip_utf8_bom("a\u{feff}b".to_owned()), "a\u{feff}b");
         // Empty content is fine.
         assert_eq!(strip_utf8_bom(String::new()), "");
+    }
+
+    // The expected values are from Asciidoctor's `PathResolver#system_path`.
+    #[test]
+    fn jail_breach_matches_asciidoctor() {
+        for (start, target, climbs, outside) in [
+            ("", "a.png", false, false),
+            ("", "a/../b.png", false, false),
+            ("", "../a.png", true, false),
+            ("img", "../a.png", false, false),
+            ("img", "../../a.png", true, false),
+            ("..", "a.png", true, false),
+            ("", "/home/user/project/a.png", false, false),
+            ("", "/home/user/project-2/a.png", false, true),
+            ("", "/home/user/project/../a.png", false, true),
+            ("", "/etc/passwd", false, true),
+            ("/home/user/project/img", "../a.png", false, false),
+            ("/home/user/project/img", "../../a.png", true, false),
+            ("/etc", "a.png", false, true),
+            ("/etc", "../a.png", true, true),
+            ("/etc", "/home/user/project/a.png", false, false),
+        ] {
+            let base = Path::new(BASE);
+            let breach = jail_breach(base, SafeMode::Safe, start, target);
+            assert_eq!(
+                (breach.climbs, breach.outside),
+                (climbs, outside),
+                "{start:?} {target:?}"
+            );
+
+            let free = jail_breach(base, SafeMode::Unsafe, start, target);
+            assert_eq!((free.climbs, free.outside), (false, false));
+        }
     }
 
     fn handler(safe: SafeMode) -> FsIncludeFileHandler {

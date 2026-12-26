@@ -1,5 +1,5 @@
 //! Filesystem-backed resolution of [docinfo] files, anchored at a base
-//! directory and confined by the [safe mode](SafeMode).
+//! directory and confined by the [safe mode](crate::SafeMode).
 //!
 //! `asciidoc-parser` decides *which* docinfo files apply (from the `docinfo`,
 //! `docinfodir`, and `docinfosubs` attributes and the document name) and
@@ -13,19 +13,12 @@
 //! (without consulting any handler), so this handler is only ever asked to
 //! resolve a file under `unsafe`, `safe`, or `server`.
 //!
+//! [`SafeMode::Secure`]: crate::SafeMode::Secure
 //! [docinfo]: https://docs.asciidoctor.org/asciidoc/latest/docinfo/
 
-use std::path::PathBuf;
+use asciidoc_parser::parser::{DocinfoContext, DocinfoFileHandler};
 
-use asciidoc_parser::{
-    parser::{DocinfoContext, DocinfoFileHandler},
-    SafeMode,
-};
-
-use crate::{
-    include_handler::{read_confined, resolve, ReadOutcome},
-    svg_file_handler::normalize_source,
-};
+use crate::file_reader::FileReader;
 
 /// Reads docinfo files from the filesystem, anchored at a base directory and
 /// honoring the safe mode's jail (the same one [`FsIncludeFileHandler`]
@@ -41,24 +34,11 @@ use crate::{
 ///
 /// [`FsIncludeFileHandler`]: crate::include_handler::FsIncludeFileHandler
 /// [`resolve_docinfo`]: DocinfoFileHandler::resolve_docinfo
+/// [`SafeMode::Safe`]: crate::SafeMode::Safe
+/// [`SafeMode::Server`]: crate::SafeMode::Server
+/// [`SafeMode::Unsafe`]: crate::SafeMode::Unsafe
 #[derive(Debug)]
-pub(crate) struct FsDocinfoFileHandler {
-    /// The base directory: the document's directory, the anchor for docinfo
-    /// file names and — when jailed — the boundary reads may not cross.
-    /// Expected to be absolute and canonical, matching the include handler.
-    base_dir: PathBuf,
-
-    /// The safe mode in force, which decides whether resolution is jailed.
-    safe: SafeMode,
-}
-
-impl FsDocinfoFileHandler {
-    /// Creates a handler anchored at `base_dir` and confined according to
-    /// `safe`.
-    pub(crate) fn new(base_dir: PathBuf, safe: SafeMode) -> Self {
-        Self { base_dir, safe }
-    }
-}
+pub(crate) struct FsDocinfoFileHandler(pub(crate) FileReader);
 
 impl DocinfoFileHandler for FsDocinfoFileHandler {
     fn resolve_docinfo(&self, context: &DocinfoContext<'_>) -> Option<String> {
@@ -75,24 +55,16 @@ impl FsDocinfoFileHandler {
         // relocates the search: a relative value is a subdirectory of the base
         // directory, an absolute one replaces it — and, when jailed, either is
         // recovered back inside the base directory. Joining the directory onto
-        // the file name and resolving the pair with `source: None` reuses the
-        // include handler's jail logic verbatim.
+        // the file name and resolving the pair reuses the include handler's
+        // jail logic verbatim.
         let target = match docinfodir {
             Some(dir) => format!("{}/{file_name}", dir.trim_end_matches(['/', '\\'])),
             None => file_name.to_string(),
         };
 
-        let path = resolve(&self.base_dir, self.safe, None, &target);
-
-        // Asciidoctor normalizes docinfo content: it drops a byte order mark,
-        // trailing whitespace on each line (which includes the `\r` of a CRLF
-        // line ending) and the trailing newline. Docinfo does not distinguish a
-        // missing file from an unreadable or non-UTF-8 one, so every failure
-        // reason collapses to `None`.
-        match read_confined(&self.base_dir, self.safe, &path) {
-            ReadOutcome::Read(content) => Some(normalize_source(&content)),
-            ReadOutcome::NotFound | ReadOutcome::NotReadable | ReadOutcome::NotDecodable => None,
-        }
+        // Docinfo does not distinguish a missing file from an unreadable or
+        // non-UTF-8 one, so every failure reason collapses to `None`.
+        self.0.read_docinfo(&target)
     }
 }
 
@@ -101,12 +73,16 @@ mod tests {
     use std::{
         fs,
         path::PathBuf,
-        sync::atomic::{AtomicU64, Ordering},
+        sync::{
+            atomic::{AtomicU64, Ordering},
+            Arc,
+        },
     };
 
     use asciidoc_parser::SafeMode;
 
     use super::FsDocinfoFileHandler;
+    use crate::file_reader::FileReader;
 
     /// Writes `files` (name → content) into a fresh temp directory and returns
     /// its canonical path, so the handler's jail comparisons share one absolute
@@ -135,7 +111,12 @@ mod tests {
     }
 
     fn handler(dir: &std::path::Path, safe: SafeMode) -> FsDocinfoFileHandler {
-        FsDocinfoFileHandler::new(dir.to_path_buf(), safe)
+        FsDocinfoFileHandler(FileReader::new(
+            Some(dir.to_path_buf()),
+            safe,
+            false,
+            Arc::default(),
+        ))
     }
 
     #[test]

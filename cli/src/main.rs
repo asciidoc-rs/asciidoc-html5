@@ -17,11 +17,13 @@ use std::{
     io::{self, IsTerminal, Read, Write},
     path::{Path, PathBuf},
     process::ExitCode,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use asciidoc_html5::{
-    Asset, AssetWriter, DirAssetWriter, Document, Options, ReferenceTime, SafeMode,
+    Asset, AssetWriter, DirAssetWriter, Document, Options, ReferenceTime, RenderFileKind,
+    RenderWarning, SafeMode,
 };
 use asciidoc_parser::{
     document::Attribute,
@@ -288,15 +290,15 @@ as a leading <h1>."
     )]
     embedded: bool,
 
-    /// Silence log messages, including parser warnings (default: off)
+    /// Silence log messages, including warnings (default: off)
     #[arg(
         short = 'q',
         long = "quiet",
         overrides_with = "verbose",
         long_help = "Silence log messages, the way Asciidoctor's -q option does.\n\n\
-By default adoc prints the parser's warnings to standard error. With -q it \
-prints nothing, whatever the document contains. A --failure-level threshold is \
-still evaluated against the (now unprinted) diagnostics, so `-q \
+By default adoc prints warnings about the document, and about files that it \
+cannot read, to standard error. With -q it prints nothing, whatever the document \
+contains. A --failure-level threshold is still evaluated against the (now unprinted) diagnostics, so `-q \
 --failure-level=WARN` can still exit non-zero on a warning without emitting any \
 text.\n\n\
 If both this and -v/--verbose are given, the last one wins."
@@ -324,7 +326,7 @@ standard input at a terminal, -v prints the version, as asciidoctor -v does."
         long_help = "Accepted for compatibility with Asciidoctor's -w/--warnings option.\n\n\
 In Asciidoctor -w turns on the Ruby interpreter's script warnings, a concern \
 with no analog in this native binary, so adoc accepts the flag and does \
-nothing with it. Parser warnings are printed by default regardless (silence \
+nothing with it. Warnings are printed by default regardless (silence \
 them with -q); this flag does not govern them."
     )]
     warnings: bool,
@@ -348,7 +350,7 @@ does.\n\n\
 After converting each input, adoc reports how long the work took — the time to read and \
 parse the source, the time to convert it to HTML5, and the total of the two — on standard \
 error, labeled with the input file (or `-` when the document was read from standard \
-input). The report is independent of -q/--quiet, which silences only parser warnings.\n\n\
+input). The report is independent of -q/--quiet, which silences only warnings.\n\n\
 With several inputs, a separate report is printed for each."
     )]
     timings: bool,
@@ -652,7 +654,7 @@ fn syntax_help_topic(args: &[OsString]) -> bool {
 /// Threading the
 /// standard-output writer in as a parameter keeps the conversion pipeline
 /// testable without spawning the binary. Reads from the process's standard
-/// input, and prints parser warnings to the process's standard error;
+/// input, and prints warnings to the process's standard error;
 /// [`run_with_streams`] is the same pipeline with those two streams injectable,
 /// so the `-`/stdin read path and the warning output can be exercised in tests.
 ///
@@ -857,7 +859,7 @@ fn run_with_streams_using(
 }
 
 /// Converts one [`InputSource`] and writes its HTML5 to the destination
-/// [`output_target_for`] picks for it, printing the source's parser warnings to
+/// [`output_target_for`] picks for it, printing the source's warnings to
 /// `stderr` through `reporter`.
 ///
 /// The shared `base_options` are cloned and the source's own base directory and
@@ -905,6 +907,14 @@ fn convert_source(
         }
     }
 
+    // Collect the problems found while rendering, to report them once it is
+    // done.
+    let render_warnings = Arc::new(Mutex::new(vec![]));
+    let sink = Arc::clone(&render_warnings);
+    options = options.render_warning_handler(move |warning| {
+        lock(&sink).push(warning.clone());
+    });
+
     // Measure the read and the parse together, matching Asciidoctor's timings
     // report, which combines them into one "read and parse" figure. The clocks
     // are always read (the cost is negligible); the report is only printed
@@ -937,6 +947,10 @@ fn convert_source(
     let doc_name = warning_document_name(input);
     let mut failure_reached = reporter.report_doctype(cli, &document, &doc_name, stderr)?;
     failure_reached |= reporter.report(&document, doc_name, stderr)?;
+    let mut report_rendering = |output_dir: Option<&Path>| {
+        let warnings = std::mem::take(&mut *lock(&render_warnings));
+        reporter.report_rendering(&document, &warnings, output_dir, stderr)
+    };
 
     let target = target?;
 
@@ -985,6 +999,7 @@ fn convert_source(
             // the output file itself when the two paths coincide.
             // Only `unsafe` lets the copy leave the output directory, again
             // matching Asciidoctor.
+            let output_dir = dir.clone();
             let mut writer = OutputGuard {
                 inner: if resolve_safe_mode(cli)? == SafeMode::Unsafe {
                     DirAssetWriter::unconfined(dir)
@@ -1000,6 +1015,7 @@ fn convert_source(
             let html =
                 asciidoc_html5::convert_document_with_writer(&document, &options, &mut writer)?;
             let convert = convert_start.elapsed();
+            failure_reached |= report_rendering(Some(&output_dir))?;
 
             write_output(&path, &html, input_ids)?;
 
@@ -1018,6 +1034,7 @@ fn convert_source(
             let convert_start = Instant::now();
             let html = asciidoc_html5::convert_document(&document);
             let convert = convert_start.elapsed();
+            failure_reached |= report_rendering(None)?;
 
             // As in Asciidoctor, output to a stream ends with a line feed,
             // which is nicer to a terminal, but the same output to a file does
@@ -2344,6 +2361,85 @@ impl WarningReporter {
         }
         Ok(failure_reached)
     }
+
+    /// Prints the `warnings` from rendering `document`, unless silenced by
+    /// `-q`. Returns whether any reached the failure level.
+    ///
+    /// `output_dir` is the directory of the output file, if there is one.
+    ///
+    /// # Errors
+    ///
+    /// Returns any [`io::Error`] raised while writing to `stderr`.
+    fn report_rendering(
+        &self,
+        document: &Document,
+        warnings: &[RenderWarning],
+        output_dir: Option<&Path>,
+        stderr: &mut dyn Write,
+    ) -> io::Result<bool> {
+        let mut failure_reached = false;
+        for warning in warnings {
+            if output_dir.is_some_and(|dir| stylesheet_is_in_place(warning, dir)) {
+                continue;
+            }
+
+            // Asciidoctor logs all of these as warnings.
+            let level = LogLevel::Warn;
+            failure_reached |= level >= self.failure_level;
+            if self.quiet || level < self.display_level {
+                continue;
+            }
+
+            writeln!(
+                stderr,
+                "adoc: {label}: {subject}{warning}",
+                label = level.label(),
+                subject = render_warning_subject(document, warning),
+            )?;
+        }
+        Ok(failure_reached)
+    }
+}
+
+/// What Asciidoctor puts in front of the text of `warning`: the path of the
+/// document, for a stylesheet that can't be read.
+///
+/// For an SVG it is always `<stdin>`, even if the document is a file, because
+/// Asciidoctor looks for the path in the attributes of the image.
+fn render_warning_subject(document: &Document, warning: &RenderWarning) -> String {
+    let docfile = match warning {
+        RenderWarning::NotReadable {
+            kind: RenderFileKind::Stylesheet,
+            ..
+        }
+        | RenderWarning::StylesheetNotCopied { .. } => document.attribute_value("docfile"),
+
+        RenderWarning::NotReadable {
+            kind: RenderFileKind::Svg,
+            ..
+        } => return "<stdin>: ".to_string(),
+
+        _ => return String::new(),
+    };
+    format!("{}: ", docfile.as_str().unwrap_or("<stdin>"))
+}
+
+/// Whether `warning` is about a stylesheet that need not be copied, because its
+/// source is its destination in `output_dir`, or because the destination
+/// exists. As in Asciidoctor, that is not worth a warning.
+fn stylesheet_is_in_place(warning: &RenderWarning, output_dir: &Path) -> bool {
+    let RenderWarning::StylesheetNotCopied { path, dest, .. } = warning else {
+        return false;
+    };
+
+    let dest = output_dir.join(dest);
+    dest.is_file()
+        || normalize_lexically(&dest).is_some_and(|dest| Some(dest) == normalize_lexically(path))
+}
+
+/// Locks `mutex`, whether or not a panic interrupted an earlier use of it.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Resolves the `(file, line)` a warning should be attributed to, matching

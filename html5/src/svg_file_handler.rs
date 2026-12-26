@@ -1,5 +1,5 @@
 //! Filesystem-backed resolution of SVG images embedded inline (`opts=inline`),
-//! anchored at a base directory and confined by the [safe mode](SafeMode).
+//! anchored at a base directory and confined by the [safe mode](crate::SafeMode).
 //!
 //! An `opts=inline` SVG image embeds the SVG file's *contents* directly into
 //! the output as an `<svg>` element. The two macro forms reach the filesystem
@@ -11,98 +11,49 @@
 //!   [`FsSvgFileHandler`] supplies one.
 //! * The **block** form (`image::diagram.svg[opts=inline]`) is rendered by this
 //!   crate's own renderer, which reads the file through the shared
-//!   [`read_svg_file`] and prepares the contents with [`prepare_inline_svg`] —
-//!   a hand port of Asciidoctor's `read_svg_contents`.
+//!   [`FileReader::read_svg`] and prepares the contents with
+//!   [`prepare_inline_svg`] — a hand port of Asciidoctor's `read_svg_contents`.
 //!
 //! Both paths resolve the target against the document's base directory (the
 //! target already carries any `imagesdir` prefix) and, under the `safe` and
 //! `server` safe modes, refuse to escape it — the same jail the
 //! [include handler](crate::include_handler) enforces — and normalize the file
-//! contents the way Asciidoctor's `read_contents` does (see [`read_svg_file`]).
+//! contents the way Asciidoctor's `read_contents` does (see
+//! [`normalize_source`]).
 //!
 //! The parser only renders the `inline` (and `interactive`) SVG modes below
-//! [`SafeMode::Secure`]; at `secure` an SVG image renders as an ordinary
+//! [`SafeMode::Secure`](crate::SafeMode::Secure); at `secure` an SVG image renders as an ordinary
 //! `<img>` without consulting any handler, so this handler is only ever asked
 //! to resolve a target under `unsafe`, `safe`, or `server`. When no handler is
 //! registered, or it cannot read the file, the SVG degrades to its alt text
 //! (`<span class="alt">…</span>`), matching Ruby Asciidoctor.
 
-use std::path::{Path, PathBuf};
+use asciidoc_parser::parser::{SvgContext, SvgFileHandler};
 
-use asciidoc_parser::{
-    parser::{SvgContext, SvgFileHandler},
-    SafeMode,
-};
-
-use crate::include_handler::{read_confined, resolve, ReadOutcome};
+use crate::file_reader::FileReader;
 
 /// Reads inline SVG images from the filesystem, anchored at a base directory
 /// and honoring the safe mode's jail (the same one [`FsIncludeFileHandler`]
 /// enforces).
 ///
 /// The parser hands each resolved image target (`diagram.svg`,
-/// `images/circle.svg`, …) to [`resolve_svg`]. This handler resolves the target
-/// against the base directory and reads it. Under [`SafeMode::Safe`] and
-/// [`SafeMode::Server`] an absolute or climbing target is recovered back inside
-/// the base directory, so reads never escape it; under [`SafeMode::Unsafe`]
-/// there is no such restriction.
+/// `images/circle.svg`, …) to [`resolve_svg`], which reads it with
+/// [`FileReader::read_svg`]. Under [`SafeMode::Safe`] and [`SafeMode::Server`]
+/// an absolute or climbing target is recovered back inside the base directory,
+/// so reads never escape it; under [`SafeMode::Unsafe`] there is no such
+/// restriction.
 ///
 /// [`FsIncludeFileHandler`]: crate::include_handler::FsIncludeFileHandler
 /// [`resolve_svg`]: SvgFileHandler::resolve_svg
+/// [`SafeMode::Safe`]: crate::SafeMode::Safe
+/// [`SafeMode::Server`]: crate::SafeMode::Server
+/// [`SafeMode::Unsafe`]: crate::SafeMode::Unsafe
 #[derive(Debug)]
-pub(crate) struct FsSvgFileHandler {
-    /// The base directory: the document's directory, the anchor for image
-    /// targets and — when jailed — the boundary reads may not cross. Expected
-    /// to be absolute and canonical, matching the include handler.
-    base_dir: PathBuf,
-
-    /// The safe mode in force, which decides whether resolution is jailed.
-    safe: SafeMode,
-}
-
-impl FsSvgFileHandler {
-    /// Creates a handler anchored at `base_dir` and confined according to
-    /// `safe`.
-    pub(crate) fn new(base_dir: PathBuf, safe: SafeMode) -> Self {
-        Self { base_dir, safe }
-    }
-}
+pub(crate) struct FsSvgFileHandler(pub(crate) FileReader);
 
 impl SvgFileHandler for FsSvgFileHandler {
     fn resolve_svg(&self, context: &SvgContext<'_>) -> Option<String> {
-        read_svg_file(&self.base_dir, self.safe, context.target())
-    }
-}
-
-/// Reads the contents of the SVG at `target` — a resolved image path already
-/// prefixed with `imagesdir`, the same value an `<img>`'s `src` would carry —
-/// resolving it against `base_dir` and confining the read to the safe mode's
-/// jail.
-///
-/// The target is resolved with no including-file `source` (the shape the
-/// docinfo handler uses), so reusing the include handler's [`resolve`] gives
-/// the SVG read the exact jail behavior includes get: a climbing or absolute
-/// target is recovered inside the base directory under `safe`/`server`, and
-/// honored as-is under `unsafe`.
-///
-/// The contents are normalized the way Asciidoctor's `read_contents` with
-/// `normalize: true` does (see [`normalize_source`]), so the embedded SVG has
-/// no spurious trailing newline. Inline SVG does not distinguish a missing file
-/// from an unreadable or non-UTF-8 one, nor from an empty one: every such
-/// reason collapses to `None`, and the SVG then falls back to its alt text.
-///
-/// This is the shared reading path for both the parser's inline-image handler
-/// ([`FsSvgFileHandler::resolve_svg`]) and the renderer's block-image
-/// embedding, so a real on-disk SVG is embedded identically whichever macro
-/// form referenced it.
-pub(crate) fn read_svg_file(base_dir: &Path, safe: SafeMode, target: &str) -> Option<String> {
-    let path = resolve(base_dir, safe, None, target);
-    match read_confined(base_dir, safe, &path) {
-        ReadOutcome::Read(content) => {
-            let normalized = normalize_source(&content);
-            (!normalized.is_empty()).then_some(normalized)
-        }
-        ReadOutcome::NotFound | ReadOutcome::NotReadable | ReadOutcome::NotDecodable => None,
+        self.0.read_svg(context.target())
     }
 }
 
@@ -127,7 +78,7 @@ pub(crate) fn normalize_source(content: &str) -> String {
 /// (`image::…[opts=inline]`), porting Asciidoctor's `read_svg_contents`.
 ///
 /// The **inline** `image:` form needs none of this — `asciidoc-parser` does the
-/// equivalent preparation itself before embedding what [`read_svg_file`]
+/// equivalent preparation itself before embedding what [`FileReader::read_svg`]
 /// returns. Block images are rendered by this crate instead, so the renderer
 /// calls this. Returns `None` for empty contents (so the caller falls back to
 /// the alt text). Otherwise:
@@ -277,12 +228,15 @@ mod tests {
     use std::{
         fs,
         path::PathBuf,
-        sync::atomic::{AtomicU64, Ordering},
+        sync::{
+            atomic::{AtomicU64, Ordering},
+            Arc,
+        },
     };
 
     use asciidoc_parser::SafeMode;
 
-    use super::read_svg_file;
+    use crate::file_reader::FileReader;
 
     /// Writes `files` (name → content) into a fresh temp directory and returns
     /// its canonical path, so the handler's jail comparisons share one absolute
@@ -322,7 +276,7 @@ mod tests {
     /// [`SvgFileHandler::resolve_svg`]:
     ///     asciidoc_parser::parser::SvgFileHandler::resolve_svg
     fn resolve_svg(dir: &std::path::Path, safe: SafeMode, target: &str) -> Option<String> {
-        read_svg_file(dir, safe, target)
+        FileReader::new(Some(dir.to_path_buf()), safe, false, Arc::default()).read_svg(target)
     }
 
     #[test]

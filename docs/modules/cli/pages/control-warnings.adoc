@@ -1,6 +1,6 @@
 = Control Warnings
 :navtitle: Control Warnings
-:description: How the adoc command reports parser warnings, and the options that silence them, add detail, or turn them into a failing exit code.
+:description: How the adoc command reports warnings, and the options that silence them, add detail, or turn them into a failing exit code.
 
 When `adoc` parses a document, anything ambiguous or likely unintended -- an
 ordered list whose item numbers skip, a delimited block that is never closed, a
@@ -30,6 +30,37 @@ name), the line, and what was found:
 
 Because warnings go to standard error, they never mix into the converted HTML on
 standard output.
+
+== Files that cannot be read
+
+`adoc` also warns about a file that it needs for the output but cannot read,
+such as an image to embed under the `data-uri` attribute. The rest of the
+document is still converted:
+
+ $ printf 'image::missing.png[]\n' | adoc -a data-uri -o -
+
+The warning gives the path that was tried, but not the line. If the current
+directory is `/docs`, it is:
+
+ adoc: WARNING: image to embed not found or not readable: /docs/missing.png
+
+The same goes for a custom stylesheet and for an SVG image with the `inline`
+option. As in Asciidoctor, the warning for such an SVG image starts with `<stdin>`
+even if the input is a file.
+
+You also get a warning if the xref:ROOT:safe-modes.adoc[safe mode] does not let a
+path leave the base directory. `adoc` then looks for the file inside the base
+directory:
+
+ $ printf 'image::../logo.png[]\n' | adoc -S safe -a data-uri -o -
+
+The path is reported first, and then the file, unless there is one of that name in
+the base directory:
+
+ adoc: WARNING: image has illegal reference to ancestor of jail; recovering automatically
+
+If a document uses the same missing file more than once, `adoc` reports it only
+once.
 
 == Silence warnings with -q
 
@@ -92,7 +123,7 @@ warning without printing anything:
 
 Asciidoctor's `-w` (`--warnings`) turns on the Ruby interpreter's own script
 warnings, which have no analog in this native binary. `adoc` accepts `-w` so
-`asciidoctor -w` invocations keep working, but the flag has no effect: parser
-warnings are printed by default regardless, and `-q` is what silences them.
+`asciidoctor -w` invocations keep working, but the flag has no effect: warnings
+are printed by default regardless, and `-q` is what silences them.
 
  $ printf '1. first\n3. third\n' | adoc -w -o -
