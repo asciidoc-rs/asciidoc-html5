@@ -427,11 +427,6 @@ pub fn load_deferred(source: &str) -> Document {
 /// whose output this crate produces) before rendering with
 /// [`convert_document`].
 ///
-/// One case differs from [`load_with`]: with the `data-uri` attribute set, an
-/// inline SVG image (`image:…[opts=inline]`) in the same text as a
-/// cross-reference shows its alt text once [`HtmlInlineRenderer`] renders that
-/// text again.
-///
 /// `load_deferred_with` plus resolving with a default,
 /// [`CatalogResolver`] backed by the document's own catalog reproduces
 /// [`load_with`]'s auto-resolution — `load_deferred_with` is a strict superset
@@ -1300,7 +1295,9 @@ mod load_tests {
     // no `Parser`. A paragraph mixing an inline `opts=inline` SVG image with a
     // cross-reference exercises exactly that: resolving the reference forces
     // the paragraph to refold, and only the SVG handler `Options::apply`
-    // installed for the parse reproduces the embedded `<svg>`.
+    // installed for the parse reproduces the embedded `<svg>`. That holds under
+    // `data-uri` too, where the image handler must not hide the file's path
+    // from the SVG handler (#472).
     #[test]
     fn load_deferred_resolution_reembeds_svg_through_the_retained_handler() {
         use asciidoc_parser::parser::{CatalogResolver, HtmlInlineRenderer};
@@ -1320,16 +1317,19 @@ mod load_tests {
 
         let opts = Options::new().safe_mode(SafeMode::Unsafe).input_file(&main);
 
-        let mut doc = load_deferred_with(source, &opts);
-        let catalog = doc.catalog().clone();
-        let resolver = CatalogResolver::new(&catalog);
-        doc.resolve_references(&resolver, &HtmlInlineRenderer::new());
-        let html = convert_document(&doc);
-        assert!(
-            html.contains("<svg viewBox=\"0 0 4 4\"><circle/></svg>"),
-            "{html}"
-        );
-        assert!(html.contains("<a href=\"#target\">Section</a>"), "{html}");
+        for opts in [opts.clone(), opts.set_attribute("data-uri")] {
+            let mut doc = load_deferred_with(source, &opts);
+            let catalog = doc.catalog().clone();
+            let resolver = CatalogResolver::new(&catalog);
+            doc.resolve_references(&resolver, &HtmlInlineRenderer::new());
+            let html = convert_document(&doc);
+            assert!(
+                html.contains("<svg viewBox=\"0 0 4 4\"><circle/></svg>"),
+                "{html}"
+            );
+            assert!(html.contains("<a href=\"#target\">Section</a>"), "{html}");
+            assert_eq!(html, crate::convert_with(source, &opts));
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }
