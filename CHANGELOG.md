@@ -5,6 +5,41 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0](https://github.com/asciidoc-rs/asciidoc-html5/compare/asciidoc-html5-v0.5.0...asciidoc-html5-v0.6.0)
+_26 December 2026_
+
+### Added
+
+* Report files that cannot be read while rendering ([#476](https://github.com/asciidoc-rs/asciidoc-html5/pull/476))
+* *(html5)* [**breaking**] Make documents carry the options they were loaded with ([#475](https://github.com/asciidoc-rs/asciidoc-html5/pull/475))
+* *(cli)* Give dates and times in the local time zone ([#469](https://github.com/asciidoc-rs/asciidoc-html5/pull/469))
+
+### Fixed
+
+* *(html5)* Do not escape attribute values twice ([#473](https://github.com/asciidoc-rs/asciidoc-html5/pull/473))
+* Match Asciidoctor's trailing newline ([#474](https://github.com/asciidoc-rs/asciidoc-html5/pull/474))
+* *(html5)* Embed inline images under data-uri ([#471](https://github.com/asciidoc-rs/asciidoc-html5/pull/471))
+* *(html5)* Escape the remaining attribute values in the output ([#470](https://github.com/asciidoc-rs/asciidoc-html5/pull/470))
+* Name and locate the input file as Asciidoctor does ([#464](https://github.com/asciidoc-rs/asciidoc-html5/pull/464))
+* *(html5)* Match Asciidoctor in the page head, header and footer ([#468](https://github.com/asciidoc-rs/asciidoc-html5/pull/468))
+* *(html5)* Match Asciidoctor in list and table edge cases ([#465](https://github.com/asciidoc-rs/asciidoc-html5/pull/465))
+* *(cli)* [**breaking**] Match Asciidoctor's handling of command-line options ([#466](https://github.com/asciidoc-rs/asciidoc-html5/pull/466))
+* *(html5)* Match Asciidoctor in block and media edge cases ([#467](https://github.com/asciidoc-rs/asciidoc-html5/pull/467))
+* *(html5)* Leave the tests out of the published crate ([#462](https://github.com/asciidoc-rs/asciidoc-html5/pull/462))
+* *(html5)* Apply attribute entries in the body from where they appear ([#460](https://github.com/asciidoc-rs/asciidoc-html5/pull/460))
+* Copy linked stylesheets where Asciidoctor does ([#458](https://github.com/asciidoc-rs/asciidoc-html5/pull/458))
+* Ship license files in published crates and run doc tests in CI ([#461](https://github.com/asciidoc-rs/asciidoc-html5/pull/461))
+* *(html5)* Keep non-ASCII blank lines and fix quadratic verbatim and stem rendering ([#456](https://github.com/asciidoc-rs/asciidoc-html5/pull/456))
+* *(cli)* Report diagnostics at Asciidoctor's log levels ([#457](https://github.com/asciidoc-rs/asciidoc-html5/pull/457))
+* *(html5)* Match Asciidoctor's author meta tag ([#381](https://github.com/asciidoc-rs/asciidoc-html5/pull/381))
+* *(html5)* Escape markup from author attribute entries in the byline ([#378](https://github.com/asciidoc-rs/asciidoc-html5/pull/378))
+* *(cli)* Match Asciidoctor in choosing input and output files ([#459](https://github.com/asciidoc-rs/asciidoc-html5/pull/459))
+
+### Updated dependencies
+
+* [**breaking**] Bump asciidoc-parser to 0.35.0 ([#463](https://github.com/asciidoc-rs/asciidoc-html5/pull/463))
+* *(deps)* Bump asciidoc-parser to 0.34.1 ([#455](https://github.com/asciidoc-rs/asciidoc-html5/pull/455))
+
 ## [0.5.0](https://github.com/asciidoc-rs/asciidoc-html5/compare/asciidoc-html5-v0.4.0...asciidoc-html5-v0.5.0)
 _22 December 2026_
 
