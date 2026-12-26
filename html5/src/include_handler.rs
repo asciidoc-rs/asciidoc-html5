@@ -59,12 +59,19 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use asciidoc_parser::{
     attributes::Attrlist,
     parser::{IncludeContent, IncludeContext, IncludeFileHandler, IncludeResolution},
     SafeMode,
+};
+
+use crate::{
+    file_reader::report_breach,
+    render_warning::{RenderFileKind, WarningLog},
+    renderer::looks_like_uri,
 };
 
 /// Resolves `include::` targets against the filesystem, anchored at a base
@@ -86,13 +93,20 @@ pub(crate) struct FsIncludeFileHandler {
 
     /// The safe mode in force, which decides whether resolution is jailed.
     safe: SafeMode,
+
+    /// Where to report targets that the jail does not allow as given.
+    log: Arc<WarningLog>,
 }
 
 impl FsIncludeFileHandler {
     /// Creates a handler anchored at `base_dir` and confined according to
-    /// `safe`.
-    pub(crate) fn new(base_dir: PathBuf, safe: SafeMode) -> Self {
-        Self { base_dir, safe }
+    /// `safe`, which reports to `log`.
+    pub(crate) fn new(base_dir: PathBuf, safe: SafeMode, log: Arc<WarningLog>) -> Self {
+        Self {
+            base_dir,
+            safe,
+            log,
+        }
     }
 
     /// Resolves the include `target` — as written in the directive of the file
@@ -105,6 +119,24 @@ impl FsIncludeFileHandler {
     /// directory, as in Asciidoctor, wherever the primary document is.
     fn resolve(&self, source: Option<&str>, target: &str) -> PathBuf {
         resolve(&self.base_dir, self.safe, source, target)
+    }
+
+    /// Reports the include `target`, in the file named by `source`, if it
+    /// breaks out of the jail. (A file that can't be read is the parser's to
+    /// report.)
+    fn report_breach(&self, source: Option<&str>, target: &str) {
+        // Asciidoctor takes such a target for a URI, not a path.
+        if looks_like_uri(target) {
+            return;
+        }
+
+        // `source` holds the target of the including file as it was written.
+        // If that broke out of the jail too, it has been reported already, so
+        // start from where the file was found.
+        let dir = source.map(directory_of).unwrap_or_default();
+        let start = resolve_in_dir(&self.base_dir, self.safe, dir, "");
+        let breach = jail_breach(&self.base_dir, self.safe, &start.to_string_lossy(), target);
+        report_breach(&self.log, RenderFileKind::Include, breach, dir, target);
     }
 }
 
@@ -527,6 +559,7 @@ fn legacy_encoding(attrlist: &Attrlist) -> Option<LegacyEncoding> {
 impl IncludeFileHandler for FsIncludeFileHandler {
     fn resolve_target(&self, context: &IncludeContext<'_>) -> IncludeResolution {
         let attrlist = context.attrlist();
+        self.report_breach(context.source(), context.target());
         let path = self.resolve(context.source(), context.target());
 
         // A non-UTF-8 `encoding` this handler recognizes (e.g. `iso-8859-1`) is
@@ -703,7 +736,10 @@ pub(crate) fn normalize(path: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::{
+        path::{Path, PathBuf},
+        sync::Arc,
+    };
 
     use asciidoc_parser::SafeMode;
 
@@ -835,7 +871,7 @@ mod tests {
     }
 
     fn handler(safe: SafeMode) -> FsIncludeFileHandler {
-        FsIncludeFileHandler::new(PathBuf::from(BASE), safe)
+        FsIncludeFileHandler::new(PathBuf::from(BASE), safe, Arc::default())
     }
 
     /// Resolves a target and renders the result with forward slashes, so the
@@ -879,7 +915,7 @@ mod tests {
         let base = Path::new(OsStr::from_bytes(b"/home/user/caf\xe9"));
 
         for safe in [SafeMode::Unsafe, SafeMode::Safe] {
-            let handler = FsIncludeFileHandler::new(base.to_path_buf(), safe);
+            let handler = FsIncludeFileHandler::new(base.to_path_buf(), safe, Arc::default());
 
             assert_eq!(
                 handler.resolve(Some("parts/intro.adoc"), "detail.adoc"),
@@ -1076,7 +1112,8 @@ mod tests {
 
         // A drive-letter base with a jailed absolute target recovers into the
         // jail, dropping the drive root.
-        let handler = FsIncludeFileHandler::new(PathBuf::from(r"C:\book"), SafeMode::Safe);
+        let handler =
+            FsIncludeFileHandler::new(PathBuf::from(r"C:\book"), SafeMode::Safe, Arc::default());
         assert_eq!(
             handler
                 .resolve(None, r"C:\Windows\system32")

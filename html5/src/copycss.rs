@@ -30,6 +30,7 @@ use crate::{
     file_reader::FileReader,
     include_handler,
     options::Options,
+    render_warning::RenderWarning,
     renderer::{
         attribute_str, custom_stylesheet_value, links_stylesheet, looks_like_uri, resolve_web_path,
         stylesheet_disabled, DEFAULT_STYLESHEET, DEFAULT_STYLESHEET_NAME,
@@ -96,7 +97,7 @@ pub(crate) fn stylesheet_copy(
         // same `stylesdir` web path the head links it under (so with no
         // `stylesdir` it lands at the output root as `asciidoctor.css`).
         None => Some(StylesheetCopy {
-            dest: stylesheet_dest(options, DEFAULT_STYLESHEET_NAME, &stylesdir)?,
+            dest: stylesheet_dest(options, files, DEFAULT_STYLESHEET_NAME, &stylesdir)?,
             // Match Asciidoctor's `Stylesheets#primary_stylesheet_data`, which
             // `rstrip`s the embedded CSS, so the copied `asciidoctor.css` has
             // no trailing newline — mirroring the `<style>` embed path.
@@ -136,7 +137,7 @@ fn custom_stylesheet_copy(
         return None;
     }
 
-    let dest = stylesheet_dest(options, stylesheet, stylesdir)?;
+    let dest = stylesheet_dest(options, files, stylesheet, stylesdir)?;
 
     // The source defaults to `stylesheet` itself, resolved against the base
     // directory, but `copycss=<path>` overrides where the bytes are read from.
@@ -168,13 +169,19 @@ fn read_override(attributes: &Attributes<'_>) -> Option<String> {
 /// or climbs out of the output directory and the safe mode confines writes to
 /// it. Asciidoctor follows such a path only under `unsafe`; in its other modes
 /// it relocates the copy to somewhere the HTML does not link to, which is not
-/// worth reproducing.
+/// worth reproducing. It logs a warning when it does that, so the refused path
+/// is reported here as well.
 ///
 /// The link holds the value as the parser gives it, with the special characters
 /// of an attribute entry escaped, and a browser decodes them. So they are
 /// decoded here as well. Asciidoctor does not do that, so with
 /// `:stylesdir: a&b` its page does not find the copy.
-fn stylesheet_dest(options: &Options, stylesheet: &str, stylesdir: &str) -> Option<StylesheetDest> {
+fn stylesheet_dest(
+    options: &Options,
+    files: &FileReader,
+    stylesheet: &str,
+    stylesdir: &str,
+) -> Option<StylesheetDest> {
     if looks_like_uri(stylesheet) || looks_like_uri(stylesdir) {
         return None;
     }
@@ -183,7 +190,10 @@ fn stylesheet_dest(options: &Options, stylesheet: &str, stylesdir: &str) -> Opti
     let stylesdir = unescape_specialchars(stylesdir);
 
     match classify_path(&stylesheet, &stylesdir)? {
-        StylesheetDest::Outside(_) if include_handler::jailed(options.safe_mode_or_default()) => {
+        StylesheetDest::Outside(dest)
+            if include_handler::jailed(options.safe_mode_or_default()) =>
+        {
+            files.report(RenderWarning::StylesheetOutsideOutputDir { dest });
             None
         }
         dest => Some(dest),

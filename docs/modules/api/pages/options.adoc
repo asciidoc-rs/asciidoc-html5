@@ -156,8 +156,10 @@ let html = convert_with("image::missing.png[]", &opts);
 ----
 
 The function is called while the document is rendered. It gets a `RenderWarning`,
-whose text is that of the warning Asciidoctor logs. Problems found while parsing,
-such as a missing include file, are in `Document::warnings` instead.
+whose text is that of the warning Asciidoctor logs, except where the library does
+something else than Asciidoctor. Problems found while parsing, such as a missing
+include file, are in `Document::warnings` instead, but an include target that leaves
+the base directory is reported here.
 
 == Options without a counterpart
 

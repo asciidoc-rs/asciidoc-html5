@@ -408,3 +408,124 @@ fn a_stylesheet_that_cannot_be_copied_is_reported() {
     );
     assert!(writer.written.is_empty());
 }
+
+#[test]
+fn an_include_target_that_leaves_the_base_directory_is_reported() {
+    let scratch = Scratch::new(&[
+        ("inc.adoc", b"secret"),
+        ("base/inc.adoc", b"in base"),
+        ("base/nested.adoc", b"include::sub.adoc[]"),
+        ("base/sub.adoc", b"in sub"),
+        ("base/up.adoc", b"include::../inc.adoc[]"),
+    ]);
+    let (options, warnings) = scratch.options(SafeMode::Safe);
+    let climbs = "include file has illegal reference to ancestor of jail; recovering automatically";
+    let outside = "include file is outside of jail; recovering automatically";
+
+    for (source, expected, text) in [
+        ("include::../inc.adoc[]", &[climbs][..], "in base"),
+        ("include::/inc.adoc[]", &[outside], "in base"),
+        ("include::up.adoc[]", &[climbs], "in base"),
+        // The nested target is fine where the file was found.
+        ("include::../nested.adoc[]", &[climbs], "in sub"),
+        ("include::/nested.adoc[]", &[outside], "in sub"),
+        // Asciidoctor gives this one twice.
+        (
+            "include::../inc.adoc[]\n\ninclude::../inc.adoc[]",
+            &[climbs],
+            "in base",
+        ),
+        ("include::../no.adoc[]", &[climbs], "Unresolved directive"),
+        ("include::../no.adoc[opts=optional]", &[climbs], ""),
+        ("include::x/../inc.adoc[]", &[], "in base"),
+        (
+            "include::https://example.org/../../../../a[]",
+            &[],
+            "example.org",
+        ),
+    ] {
+        let html = convert_with(source, &options);
+        assert!(html.contains(text), "{source}: {html}");
+        assert_eq!(warnings.messages(), expected, "{source}");
+    }
+
+    // An absolute path inside the base directory is fine.
+    let inside = format!("include::{}[]", scratch.base().join("inc.adoc").display());
+    assert!(convert_with(&inside, &options).contains("in base"));
+    assert_eq!(warnings.messages(), [""; 0]);
+
+    let _html = convert_with("include::up.adoc[]\n\ninclude::../inc.adoc[]", &options);
+    let given = warnings.take();
+    assert_eq!(given.len(), 1);
+    assert_eq!(given[0].file_kind(), RenderFileKind::Include);
+    assert!(
+        matches!(&given[0], RenderWarning::ClimbsOutOfBaseDir { target, .. } if target == "../inc.adoc"),
+        "{given:?}"
+    );
+
+    // Any path is fine under `unsafe`, and `secure` includes nothing.
+    for (safe, text) in [(SafeMode::Unsafe, "secret"), (SafeMode::Secure, "href")] {
+        let html = convert_with("include::../inc.adoc[]", &options.clone().safe_mode(safe));
+        assert!(html.contains(text), "{html}");
+        assert_eq!(warnings.messages(), [""; 0]);
+    }
+}
+
+#[test]
+fn a_stylesheet_destination_outside_the_output_directory_is_reported() {
+    let scratch = Scratch::new(&[("base/a.css", b"p {}")]);
+    let (options, warnings) = scratch.options(SafeMode::Safe);
+    let options = options
+        .standalone(true)
+        .set_attribute("linkcss")
+        .attribute("copycss", "a.css");
+    let messages = |source: &str, options: &Options| {
+        let mut writer = RecordingAssetWriter::default();
+        let _html = convert_with_writer(source, options, &mut writer).expect("convert");
+        (warnings.messages(), writer.written.len())
+    };
+    let refused = |dest: &str| {
+        format!(
+            "stylesheet not copied to {dest}: the safe mode only allows a relative path within \
+             the output directory"
+        )
+    };
+
+    for (source, dest) in [
+        ("= D\n:stylesdir: ../css", "../css/asciidoctor.css"),
+        ("= D\n:stylesdir: /css", "/css/asciidoctor.css"),
+        (
+            "= D\n:stylesdir: ../css\n:stylesheet: a.css",
+            "../css/a.css",
+        ),
+        ("= D\n:stylesdir: css\n:stylesheet: ../../a.css", "../a.css"),
+        // The source does not matter if there is nowhere to copy it to.
+        (
+            "= D\n:stylesdir: ../css\n:stylesheet: no.css",
+            "../css/no.css",
+        ),
+    ] {
+        for safe in [SafeMode::Safe, SafeMode::Server] {
+            assert_eq!(
+                messages(source, &options.clone().safe_mode(safe)),
+                (vec![refused(dest)], 0),
+                "{source}"
+            );
+        }
+    }
+
+    // The path stays inside, or there is no copy to make.
+    let source = "= D\n:stylesdir: css\n:stylesheet: ../a.css";
+    assert_eq!(messages(source, &options), (vec![], 1));
+    let source = "= D\n:stylesdir: ../css";
+    for options in [
+        options.clone().safe_mode(SafeMode::Secure),
+        options.clone().unset_attribute("copycss"),
+        options.clone().unset_attribute("linkcss"),
+        options.clone().standalone(false),
+    ] {
+        assert_eq!(messages(source, &options), (vec![], 0));
+    }
+    let _html = convert_with(source, &options);
+    assert_eq!(warnings.messages(), [""; 0]);
+}

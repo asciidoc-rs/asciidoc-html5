@@ -864,8 +864,10 @@ impl Options {
     ///
     /// The problems are those of the files that the conversion reads: a custom
     /// stylesheet to embed or to copy, an image embedded under the `data-uri`
-    /// attribute, an SVG image with `opts=inline`, and a docinfo file (only
-    /// where its path leaves the base directory). A file that a custom handler,
+    /// attribute, an SVG image with `opts=inline`, and a docinfo file or the
+    /// target of an `include::` directive (only where its path leaves the base
+    /// directory). So is a stylesheet that is not copied because its
+    /// destination leaves the output directory. A file that a custom handler,
     /// such as an [`svg_file_handler`](Self::svg_file_handler), was asked for
     /// is that handler's to report. The problems found while parsing, such as a
     /// missing include file, are in the
@@ -874,9 +876,9 @@ impl Options {
     ///
     /// The function is called on the thread that renders the document, before
     /// the converted document is returned. This includes the problems with
-    /// images in inline content, though those are read when the document is
-    /// loaded. Each conversion gives the same warning only once, even if the
-    /// document uses the file more than once.
+    /// images in inline content and with include targets, though those are read
+    /// when the document is loaded. Each conversion gives the same warning only
+    /// once, even if the document uses the file more than once.
     ///
     /// The function must be `Send + Sync` — see the note on
     /// [`include_file_handler`](Self::include_file_handler).
@@ -987,7 +989,8 @@ impl Options {
     /// a later one for the same name wins.
     ///
     /// The files that the parser reads to render inline content, and the
-    /// docinfo files, are reported to `log` if they can't be read.
+    /// docinfo files, are reported to `log` if they can't be read. So are
+    /// include targets that leave the base directory.
     pub(crate) fn apply(&self, mut parser: Parser, log: &Arc<WarningLog>) -> Parser {
         // The safe mode is established first. `with_safe_mode` also populates
         // the `safe-mode-*` intrinsic attributes, which a bare `Parser` does
@@ -1342,8 +1345,11 @@ impl Options {
                 parser = parser.with_include_file_handler(DynIncludeFileHandler(handler.clone()));
             }
             (None, Some(base)) => {
-                parser =
-                    parser.with_include_file_handler(FsIncludeFileHandler::new(base.clone(), mode));
+                parser = parser.with_include_file_handler(FsIncludeFileHandler::new(
+                    base.clone(),
+                    mode,
+                    log.clone(),
+                ));
             }
             (None, None) => {}
         }
