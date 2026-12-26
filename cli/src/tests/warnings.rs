@@ -468,3 +468,54 @@ fn a_missing_stylesheet_to_copy_is_a_warning() {
         assert_eq!(stderr, "");
     }
 }
+
+// A page may link to a stylesheet outside its directory, but `safe` does not
+// copy it there. As in Asciidoctor, an existing file at an absolute path makes
+// the copy unnecessary only if it is in the output directory.
+#[test]
+fn a_stylesheet_not_copied_outside_the_output_directory_is_a_warning() {
+    let dir = std::env::temp_dir().join(format!("adoc-cli-copycss-out-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("out/css")).expect("create temp dir");
+    std::fs::write(dir.join("a.css"), "p {}").expect("write stylesheet");
+    std::fs::write(dir.join("out/css/a.css"), "p {}").expect("write stylesheet");
+    std::fs::write(dir.join("doc.adoc"), "= Doc\n").expect("write source");
+    let input = dir.join("doc.adoc");
+    let output = dir.join("out/doc.html");
+
+    let run = |safe: &str, stylesdir: &str| {
+        let stylesdir = format!("stylesdir={stylesdir}");
+        run_file(&[
+            "-S",
+            safe,
+            "-a",
+            "linkcss",
+            "-a",
+            "stylesheet=a.css",
+            "-a",
+            &stylesdir,
+            "-o",
+            output.to_str().unwrap(),
+            input.to_str().unwrap(),
+        ])
+    };
+    let climbs = run("safe", "..");
+    let elsewhere = run("safe", dir.to_str().unwrap());
+    let in_place = run("safe", dir.join("out/css").to_str().unwrap());
+    let free = run("unsafe", "../up");
+    let copied = dir.join("up/a.css").is_file();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let refused = "the safe mode only allows a relative path within the output directory\n";
+    assert_eq!(
+        climbs.1,
+        format!("adoc: WARNING: stylesheet not copied to ../a.css: {refused}")
+    );
+    assert!(elsewhere
+        .1
+        .starts_with("adoc: WARNING: stylesheet not copied to "));
+    assert!(elsewhere.1.ends_with(refused));
+    assert_eq!(in_place.1, "");
+    assert_eq!(free.1, "");
+    assert!(copied);
+}

@@ -59,6 +59,9 @@ the base directory:
 
  adoc: WARNING: image has illegal reference to ancestor of jail; recovering automatically
 
+The same goes for the target of an `include::` directive. If the file is not in the
+base directory either, that is reported first, with its line.
+
 If a document uses the same missing file more than once, `adoc` reports it only
 once.
 
