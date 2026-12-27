@@ -707,7 +707,9 @@ impl Options {
     /// [`IncludeContext::source`](asciidoc_parser::parser::IncludeContext::source) is the base name of the
     /// [`input_file`](Self::input_file), or `<stdin>` without one. For a
     /// directive in an included file, it is that file's path relative to the
-    /// primary document.
+    /// primary document. The two can be equal, so use
+    /// [`IncludeContext::source_is_included`](asciidoc_parser::parser::IncludeContext::source_is_included)
+    /// to tell which one it is.
     ///
     /// The parser converts `include::` directives to links (without
     /// consulting any handler) under [`SafeMode::Secure`] and above, so a
