@@ -3,6 +3,10 @@ authors.workspace = true
 categories = ["command-line-utilities", "text-processing"]
 description = "Command-line AsciiDoc to HTML5 converter (the `adoc` command)"
 edition.workspace = true
+# The unit tests quote the documentation that the coverage markers track. Nobody
+# needs them to install the command, so leave them out of the download. The
+# published crate therefore can't run its unit tests.
+exclude = ["src/tests/**"]
 homepage.workspace = true
 keywords = ["asciidoc", "html5", "cli", "converter"]
 license.workspace = true

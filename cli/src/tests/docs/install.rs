@@ -63,7 +63,7 @@ the Rust installer adds to your PATH. To confirm that the command is available, 
 fn prints_its_version() {
     verifies!(
         r#"
-It prints its name and version, such as `adoc 0.5.0`.
+It prints `adoc` and the version that you have installed.
 
 "#
     );

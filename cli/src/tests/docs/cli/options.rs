@@ -305,6 +305,7 @@ modification time of each input. The output is then in UTC:
 // carries no rule to verify here.
 non_normative!(
     r#"
+[#differences]
 [NOTE]
 .Known limitations
 ====
@@ -315,7 +316,8 @@ These differences from `asciidoctor` are deliberate or not yet resolved:
 
 * `-T`, `-E`, `--eruby`, `-I`, and `-r` exit with an error, because they configure
 Ruby code or templates. `--trace` and `-w` are accepted and do nothing.
-* The values of `-S`, `-b`, and `-d` are not case-sensitive.
+* The values of `-S`, `-b`, `-d`, and `--failure-level` are not case-sensitive. The
+value of `-S` cannot be shortened.
 * `-o` and `-D` can name a location outside the working directory in every safe mode.
 The safe mode limits what a document can do, not where you write its output.
 * The `outfile` and `outdir` attributes are not set.

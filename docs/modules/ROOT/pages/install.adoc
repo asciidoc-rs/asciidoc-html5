@@ -31,7 +31,7 @@ the Rust installer adds to your PATH. To confirm that the command is available, 
 
  $ adoc --version
 
-It prints its name and version, such as `adoc 0.5.0`.
+It prints `adoc` and the version that you have installed.
 
 Cargo does not install the manual page. To make `man adoc` work, see
 xref:cli:man1/adoc.adoc#install[Install the manual page].
