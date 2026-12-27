@@ -34,6 +34,7 @@ non_normative!(
 = Load and Convert AsciiDoc Files Using the API
 :navtitle: Load and Convert Files
 :description: How to load an AsciiDoc file into a document model and convert an AsciiDoc file to HTML5 with the asciidoc_html5 Rust API.
+:url-api: https://docs.rs/asciidoc-html5/latest/asciidoc_html5
 
 This page explains how to load and convert AsciiDoc files using the API.
 
@@ -58,7 +59,7 @@ fn loading_returns_a_document_with_block_structure() {
 When you load AsciiDoc, you parse the document (down to the block level) into a
 document model -- an in-memory tree of the document's elements. `asciidoc-html5`
 relies on https://crates.io/crates/asciidoc-parser[`asciidoc-parser`] for this
-step. The `Document` you get back holds an
+step. The {url-api}/struct.Document.html[`Document`] you get back holds an
 https://docs.rs/asciidoc-parser/latest/asciidoc_parser/document/struct.Document.html[`asciidoc_parser::Document`],
 which contains the full block structure of the AsciiDoc document.
 

@@ -27,6 +27,7 @@ non_normative!(
 = Load and Convert AsciiDoc Strings Using the API
 :navtitle: Load and Convert Strings
 :description: How to load an AsciiDoc string into a document model and convert an AsciiDoc string to HTML5 with the asciidoc_html5 Rust API.
+:url-api: https://docs.rs/asciidoc-html5/latest/asciidoc_html5
 
 This page explains how to load and convert AsciiDoc strings using the API. A
 string is the bare AsciiDoc content -- often the contents of a file you have
@@ -52,7 +53,7 @@ fn load_parses_a_string_into_a_document() {
 
 Loading parses the source into a document model without converting it.
 `asciidoc-html5` relies on https://crates.io/crates/asciidoc-parser[`asciidoc-parser`]
-for this step. The `Document` you get back holds an
+for this step. The {url-api}/struct.Document.html[`Document`] you get back holds an
 https://docs.rs/asciidoc-parser/latest/asciidoc_parser/document/struct.Document.html[`asciidoc_parser::Document`]
 carrying the document's full block structure.
 
@@ -206,8 +207,9 @@ document instead: a complete `+++<!DOCTYPE html>+++` file with `<html>`, a
 `<head>`, and a `<body>` whose content mirrors Asciidoctor's default `html5`
 backend.
 
-To choose the mode explicitly, build an `Options` and convert with `convert_with`:
-`Options::standalone(true)` returns a complete document from a string, and
+To choose the mode explicitly, build an
+{url-api}/struct.Options.html[`Options`] and convert with `convert_with`:
+{url-api}/struct.Options.html#method.standalone[`Options::standalone(true)`] returns a complete document from a string, and
 `Options::standalone(false)` returns body-only output from a file. When the document
 has a title, embedded output includes its `<h1>` only when the title is enabled --
 by setting `showtitle`, or equivalently by unsetting `notitle`, which Asciidoctor
@@ -268,7 +270,7 @@ non_normative!(
 Asciidoctor can also convert to other backends such as DocBook. This renderer
 produces HTML5 only, and DocBook and the other Asciidoctor backends are not
 planned. As in Asciidoctor, you can get the inline markup only: use
-`Options::doctype(Doctype::Inline)`.
+{url-api}/struct.Options.html#method.doctype[`Options::doctype(Doctype::Inline)`].
 ====
 
 That covers the basics of loading and converting AsciiDoc strings using the API.

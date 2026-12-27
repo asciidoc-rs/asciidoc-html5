@@ -24,10 +24,11 @@ non_normative!(
 = Set the Safe Mode Using the API
 :navtitle: Set Safe Mode
 :description: How to choose the safe mode when converting with the asciidoc_html5 API.
+:url-api: https://docs.rs/asciidoc-html5/latest/asciidoc_html5
 
 When you convert with the `asciidoc_html5` API, the default
 xref:ROOT:safe-modes.adoc[safe mode] is `secure`. Change it with
-`Options::safe_mode`, then convert with `convert_with` or `convert_file_with`.
+{url-api}/struct.Options.html#method.safe_mode[`Options::safe_mode`], then convert with `convert_with` or `convert_file_with`.
 
 [NOTE]
 ====
@@ -47,8 +48,11 @@ fn safe_mode_applies_to_every_with_entry_point() {
         r#"
 == Set the safe mode
 
-`Options::safe_mode` takes a `SafeMode` value -- `SafeMode::Unsafe`,
-`SafeMode::Safe`, `SafeMode::Server`, or `SafeMode::Secure` -- and applies to
+`Options::safe_mode` takes a {url-api}/enum.SafeMode.html[`SafeMode`] value --
+{url-api}/enum.SafeMode.html#variant.Unsafe[`SafeMode::Unsafe`],
+{url-api}/enum.SafeMode.html#variant.Safe[`SafeMode::Safe`],
+{url-api}/enum.SafeMode.html#variant.Server[`SafeMode::Server`], or
+{url-api}/enum.SafeMode.html#variant.Secure[`SafeMode::Secure`] -- and applies to
 every `_with` entry point:
 
 [,rust]
