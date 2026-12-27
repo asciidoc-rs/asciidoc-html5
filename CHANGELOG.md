@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.1](https://github.com/asciidoc-rs/asciidoc-html5/compare/asciidoc-html5-v0.6.0...asciidoc-html5-v0.6.1)
+_27 December 2026_
+
+### Added
+
+* *(html5)* Let Options map image targets to URLs ([#498](https://github.com/asciidoc-rs/asciidoc-html5/pull/498))
+
+### Updated dependencies
+
+* Bump asciidoc-parser to 0.37.2 ([#500](https://github.com/asciidoc-rs/asciidoc-html5/pull/500))
+* Bump asciidoc-parser to 0.37.1 ([#497](https://github.com/asciidoc-rs/asciidoc-html5/pull/497))
+
 ## [0.6.0](https://github.com/asciidoc-rs/asciidoc-html5/compare/asciidoc-html5-v0.5.0...asciidoc-html5-v0.6.0)
 _27 December 2026_
 
