@@ -9,7 +9,7 @@ homepage = "https://asciidoc-rs.org"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/asciidoc-rs/asciidoc-html5"
 # Minimum supported Rust version, matching asciidoc-parser and verified in CI.
-rust-version = "1.88.0"
+rust-version = "1.97.0"
 version = "0.5.0"
 
 [workspace.dependencies]

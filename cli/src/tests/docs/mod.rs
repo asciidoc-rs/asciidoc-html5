@@ -8,5 +8,8 @@
 
 mod cli;
 mod convert_your_first_file;
+mod errors_and_warnings;
+mod features;
 mod generate_html;
 mod index;
+mod install;

@@ -12,6 +12,7 @@ mod asciidoctor;
 mod asciidoctor_rb;
 mod assert_html;
 mod docs;
+mod labels;
 mod neutralize_datetime;
 mod page_frame;
 mod render_warnings;
