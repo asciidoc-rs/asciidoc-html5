@@ -2219,9 +2219,9 @@ fn drops_lines_with_missing_attributes(document: &Document) -> bool {
 /// `drop_line` is whether the document's `attribute-missing` mode is
 /// `drop-line` (see [`drops_lines_with_missing_attributes`]).
 ///
-/// Any warning kind not named here is a warning; the parser's warning set is
-/// `non_exhaustive`, so a newly-recognized condition defaults to `Warn`
-/// (printed by default) until it is deliberately reclassified.
+/// Any warning kind not named here has the parser's own severity, which is
+/// `Warn` (printed by default) for most of them, including any that a later
+/// parser version adds without a lower one.
 fn warning_severity(warning: &Warning<'_>, drop_line: bool) -> Option<LogLevel> {
     let level = match &warning.kind {
         // Asciidoctor silently ignores an assignment to an attribute that is
@@ -2259,8 +2259,11 @@ fn warning_severity(warning: &Warning<'_>, drop_line: bool) -> Option<LogLevel> 
             LogLevel::Error
         }
 
-        _ if warning.severity == WarningSeverity::Debug => LogLevel::Debug,
-        _ => LogLevel::Warn,
+        _ => match warning.severity {
+            WarningSeverity::Debug => LogLevel::Debug,
+            WarningSeverity::Info => LogLevel::Info,
+            _ => LogLevel::Warn,
+        },
     };
 
     Some(level)

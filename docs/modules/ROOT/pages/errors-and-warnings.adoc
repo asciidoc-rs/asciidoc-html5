@@ -53,6 +53,11 @@ always in English, and their wording can change in a new version.
 |The block or paragraph has a style that `adoc` does not know, so the style is
 ignored. The style may be meant for an Asciidoctor extension, which `adoc` cannot
 run.
+
+|`unknown name for block macro: <x>`
+|A line looks like a block macro, but `adoc` does not know the name, so the line stays
+text. The macro may be meant for an Asciidoctor extension, which `adoc` cannot run.
+An `include` directive that is left as text gives this message too.
 |===
 
 == Info messages
@@ -66,6 +71,17 @@ run.
 
 |`dropping line containing reference to missing attribute: <x>`
 |The attribute is not set, and `attribute-missing` is `drop-line`.
+
+|`include dropped due to missing attribute: <x>`
+|The path uses an attribute that is not set, and `attribute-missing` is `drop-line`.
+If it is `warn`, this is a warning.
+
+|`optional include dropped due to missing attribute: <x>`
+|The same for an include with `opts=optional`, if `attribute-missing` is `warn`.
+
+|`optional include dropped because include file not found: <file>`
+|The include has `opts=optional`, and there is no such file. The message has
+`not readable` or `not decodable` instead if the file is there but cannot be used.
 |===
 
 == Warnings
@@ -357,10 +373,6 @@ read or written. Their messages name the option or the file, and the cause.
 
 Asciidoctor has some messages that `adoc` never prints:
 
-* `unknown name for block macro: <x>`, at the `DEBUG` level. In `adoc`, such a macro
-stays text without a message.
-* `optional include dropped because include file not found: <file>`, at the `INFO` level.
-`adoc` drops an include with `opts=optional` without a message.
 * `could not retrieve image data from URI: <uri>`. With `data-uri`, `adoc` links to an
 image on the web, whether or not `allow-uri-read` is set.
 * Messages about the parts of a book and about man pages, since `adoc` only converts

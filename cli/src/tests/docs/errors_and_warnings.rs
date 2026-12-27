@@ -128,6 +128,11 @@ fn debug_and_info_messages() {
 |The block or paragraph has a style that `adoc` does not know, so the style is
 ignored. The style may be meant for an Asciidoctor extension, which `adoc` cannot
 run.
+
+|`unknown name for block macro: <x>`
+|A line looks like a block macro, but `adoc` does not know the name, so the line stays
+text. The macro may be meant for an Asciidoctor extension, which `adoc` cannot run.
+An `include` directive that is left as text gives this message too.
 |===
 
 == Info messages
@@ -141,6 +146,17 @@ run.
 
 |`dropping line containing reference to missing attribute: <x>`
 |The attribute is not set, and `attribute-missing` is `drop-line`.
+
+|`include dropped due to missing attribute: <x>`
+|The path uses an attribute that is not set, and `attribute-missing` is `drop-line`.
+If it is `warn`, this is a warning.
+
+|`optional include dropped due to missing attribute: <x>`
+|The same for an include with `opts=optional`, if `attribute-missing` is `warn`.
+
+|`optional include dropped because include file not found: <file>`
+|The include has `opts=optional`, and there is no such file. The message has
+`not readable` or `not decodable` instead if the file is there but cannot be used.
 |===
 
 "#
@@ -159,12 +175,35 @@ run.
                 "DEBUG: <stdin>: line 2: unknown style for paragraph block: a",
             ),
             (
+                "a::b[]\n",
+                "DEBUG: <stdin>: line 1: unknown name for block macro: a",
+            ),
+            (
+                "\\include::a.adoc[]\n",
+                "DEBUG: <stdin>: line 1: unknown name for block macro: include",
+            ),
+            (
                 "<<a>>\n",
                 "INFO: <stdin>: line 1: possible invalid reference: a",
             ),
             (
                 ":attribute-missing: drop-line\n\n{a}\n",
                 "INFO: <stdin>: line 3: dropping line containing reference to missing attribute: a",
+            ),
+            (
+                ":attribute-missing: drop-line\n\ninclude::{a}.adoc[]\n",
+                "INFO: <stdin>: line 3: include dropped due to missing attribute: \
+                 include::{a}.adoc[]",
+            ),
+            (
+                ":attribute-missing: warn\n\ninclude::{a}.adoc[opts=optional]\n",
+                "INFO: <stdin>: line 3: optional include dropped due to missing attribute: \
+                 include::{a}.adoc[opts=optional]",
+            ),
+            (
+                "include::a.adoc[opts=optional]\n",
+                "INFO: <stdin>: line 1: optional include dropped because include file not found: \
+                 a.adoc",
             ),
         ],
     );
@@ -1039,10 +1078,6 @@ fn messages_that_adoc_does_not_have() {
 
 Asciidoctor has some messages that `adoc` never prints:
 
-* `unknown name for block macro: <x>`, at the `DEBUG` level. In `adoc`, such a macro
-stays text without a message.
-* `optional include dropped because include file not found: <file>`, at the `INFO` level.
-`adoc` drops an include with `opts=optional` without a message.
 * `could not retrieve image data from URI: <uri>`. With `data-uri`, `adoc` links to an
 image on the web, whether or not `allow-uri-read` is set.
 * Messages about the parts of a book and about man pages, since `adoc` only converts
@@ -1053,10 +1088,8 @@ out of an article, with an error.
 
     let dir = Scratch::new("docs-absent");
     for (args, source) in [
-        (&[][..], "nope::a[]\n"),
-        (&[], "include::nope.adoc[opts=optional]\n"),
         (
-            &["-a", "data-uri", "-a", "allow-uri-read"],
+            &["-a", "data-uri", "-a", "allow-uri-read"][..],
             "image::https://example.com/a.png[]\n",
         ),
         (&[], "[partintro]\nAn introduction.\n"),

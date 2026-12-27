@@ -43,7 +43,7 @@
 
 use std::path::PathBuf;
 
-use asciidoc_parser::warnings::WarningKind;
+use asciidoc_parser::warnings::{WarningKind, WarningSeverity};
 
 use crate::{
     convert, convert_with, load_with,
@@ -1505,13 +1505,22 @@ mod preprocessor_reader {
             );
 
             // An optional include whose target is unresolved (missing
-            // attribute) is dropped silently; only the trailing
-            // content remains.
-            let html = convert_safe_with_fixtures(
-                "include::fixtures/{no-such-file}[opts=optional]\n\ntrailing content",
-            );
+            // attribute) is dropped with an info message; only the
+            // trailing content remains.
+            let src = "include::fixtures/{no-such-file}[opts=optional]\n\ntrailing content";
+            let html = convert_safe_with_fixtures(src);
             assert!(html.contains("trailing content"), "{html}");
             assert!(!html.contains("Unresolved directive"), "{html}");
+
+            let warnings = fixture_warnings(src);
+            assert!(
+                matches!(
+                    &warnings[..],
+                    [(kind @ WarningKind::OptionalIncludeFileNotFound { .. }, 1)]
+                        if kind.severity() == WarningSeverity::Info
+                ),
+                "{warnings:?}"
+            );
         }
 
         #[test]
@@ -1540,11 +1549,20 @@ mod preprocessor_reader {
 "#
             );
 
-            let html = convert_safe_with_fixtures(
-                "include::fixtures/no-such-file.adoc[opts=optional]\n\ntrailing content",
-            );
+            let src = "include::fixtures/no-such-file.adoc[opts=optional]\n\ntrailing content";
+            let html = convert_safe_with_fixtures(src);
             assert!(html.contains("trailing content"), "{html}");
             assert!(!html.contains("Unresolved directive"), "{html}");
+
+            let warnings = fixture_warnings(src);
+            assert!(
+                matches!(
+                    &warnings[..],
+                    [(kind @ WarningKind::OptionalIncludeFileNotFound { .. }, 1)]
+                        if kind.severity() == WarningSeverity::Info
+                ),
+                "{warnings:?}"
+            );
         }
 
         #[test]

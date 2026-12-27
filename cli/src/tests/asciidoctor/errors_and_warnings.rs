@@ -166,15 +166,25 @@ The block will be rendered as though the custom style is not present.
     );
 }
 
-non_normative!(
-    r#"
+#[test]
+fn unknown_block_macro() {
+    verifies!(
+        r#"
 |unknown name for block macro: <x>
 |The processor could not find an extension registered for the block macro named <x>.
 It's not required to register an extension for a custom block macro, so this message is merely informational.
 If the extension is not registered, the processor will leave the block macro unprocessed (treat it as paragraph text).
 
 "#
-);
+    );
+
+    let dir = Scratch::new("ref-block-macro");
+    dir.assert_message(
+        &[],
+        "nope::a[]\n",
+        "DEBUG: <stdin>: line 1: unknown name for block macro: nope",
+    );
+}
 
 #[test]
 fn unknown_paragraph_style() {

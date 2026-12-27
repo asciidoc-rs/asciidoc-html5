@@ -351,6 +351,10 @@ fn attribute_missing_mode_sets_the_level() {
         ":attribute-missing: warn\n\ninclude::{nope}.adoc[]\n",
         "WARNING",
     );
+    assert_level(
+        ":attribute-missing: drop-line\n\ninclude::{nope}.adoc[]\n",
+        "INFO",
+    );
 }
 
 // A document's assignment to an attribute it cannot change is dropped without a
