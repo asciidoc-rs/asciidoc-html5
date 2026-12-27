@@ -299,6 +299,29 @@ fn byline_author_names(header: &Header<'_>) -> Vec<String> {
         .collect()
 }
 
+/// The name of the document's one author, as HTML ready for the byline, if an
+/// `:author:` entry in the header can have decided it.
+///
+/// The `authors` attribute then has the same name, with one exception: if the
+/// caller locks `author` and the entry holds an email, the parser takes
+/// `authors` from the entry, though the caller's value wins (asciidoc-parser
+/// #1866).
+fn author_entry_name(header: &Header<'_>) -> Option<String> {
+    let [author] = header.authors() else {
+        return None;
+    };
+
+    let has_entry = header
+        .attributes()
+        .any(|attr| attr.name().data().eq_ignore_ascii_case("author"));
+
+    if author.name().is_empty() || header.author_line().is_some() || !has_entry {
+        return None;
+    }
+
+    byline_author_names(header).pop()
+}
+
 /// Runs the replacements step on the names of authors, as Asciidoctor does with
 /// its `sub_replacements` helper, so e.g. `O'Brien` becomes `O&#8217;Brien` and
 /// `(C)` becomes `&#169;`.
@@ -1925,7 +1948,10 @@ impl<'a> Renderer<'a> {
             // from markup the author meant to be live, such as a `pass:[…]`
             // macro. As with the values above, `escape_quote` then covers the
             // one character that is still literal.
-            let authors = author_replacements(&authors);
+            let authors = match author_entry_name(document.header()) {
+                Some(name) if !authors.is_empty() => name,
+                _ => author_replacements(&authors),
+            };
             let authors = escape_quote(&strip_tags(&authors));
             self.line(&format!("<meta name=\"author\" content=\"{authors}\">"));
         }
@@ -7772,6 +7798,22 @@ mod tests {
                 }
                 None => assert!(!html.contains("class=\"details\""), "{header}: {html}"),
             }
+        }
+    }
+
+    #[test]
+    fn author_from_the_caller_outranks_an_entry_with_an_email() {
+        // The meta tag is the output of Asciidoctor 2.0.26.
+        for (author, expected) in [("X Y", "X Y"), ("X O'Neil", "X O&#8217;Neil")] {
+            let html = crate::convert_with(
+                "= Doc\n:author: Jane <j@example.org>\n\nBody.",
+                &crate::Options::new()
+                    .standalone(true)
+                    .attribute("author", author),
+            );
+
+            let expected = format!("<meta name=\"author\" content=\"{expected}\">\n");
+            assert!(html.contains(&expected), "{author}: {html}");
         }
     }
 
