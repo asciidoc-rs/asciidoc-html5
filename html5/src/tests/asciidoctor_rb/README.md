@@ -165,5 +165,5 @@ test:
 ## Dependencies
 
 `scraper` is a **`[dev-dependencies]`** entry (test-only); it never enters the
-shipped library. It is pinned to `0.23`, whose tree builds on the workspace MSRV
-(Rust 1.88).
+shipped library. Its dependency tree builds on the workspace MSRV (Rust
+1.97).
