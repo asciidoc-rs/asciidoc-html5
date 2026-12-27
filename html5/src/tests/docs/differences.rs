@@ -116,6 +116,11 @@ makes it a thematic break.
 * A footnote in a section title does not add its number to the id of the section,
 and every footnote has its own number. Asciidoctor can give two footnotes the same
 number and id.
+* A cross reference in a section title to a later section always shows the title of
+that section. Asciidoctor shows its id in brackets if the id of the section with the
+reference is generated from the title.
+* A column width of 0 in `cols` counts as 1, so that `cols="0,1"` makes two columns of
+the same width. Asciidoctor gives the first one no width.
 * An empty `table-caption` or `appendix-caption` turns the numbered label off, like
 an unset one. Asciidoctor drops the word but keeps the number.
 * A block with the style `partintro` is in the output. Asciidoctor leaves it out of a
@@ -130,6 +135,22 @@ include depth stops it.
     );
 
     assert_css(&convert("a\n\n  ---"), ".literalblock pre", 1);
+
+    let html = convert("== See <<b>>\n\n[#b]\n== Later");
+    assert!(
+        html.contains("<h2 id=\"_see_b\">See <a href=\"#b\">Later</a></h2>"),
+        "{html}"
+    );
+
+    // With an id of its own, the section looks the same in Asciidoctor.
+    let html = convert("[#a]\n== See <<b>>\n\n[#b]\n== Later");
+    assert!(
+        html.contains("<h2 id=\"a\">See <a href=\"#b\">Later</a></h2>"),
+        "{html}"
+    );
+
+    let html = convert("[cols=\"0,1\"]\n|===\n|a |b\n|===");
+    assert_eq!(html.matches("<col style=\"width: 50%;\">").count(), 2);
 
     assert!(convert("[partintro]\na").contains("<p>a</p>"));
 
@@ -515,6 +536,7 @@ without one, so that `\{stem}` gives `asciimath`. In Asciidoctor they are empty.
 * With `copycss`, a `stylesdir` that a document sets with a `&`, `<` or `>` in it
 names the directory of the copied stylesheet as it is, so that the link works.
 Asciidoctor writes `+&amp;+` into the name of the directory.
+
 "#
     );
 
@@ -566,3 +588,12 @@ Asciidoctor writes `+&amp;+` into the name of the directory.
     assert!(html.contains("href=\"a&amp;b/asciidoctor.css\""));
     assert_eq!(paths.0, [Path::new("a&b/asciidoctor.css")]);
 }
+
+non_normative!(
+    r#"
+== The command line
+
+The xref:cli:options.adoc#differences[differences between the `adoc` and `asciidoctor`
+commands] are on the page about the CLI options.
+"#
+);

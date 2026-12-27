@@ -31,7 +31,8 @@ JavaScript. See xref:install.adoc[].
 
 * All blocks and inline markup of an AsciiDoc article are supported: sections, lists,
 tables, admonitions, source blocks, images, video, footnotes, a table of contents
-and so on.
+and so on. The exceptions are a few older forms, listed under
+<<out-of-scope,Out of scope>>.
 * A page is styled with Asciidoctor's default stylesheet. You can
 xref:generate-html:custom-stylesheet.adoc[use your own], and
 xref:generate-html:stylesheet-modes.adoc[embed or link it].
@@ -68,6 +69,7 @@ The xref:safe-modes.adoc[safe modes] limit the files that a document can read an
 write. Neither the library nor the command reads over the network. The HTML is not
 sanitized, so do that yourself if you do not trust the document.
 
+[#out-of-scope]
 == Out of scope
 
 "#
@@ -104,6 +106,14 @@ article, and the `adoc` command gives a warning.
 non_normative!(
     r#"
 * Reading a file from a web address, such as an include or an image to embed.
+* Two-line titles, which have a row of characters such as `=` or `-` below the text.
+Such a row can start a block instead, so write `== Title`.
+* The `compat-mode` attribute, which turns on the older markup of AsciiDoc.py. It has
+no effect.
+* Setting an attribute within text, as in `+{set:name:value}+`. It stays source text.
+This includes `+{set:cellbgcolor:red}+`, which colors a table cell.
+* The short form of a menu, `"File > Save"`. It stays source text, so use the `menu:`
+macro.
 
 The places where the output deliberately differs are in
 xref:differences.adoc[Differences from Asciidoctor].

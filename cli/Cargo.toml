@@ -3,6 +3,9 @@ authors.workspace = true
 categories = ["command-line-utilities", "text-processing"]
 description = "Command-line AsciiDoc to HTML5 converter (the `adoc` command)"
 edition.workspace = true
+# Nobody needs the tests to install the command, so leave them out of the
+# download. The published crate therefore can't run its own tests.
+exclude = ["src/tests/**", "tests/**"]
 homepage.workspace = true
 keywords = ["asciidoc", "html5", "cli", "converter"]
 license.workspace = true

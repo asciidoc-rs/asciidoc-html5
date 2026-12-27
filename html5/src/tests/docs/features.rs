@@ -47,7 +47,8 @@ fn ready_to_publish() {
         r#"
 * All blocks and inline markup of an AsciiDoc article are supported: sections, lists,
 tables, admonitions, source blocks, images, video, footnotes, a table of contents
-and so on.
+and so on. The exceptions are a few older forms, listed under
+<<out-of-scope,Out of scope>>.
 * A page is styled with Asciidoctor's default stylesheet. You can
 xref:generate-html:custom-stylesheet.adoc[use your own], and
 xref:generate-html:stylesheet-modes.adoc[embed or link it].
@@ -223,6 +224,7 @@ sanitized, so do that yourself if you do not trust the document.
 
 non_normative!(
     r#"
+[#out-of-scope]
 == Out of scope
 
 These features of Asciidoctor are not supported:
@@ -240,6 +242,14 @@ fn out_of_scope() {
 article, and the `adoc` command gives a warning.
 * Extensions, custom converters and converter templates.
 * Reading a file from a web address, such as an include or an image to embed.
+* Two-line titles, which have a row of characters such as `=` or `-` below the text.
+Such a row can start a block instead, so write `== Title`.
+* The `compat-mode` attribute, which turns on the older markup of AsciiDoc.py. It has
+no effect.
+* Setting an attribute within text, as in `+{set:name:value}+`. It stays source text.
+This includes `+{set:cellbgcolor:red}+`, which colors a table cell.
+* The short form of a menu, `"File > Save"`. It stays source text, so use the `menu:`
+macro.
 
 "#
     );
@@ -255,6 +265,30 @@ article, and the `adoc` command gives a warning.
     let options = page().standalone(false).set_attribute("allow-uri-read");
     let html = convert_with("include::https://example.com/a.adoc[]", &options);
     assert!(html.contains("Unresolved directive"), "{html}");
+
+    // The row below the text starts a block if it is long enough to delimit
+    // one.
+    let html = convert("Doc\n===\n\na");
+    assert!(html.contains("<p>Doc\n===</p>"), "{html}");
+    for (row, block) in [("=====", ".exampleblock"), ("-----", ".listingblock")] {
+        let html = convert(&format!("Title\n{row}\n\na\n{row}"));
+        assert_css(&html, "h1, h2", 0);
+        assert_css(&html, block, 1);
+    }
+    assert_css(&convert("== Title\n\na"), "h2", 1);
+
+    // The older markup makes single quotes emphasis, and plus signs monospace.
+    let html = convert(":compat-mode:\n\n'a' +b+");
+    assert!(html.contains("<p>'a' b</p>"), "{html}");
+
+    let html = convert("a {set:name:value}b {name}\n\n|===\n|{set:cellbgcolor:red}c\n|===");
+    assert!(html.contains("<p>a {set:name:value}b {name}</p>"), "{html}");
+    assert!(html.contains(">{set:cellbgcolor:red}c</p>"), "{html}");
+    assert!(!html.contains("background-color"), "{html}");
+
+    let html = convert(":experimental:\n\n\"File > Save\"\n\nmenu:File[Save]");
+    assert!(html.contains("<p>\"File &gt; Save\"</p>"), "{html}");
+    assert_css(&html, ".menuseq", 1);
 }
 
 non_normative!(
