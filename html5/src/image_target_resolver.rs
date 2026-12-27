@@ -147,9 +147,9 @@ pub(crate) struct ImageTargetRenderer<'a> {
 /// that a document contains.
 const PLACEHOLDER: &str = "x-image-target:\u{E000}";
 
-/// A document with one inline image.
+/// A document with one inline image, between other content.
 static PLAIN_IMAGE: LazyLock<asciidoc_parser::Document> =
-    LazyLock::new(|| Parser::default().parse("image:plain.png[]"));
+    LazyLock::new(|| Parser::default().parse("An image:plain.png[] image.\n\n'''"));
 
 /// Returns a copy of `image` with another target.
 ///
@@ -157,18 +157,17 @@ static PLAIN_IMAGE: LazyLock<asciidoc_parser::Document> =
 /// passthrough. That would be wrong for the new target, and it can't be reset,
 /// so the copy is made from an image that has no such parts.
 fn with_target<'a>(image: &Image<'a>, target: String) -> Image<'a> {
-    let plain = PLAIN_IMAGE.child_blocks().find_map(|block| match block {
-        Block::Simple(paragraph) => match paragraph.content().inlines() {
-            [InlineNode::Image(plain)] => Some(plain.as_ref().clone()),
-            _ => None,
-        },
-        _ => None,
-    });
+    let mut copy = image.clone();
+    for block in PLAIN_IMAGE.child_blocks() {
+        if let Block::Simple(paragraph) = block {
+            for node in paragraph.content().inlines() {
+                if let InlineNode::Image(plain) = node {
+                    copy = plain.as_ref().clone();
+                }
+            }
+        }
+    }
 
-    let mut copy: Image<'a> = match plain {
-        Some(plain) => plain,
-        None => image.clone(),
-    };
     copy.is_icon = image.is_icon;
     copy.target = target.into();
     copy.alt.clone_from(&image.alt);
@@ -354,12 +353,18 @@ impl InlineRenderer for ImageTargetRenderer<'_> {
 
 #[cfg(test)]
 mod tests {
-    use asciidoc_parser::parser::{
-        CatalogResolver, HtmlInlineRenderer, ImageContext, ImageFileHandler, SvgContext,
-        SvgFileHandler,
+    use std::sync::Arc;
+
+    use asciidoc_parser::{
+        inlines::Image,
+        parser::{
+            CatalogResolver, HtmlInlineRenderer, ImageContext, ImageFileHandler, InlineRenderer,
+            RenderContext, SvgContext, SvgFileHandler,
+        },
+        Parser,
     };
 
-    use super::ImageTargetResolver;
+    use super::{ImageTargetRenderer, ImageTargetResolver};
     use crate::{convert_document, convert_with, load_deferred_with, Options, SafeMode};
 
     /// Knows any target with a `:` and takes what is after the last one as the
@@ -412,6 +417,26 @@ mod tests {
                 &format!(":imagesdir: img\n\nimage{colons}my_pic.png[]"),
                 &options(),
                 r#"<img src="img/my_pic.png" alt="my pic">"#,
+            );
+        }
+    }
+
+    #[derive(Debug)]
+    struct UrlOnly;
+
+    impl ImageTargetResolver for UrlOnly {
+        fn resolve_image_target(&self, target: &str) -> Option<String> {
+            Some(format!("/{target}"))
+        }
+    }
+
+    #[test]
+    fn the_default_alt_text_is_optional() {
+        for colons in ["::", ":"] {
+            check(
+                &format!("image{colons}my_pic.png[]"),
+                &Options::new().image_target_resolver(UrlOnly),
+                r#"<img src="/my_pic.png" alt="my pic">"#,
             );
         }
     }
@@ -609,11 +634,45 @@ mod tests {
     #[test]
     fn leaves_other_inline_content_alone() {
         let source = ":experimental:\n:icons: font\n:stem:\n\n\
-                      [[a]]*b* _i_ (C) stem:[x] icon:heart[] kbd:[A] https://example.org[l] <<a>> \
+                      [[a]]*b* _i_ (C) stem:[x] icon:heart[] kbd:[A] https://example.org[l] <<a>> link:x[<<a>>] \
                       ((term)) x +\ny footnote:[n] < & image:p.png[]\n\n----\nx <1>\n----\n<1> c\n";
         assert_eq!(
             convert_with(source, &options()),
             convert_with(source, &Options::new())
         );
+    }
+
+    /// Writes its own URIs, and shows those that a wrapper of it gives.
+    #[derive(Debug)]
+    struct OwnUris;
+
+    impl InlineRenderer for OwnUris {
+        fn image_uri(
+            &self,
+            target_image_path: &str,
+            _asset_dir_key: Option<&str>,
+            _context: &RenderContext,
+        ) -> String {
+            format!("own:{target_image_path}")
+        }
+
+        fn render_image(&self, image: &Image<'_>, context: &RenderContext, dest: &mut String) {
+            let wrapper = ImageTargetRenderer {
+                resolver: Arc::new(Catalog),
+                inner: &OwnUris,
+            };
+            dest.push_str(&wrapper.image_uri(&image.target, None, context));
+            dest.push(' ');
+            dest.push_str(&wrapper.icon_uri(&image.target, &image.attrs, context));
+        }
+    }
+
+    #[test]
+    fn leaves_uris_to_the_inner_renderer() {
+        let parsed = Parser::default()
+            .with_inline_renderer(OwnUris)
+            .parse("image:tip[]");
+        let html = convert_document(&parsed.into());
+        assert!(html.contains("<p>own:tip own:tip.png</p>"), "{html}");
     }
 }
