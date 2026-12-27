@@ -41,15 +41,16 @@ non_normative!(
 = Map the Source Location of Blocks
 :navtitle: Source Locations
 :description: How to read the source line, column, and file of a block from a loaded document, the asciidoc-parser counterpart to Asciidoctor's sourcemap.
+:url-api: https://docs.rs/asciidoc-html5/latest/asciidoc_html5
 
 Every block in a document loaded by `asciidoc-html5` carries its source location.
 Where Asciidoctor tracks block locations only when you enable its sourcemap,
 https://crates.io/crates/asciidoc-parser[`asciidoc-parser`] records the location
 of every block as it parses, so the information is always available -- there is
 no flag to turn on. The location lives on the block's
-https://docs.rs/asciidoc-parser/latest/asciidoc_parser/span/struct.Span.html[`Span`],
+https://docs.rs/asciidoc-parser/latest/asciidoc_parser/struct.Span.html[`Span`],
 which you reach through the
-https://docs.rs/asciidoc-parser/latest/asciidoc_parser/span/trait.HasSpan.html[`HasSpan`]
+https://docs.rs/asciidoc-parser/latest/asciidoc_parser/trait.HasSpan.html[`HasSpan`]
 trait.
 
 [NOTE]
@@ -61,7 +62,7 @@ behavior is guaranteed.
 
 == What a source location provides
 
-`HasSpan::span` returns a `Span` marking where the block begins. From it you can
+https://docs.rs/asciidoc-parser/latest/asciidoc_parser/trait.HasSpan.html#tymethod.span[`HasSpan::span`] returns a `Span` marking where the block begins. From it you can
 read:
 
 `line()`:: the 1-based line number where the block starts.
@@ -161,7 +162,7 @@ fn translate_a_location_through_includes() {
 When a document pulls in other files with `include::`, the line a block reports is
 its line in the preprocessed source -- the single stream the parser sees after
 includes are spliced in. To recover the original file and line, pass that line to
-https://docs.rs/asciidoc-parser/latest/asciidoc_parser/parser/struct.SourceMap.html[`Document::source_map`]
+{url-api}/struct.Document.html#method.source_map[`Document::source_map`]
 and call `original_file_and_line`. It returns a
 https://docs.rs/asciidoc-parser/latest/asciidoc_parser/parser/struct.SourceLine.html[`SourceLine`],
 whose `file` field is the include's path (or, for the top-level input, the base
@@ -170,7 +171,7 @@ For a source string, the top-level input is named `<stdin>` if the string
 contains `include::`, and is `None` otherwise.
 
 Include resolution runs only outside the most restrictive safe modes, so load the
-file under `SafeMode::Safe` (the counterpart to Asciidoctor's `safe: :safe`):
+file under {url-api}/enum.SafeMode.html#variant.Safe[`SafeMode::Safe`] (the counterpart to Asciidoctor's `safe: :safe`):
 
 [,rust]
 ----
@@ -243,13 +244,15 @@ fn emits_source_locations_in_rendered_html() {
         r##"
 == Emit source locations in the rendered HTML
 
-Reading a block's span from the parsed `Document` is one way to map a rendered
+Reading a block's span from the parsed
+{url-api}/struct.Document.html[`Document`] is one way to map a rendered
 block back to its source; another is to have the *rendered HTML itself* carry
 the location, so a tool working from the HTML alone -- without walking the
-parse tree -- can still make the connection. `Options::source_locations(true)`
+parse tree -- can still make the connection.
+{url-api}/struct.Options.html#method.source_locations[`Options::source_locations(true)`]
 turns this on: every block's outermost container element gains a
 `data-source-line="<n>"` attribute naming the same preprocessed-source line
-`Span::line` reports elsewhere on this page. It defaults to off, so it never
+https://docs.rs/asciidoc-parser/latest/asciidoc_parser/struct.Span.html#method.line[`Span::line`] reports elsewhere on this page. It defaults to off, so it never
 affects output parity with Asciidoctor, whose own converters have no such
 attribute.
 
