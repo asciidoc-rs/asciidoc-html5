@@ -1523,6 +1523,32 @@ mod tests {
             }
         }
 
+        // A cross reference to a file that a nested include brings in links
+        // within the page. The path is the one relative to the document, so a
+        // file of the same name in another directory is still another page.
+        #[test]
+        fn a_reference_to_a_nested_include_links_within_the_page() {
+            let main = project("nested-xref");
+            let sub = main.parent().expect("document dir").join("sub");
+
+            fs::write(
+                &main,
+                "include::sub/outer.adoc[]\n\n<<sub/inner.adoc#sec,nested>> <<inner.adoc#sec,other>>\n",
+            )
+            .expect("rewrite main");
+            fs::create_dir_all(&sub).expect("create sub dir");
+            fs::write(sub.join("outer.adoc"), "include::inner.adoc[]\n").expect("write outer");
+            fs::write(sub.join("inner.adoc"), "[[sec]]inner\n").expect("write inner");
+
+            let html = convert_file_with(&main, &Options::new().safe_mode(SafeMode::Safe)).unwrap();
+            assert!(
+                html.contains(
+                    r##"<p><a href="#sec">nested</a> <a href="inner.html#sec">other</a></p>"##
+                ),
+                "{html}"
+            );
+        }
+
         // Under `unsafe` there is no jail, so an include that climbs out of the
         // base directory is read.
         #[test]

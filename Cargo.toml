@@ -13,5 +13,5 @@ rust-version = "1.97.0"
 version = "0.6.0"
 
 [workspace.dependencies]
-asciidoc-parser = "0.37.1"
+asciidoc-parser = "0.37.2"
 scraper = "0.29"
