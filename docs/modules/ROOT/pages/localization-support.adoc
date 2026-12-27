@@ -1,0 +1,148 @@
+= Localization Support
+:navtitle: Localization Support
+:description: How to write a document in another language and translate the built-in labels.
+
+A document can be in any language, as long as the file is encoded in UTF-8. The
+labels that `asciidoc-html5` adds to the page, such as "`Table of Contents`", are in
+English. This page shows how to translate them.
+
+[NOTE]
+====
+The prose on this page is non-normative documentation. The attributes and the
+example it shows are normative: they are verified against the implementation, so
+the documented behavior is guaranteed.
+====
+
+== Set the language
+
+Set `lang` in the document header to a language code. It becomes the `lang` attribute
+of the `<html>` element, which tells browsers and screen readers what the language is:
+
+[,asciidoc]
+----
+= Handbuch
+:lang: de
+----
+
+It does not translate the labels.
+
+== Translate the labels
+
+Each label is the value of an attribute. Set the ones you need in the document
+header, with `-a` or with the API:
+
+[,asciidoc]
+----
+= Handbuch
+:lang: de
+:toc:
+:toc-title: Inhalt
+:note-caption: Hinweis
+
+== Start
+
+NOTE: Bitte lesen.
+----
+
+These attributes have an effect:
+
+[cols="2,2,3"]
+|===
+|Attribute |Default value |Where it is used
+
+|`appendix-caption`
+|Appendix
+|In front of the title of an appendix
+
+|`appendix-refsig`
+|Appendix
+|In a cross reference to an appendix
+
+|`caution-caption`
+|Caution
+|Admonition
+
+|`example-caption`
+|Example
+|In front of the title of an example block
+
+|`figure-caption`
+|Figure
+|In front of the title of an image
+
+|`important-caption`
+|Important
+|Admonition
+
+|`last-update-label`
+|Last updated
+|Footer of the page
+
+|`listing-caption`
+|_not set_
+|In front of the title of a listing block, if set
+
+|`note-caption`
+|Note
+|Admonition
+
+|`section-refsig`
+|Section
+|In a cross reference to a numbered section
+
+|`table-caption`
+|Table
+|In front of the title of a table
+
+|`tip-caption`
+|Tip
+|Admonition
+
+|`toc-title`
+|Table of Contents
+|Above the table of contents
+
+|`untitled-label`
+|Untitled
+|Title of a page without a title or a section
+
+|`version-label`
+|Version
+|In front of the revision number, in the header and the footer
+
+|`warning-caption`
+|Warning
+|Admonition
+|===
+
+The `appendix-refsig` and `section-refsig` attributes only have an effect if
+`xrefstyle` is `full` or `short`.
+
+== Use the translations of Asciidoctor
+
+Asciidoctor has
+https://github.com/asciidoctor/asciidoctor/tree/v2.0.26/data/locale[translations]
+of these labels into many languages, with one file for each. To use Spanish, for
+example:
+
+. Save `attributes-es.adoc` in the directory `locale`, next to your document.
+. Set `lang` and include the file in the document header:
++
+[,asciidoc]
+----
+= Manual
+:lang: es
+\include::locale/attributes-es.adoc[]
+----
+
+With the API, choose a xref:safe-modes.adoc[safe mode] other than `secure`, which
+does not include files.
+
+== Known limitations
+
+* The attributes for books and man pages have no effect, since only articles are
+supported: `chapter-signifier`, `chapter-refsig`, `part-signifier`, `part-refsig`,
+`preface-title` and `manname-title`.
+* The default stylesheet is made for text that runs from left to right.
+* Dates and times always look like `2019-01-04 19:26:06 -0600`.
+* The xref:errors-and-warnings.adoc[messages] of `adoc` are always in English.
