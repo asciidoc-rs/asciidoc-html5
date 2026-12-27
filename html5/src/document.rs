@@ -6,6 +6,7 @@ use asciidoc_parser::parser::{InlineRenderer, ReferenceResolver, ReferenceWarnin
 
 use crate::{
     attributes::HeaderState,
+    image_target_resolver::ImageTargetRenderer,
     render_warning::{RenderWarning, WarningLog},
     Options,
 };
@@ -82,12 +83,27 @@ impl Document {
     /// This may be repeated, for example to render the document for more than
     /// one target. See
     /// [`asciidoc_parser::Document::resolve_references`].
+    ///
+    /// If the document was loaded with an
+    /// [`Options::image_target_resolver`](crate::Options::image_target_resolver),
+    /// `renderer` need not know about it. For an image that the resolver knows,
+    /// `renderer` is given a stand-in for the target, which is replaced by the
+    /// URL in what it writes.
     pub fn resolve_references(
         &mut self,
         resolver: &dyn ReferenceResolver,
         renderer: &dyn InlineRenderer,
     ) -> Vec<ReferenceWarning> {
-        self.parsed.resolve_references(resolver, renderer)
+        match self.options.image_targets() {
+            Some(image_targets) => {
+                let renderer = ImageTargetRenderer {
+                    resolver: image_targets.clone(),
+                    inner: renderer,
+                };
+                self.parsed.resolve_references(resolver, &renderer)
+            }
+            None => self.parsed.resolve_references(resolver, renderer),
+        }
     }
 
     /// The problems found in the files that loading the document has read.

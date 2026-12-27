@@ -24,8 +24,8 @@ use std::{
 use asciidoc_parser::{
     document::InterpretedValue,
     parser::{
-        DocinfoContext, DocinfoFileHandler, ImageFileHandler, IncludeFileHandler,
-        IntrinsicAttributeOptions, ModificationContext, SvgFileHandler,
+        DocinfoContext, DocinfoFileHandler, HtmlInlineRenderer, ImageFileHandler,
+        IncludeFileHandler, IntrinsicAttributeOptions, ModificationContext, SvgFileHandler,
     },
     Document, Parser, ReferenceTime, SafeMode,
 };
@@ -35,6 +35,7 @@ use crate::{
     docinfo_handler::FsDocinfoFileHandler,
     file_reader::FileReader,
     image_file_handler::FsImageFileHandler,
+    image_target_resolver::{ImageTargetRenderer, ImageTargetResolver},
     include_handler::{normalize, FsIncludeFileHandler},
     render_warning::{RenderWarning, RenderWarningHandler, WarningLog},
     svg_file_handler::FsSvgFileHandler,
@@ -55,6 +56,9 @@ pub(crate) const STANDALONE_ATTRIBUTES: [&str; 4] =
 /// with a default, where Asciidoctor keeps it empty. An explicit empty string
 /// avoids the replacement.
 const EMPTY_WHEN_SET: [&str; 5] = ["asset-uri-scheme", "docinfo", "icons", "lang", "stem"];
+
+/// The renderer that the parser uses unless it is given another.
+static HTML_INLINE_RENDERER: HtmlInlineRenderer = HtmlInlineRenderer::new();
 
 /// The date and time attributes that derive from other attributes.
 const COMPUTED_DATETIME_ATTRIBUTES: [&str; 4] =
@@ -274,6 +278,10 @@ pub struct Options {
     /// inline images to the filesystem handler (or leaves them linked, absent a
     /// base directory). See [`image_file_handler`](Self::image_file_handler).
     image_file_handler: Option<Arc<dyn ImageFileHandler>>,
+
+    /// Maps image targets to URLs. `None` resolves them against `imagesdir`.
+    /// See [`image_target_resolver`](Self::image_target_resolver).
+    image_target_resolver: Option<Arc<dyn ImageTargetResolver>>,
 
     /// Called with each problem found while rendering. `None` discards them.
     /// See [`render_warning_handler`](Self::render_warning_handler).
@@ -775,6 +783,39 @@ impl Options {
         let handler: Arc<dyn ImageFileHandler> = Arc::new(handler);
         self.image_file_handler = Some(handler);
         self
+    }
+
+    /// Supplies an [`ImageTargetResolver`], which maps the targets of images to
+    /// the URLs to write for them. By default a target is resolved against the
+    /// `imagesdir` attribute, as in Asciidoctor.
+    ///
+    /// A caller such as an Antora-style generator can use this to resolve
+    /// resource IDs (`image::api:pic.png[]`) through a content catalog.
+    ///
+    /// The resolver is asked for block images (`image::…[]`) and inline images
+    /// (`image:…[]`), in every safe mode, and also when
+    /// [`Document::resolve_references`](crate::Document::resolve_references)
+    /// renders an inline image again. An image that it gives a URL for is
+    /// linked, even if the `data-uri` attribute is set.
+    ///
+    /// It is not asked for icons, video, audio, the `poster` of a video or the
+    /// `fallback` of an interactive SVG. Nor is it asked for the URL of an SVG
+    /// whose contents are embedded (`opts=inline`, below
+    /// [`SafeMode::Secure`]), because none is written. For an inline image, the
+    /// [`svg_file_handler`](Self::svg_file_handler) gets the original target.
+    ///
+    /// This applies when the document is loaded. It can't be changed for one
+    /// render with [`convert_document_with`](crate::convert_document_with).
+    pub fn image_target_resolver<R: ImageTargetResolver + 'static>(mut self, resolver: R) -> Self {
+        let resolver: Arc<dyn ImageTargetResolver> = Arc::new(resolver);
+        self.image_target_resolver = Some(resolver);
+        self
+    }
+
+    /// The resolver given to
+    /// [`image_target_resolver`](Self::image_target_resolver).
+    pub(crate) fn image_targets(&self) -> Option<&Arc<dyn ImageTargetResolver>> {
+        self.image_target_resolver.as_ref()
     }
 
     /// Supplies a function to call with each problem found while rendering,
@@ -1305,6 +1346,13 @@ impl Options {
         };
         if let Some(handler) = image_file_handler {
             parser = parser.with_image_file_handler(handler);
+        }
+
+        if let Some(resolver) = &self.image_target_resolver {
+            parser = parser.with_inline_renderer(ImageTargetRenderer {
+                resolver: resolver.clone(),
+                inner: &HTML_INLINE_RENDERER,
+            });
         }
 
         // Pin the clock that drives the time-dependent document attributes, if

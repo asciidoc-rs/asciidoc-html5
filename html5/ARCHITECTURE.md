@@ -82,6 +82,11 @@ source ──► Parser::parse ──► Document ──► convert_document ─
   converting the result with `Document::from`) silently drops everything
   `Options::apply` seeds, and has no base directory, so `load_deferred_with` is
   the supported seam.
+- `Options::image_target_resolver` lets such a generator map an image target,
+  such as an Antora resource ID, to a URL. The renderer asks it for block images.
+  `asciidoc-parser` renders inline images, so for those `Options` installs an
+  `InlineRenderer` that wraps the parser's own, and
+  `Document::resolve_references` wraps the renderer that it is given.
 
 ## The walker
 

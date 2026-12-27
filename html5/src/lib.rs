@@ -97,6 +97,7 @@ mod error;
 mod file_reader;
 mod html;
 mod image_file_handler;
+mod image_target_resolver;
 mod include_handler;
 mod options;
 mod outline;
@@ -110,6 +111,7 @@ use attributes::HeaderState;
 pub use document::Document;
 pub use error::Error;
 use file_reader::FileReader;
+pub use image_target_resolver::ImageTargetResolver;
 pub use options::{Doctype, Options};
 pub use outline::OutlineOptions;
 pub use render_warning::{RenderFileKind, RenderWarning};
@@ -261,6 +263,7 @@ fn render(
         stylesheet.as_deref(),
         options.is_standalone(),
         files,
+        options.image_targets().map(AsRef::as_ref),
         options.source_locations_enabled(),
     )
 }
