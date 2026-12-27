@@ -1,6 +1,7 @@
 = The Default Stylesheet
 :navtitle: Default Stylesheet
 :description: How asciidoc-html5 applies Asciidoctor's default stylesheet and how the safe mode and web fonts control it.
+:url-api: https://docs.rs/asciidoc-html5/latest/asciidoc_html5
 
 When you convert a document, `asciidoc-html5` produces a standalone HTML5
 document that carries Asciidoctor's default stylesheet, so the result looks
@@ -65,7 +66,8 @@ Hello.
 
 You can set these attributes from the document header, as shown above, or supply
 them from outside the document -- with `adoc -a webfonts!` on the command line,
-or `Options::unset_attribute("webfonts")` through the xref:api:index.adoc[API]. An
+or {url-api}/struct.Options.html#method.unset_attribute[`Options::unset_attribute("webfonts")`]
+through the xref:api:index.adoc[API]. An
 attribute supplied from outside overrides a document-header assignment of the
 same name by default.
 

@@ -1,6 +1,7 @@
 = Stylesheet Modes
 :navtitle: Stylesheet Modes
 :description: How asciidoc-html5 embeds, links, copies, or disables the stylesheet, and the safe mode and attributes that control each mode.
+:url-api: https://docs.rs/asciidoc-html5/latest/asciidoc_html5
 
 The HTML converter can embed the CSS of the stylesheet directly into the HTML,
 link to the stylesheet file, or disable it entirely. These modes apply whether
@@ -110,9 +111,10 @@ After running this command, _asciidoctor.css_ sits next to _my-document.html_:
 As in Asciidoctor, embedding or linking the stylesheet is the converter's job,
 but copying the file is a separate step. The `asciidoc-html5` library renders
 HTML to a string and never writes files; it reports the stylesheet to copy
-through an `AssetWriter` that the caller (such as `adoc`) drives. Convert with
+through an {url-api}/trait.AssetWriter.html[`AssetWriter`]
+that the caller (such as `adoc`) drives. Convert with
 `convert_file_with_writer` (or `convert_with_writer`) and hand it a
-`DirAssetWriter` rooted at the output directory:
+{url-api}/struct.DirAssetWriter.html[`DirAssetWriter`] rooted at the output directory:
 
 [,rust]
 ----

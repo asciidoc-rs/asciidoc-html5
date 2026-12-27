@@ -43,6 +43,7 @@ non_normative!(
 = Generate an HTML Table of Contents Using the API
 :navtitle: Generate an HTML TOC
 :description: How to generate a standalone HTML table of contents from a document with the asciidoc_html5 Rust API.
+:url-api: https://docs.rs/asciidoc-html5/latest/asciidoc_html5
 
 `asciidoc-html5` can generate the HTML table of contents -- a document's section
 _outline_ -- on its own, apart from rendering the whole document. Give it a
@@ -135,7 +136,8 @@ fn toclevels_limits_the_depth() {
 == Limit the depth
 
 By default the outline reaches as deep as the document's `toclevels` attribute
-allows (two levels). To override that depth, pass `OutlineOptions` to
+allows (two levels). To override that depth, pass
+{url-api}/struct.OutlineOptions.html[`OutlineOptions`] to
 `convert_outline_with`:
 
 [,rust]

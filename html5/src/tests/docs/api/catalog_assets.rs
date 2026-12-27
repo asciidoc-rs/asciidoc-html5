@@ -13,9 +13,11 @@ non_normative!(
 = Catalog Assets
 :navtitle: Catalog Assets
 :description: How to enable and read the document catalog's image, link, and reference entries -- the asciidoc_html5 counterpart to Asciidoctor's catalog_assets option.
+:url-api: https://docs.rs/asciidoc-html5/latest/asciidoc_html5
 
 Every document loaded by `asciidoc_html5` carries a catalog of its referenceable
-elements -- anchors, section headings, and footnotes. `Options::catalog_assets`
+elements -- anchors, section headings, and footnotes.
+{url-api}/struct.Options.html#method.catalog_assets[`Options::catalog_assets`]
 extends that catalog to also record the images and links referenced in the
 document, mirroring Asciidoctor's `:catalog_assets` API option.
 
@@ -79,7 +81,7 @@ non_normative!(
 Unlike Asciidoctor -- whose lazy, Ruby-runtime conversion model only catalogs
 inline images and links once the document is *converted* -- this crate
 substitutes inline macros while *parsing*, so both lists are already populated
-on the `Document` that `load`/`load_with` returns; no separate conversion step
+on the {url-api}/struct.Document.html[`Document`] that `load`/`load_with` returns; no separate conversion step
 is required.
 
 == Why is this opt-in?
@@ -95,7 +97,9 @@ across while processing the document" unless asked to.
 
 == Read cataloged images
 
-Each cataloged image is an `ImageReference`, pairing the macro's `target` with
+Each cataloged image is an
+https://docs.rs/asciidoc-parser/latest/asciidoc_parser/document/struct.ImageReference.html[`ImageReference`],
+pairing the macro's `target` with
 the `imagesdir` attribute value in effect where it was referenced:
 
 "#
@@ -244,9 +248,12 @@ non_normative!(
     r#"
 == Known limitations
 
-Unlike Asciidoctor's documented `:links` catalog, this crate's `Catalog::links`
+Unlike Asciidoctor's documented `:links` catalog, this crate's
+https://docs.rs/asciidoc-parser/latest/asciidoc_parser/document/struct.Catalog.html#method.links[`Catalog::links`]
 does not deduplicate repeated targets: a URL referenced twice appears twice.
-And a `Catalog` entry (`RefEntry`) carries a `ref_type` and `reftext` rather
+And a https://docs.rs/asciidoc-parser/latest/asciidoc_parser/document/struct.Catalog.html[`Catalog`]
+entry (https://docs.rs/asciidoc-parser/latest/asciidoc_parser/document/struct.RefEntry.html[`RefEntry`])
+carries a `ref_type` and `reftext` rather
 than the full converter node Asciidoctor's `catalog[:refs]` exposes, so there
 is no `node.context`/`node.xreftext`-style API to build a `context: id =>
 xreftext` summary line the way Asciidoctor's page shows.

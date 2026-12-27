@@ -30,6 +30,7 @@ non_normative!(
 = Safe Modes
 :navtitle: Safe Modes
 :description: How asciidoc-html5's safe mode controls security-sensitive rendering and whether the default stylesheet is linked or embedded.
+:url-api: https://docs.rs/asciidoc-html5/latest/asciidoc_html5
 
 `asciidoc-html5` models Asciidoctor's _safe mode_: a security level that controls
 how far a document may reach outside itself while it is processed. There are four
@@ -66,7 +67,8 @@ Each mode has a name and a numeric level:
 |===
 
 Set the safe mode xref:cli:set-safe-mode.adoc[from the CLI] with `-S`/`--safe-mode`,
-or xref:api:set-safe-mode.adoc[from the API] with `Options::safe_mode`. The
+or xref:api:set-safe-mode.adoc[from the API] with
+{url-api}/struct.Options.html#method.safe_mode[`Options::safe_mode`]. The
 defaults differ to match Asciidoctor: the API defaults to `secure`, while the
 `adoc` command defaults to `unsafe`.
 
@@ -273,12 +275,14 @@ it is not followed.
 if the caller unsets `linkcss`.
 
 The base directory is the one that contains the document, unless you set another.
-The API has none for a string, unless you set `Options::base_dir`,
-`Options::input_file` or the `docdir` attribute. Without one, a conversion reads no
+The API has none for a string, unless you set
+{url-api}/struct.Options.html#method.base_dir[`Options::base_dir`],
+{url-api}/struct.Options.html#method.input_file[`Options::input_file`] or the `docdir` attribute. Without one, a conversion reads no
 files, whatever the safe mode.
 
 All of this is about the files that `asciidoc-html5` reads itself. If you supply a
-handler, such as `Options::include_file_handler`, it decides what to read for the
+handler, such as
+{url-api}/struct.Options.html#method.include_file_handler[`Options::include_file_handler`], it decides what to read for the
 files that it is asked for. It is not asked for any under `secure`.
 
 The library writes one file at most, and only if you call a `_with_writer` entry
