@@ -116,8 +116,9 @@ makes it a thematic break.
 * A footnote in a section title does not add its number to the id of the section,
 and every footnote has its own number. Asciidoctor can give two footnotes the same
 number and id.
-* A cross reference in a section title to a later section shows the title of that
-section. Asciidoctor shows its id in brackets.
+* A cross reference in a section title to a later section always shows the title of
+that section. Asciidoctor shows its id in brackets if the id of the section with the
+reference is generated from the title.
 * A column width of 0 in `cols` counts as 1, so that `cols="0,1"` makes two columns of
 the same width. Asciidoctor gives the first one no width.
 * An empty `table-caption` or `appendix-caption` turns the numbered label off, like
@@ -138,6 +139,13 @@ include depth stops it.
     let html = convert("== See <<b>>\n\n[#b]\n== Later");
     assert!(
         html.contains("<h2 id=\"_see_b\">See <a href=\"#b\">Later</a></h2>"),
+        "{html}"
+    );
+
+    // With an id of its own, the section looks the same in Asciidoctor.
+    let html = convert("[#a]\n== See <<b>>\n\n[#b]\n== Later");
+    assert!(
+        html.contains("<h2 id=\"a\">See <a href=\"#b\">Later</a></h2>"),
         "{html}"
     );
 
