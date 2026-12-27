@@ -4640,7 +4640,10 @@ impl<'a> Renderer<'a> {
         let src = || {
             let url = self
                 .image_targets
-                .and_then(|resolver| image_target_resolver::resolve_url(resolver, target))
+                .and_then(|resolver| {
+                    let target = image_target_resolver::plain_block_target(media);
+                    image_target_resolver::resolve_url(resolver, &target)
+                })
                 .unwrap_or_else(|| self.image_uri(target, &self.imagesdir()));
             escape_quote(&url)
         };
@@ -4656,14 +4659,20 @@ impl<'a> Renderer<'a> {
         // while `alt_span` stays raw for a `<span class="alt">`
         // (matching Asciidoctor's `encode_attribute_value node.alt` vs.
         // bare `node.alt`).
+        //
         // A caller's resolver can supply another auto-derived alt.
-        let parsed_alt = media.alt().unwrap_or_default();
         let default_alt = self
             .image_targets
             .filter(|_| attrs.positional("alt", 1).is_none())
-            .filter(|_| image_target_resolver::is_derived_alt(parsed_alt, target))
-            .and_then(|resolver| image_target_resolver::default_alt(resolver, target));
-        let alt_span = default_alt.as_deref().unwrap_or(parsed_alt);
+            .filter(|_| !image_target_resolver::has_alt_above(block, media))
+            .and_then(|resolver| {
+                let target = image_target_resolver::plain_block_target(media);
+                image_target_resolver::default_alt(resolver, &target)
+            });
+        let alt_span = default_alt
+            .as_deref()
+            .or_else(|| media.alt())
+            .unwrap_or_default();
         let alt_attr = alt_span.replace('"', "&quot;");
 
         let mut dimensions = String::new();

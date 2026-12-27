@@ -15,7 +15,7 @@ use std::{
 
 use asciidoc_parser::{
     attributes::Attrlist,
-    blocks::{Block, FindBlocks},
+    blocks::{Block, FindBlocks, IsBlock, MediaBlock},
     inlines::{Anchor, Callout, Footnote, Image, IndexTerm, InlineNode, Ref, Stem, Styled, Ui},
     parser::{
         CharacterReplacementType, InlineRenderer, RenderContext, SpecialCharacter, XrefRenderParams,
@@ -84,10 +84,10 @@ pub trait ImageTargetResolver: Debug + Send + Sync {
     }
 }
 
-/// Asks `resolver` for the URL of `target`, which may be escaped, and returns
-/// it with `&`, `<` and `>` escaped.
+/// Asks `resolver` for the URL of `target`, given as plain text, and returns it
+/// with `&`, `<` and `>` escaped.
 pub(crate) fn resolve_url(resolver: &dyn ImageTargetResolver, target: &str) -> Option<String> {
-    let url = resolver.resolve_image_target(&unescape(target))?;
+    let url = resolver.resolve_image_target(target)?;
 
     // A browser ignores these characters too. Without them, a scheme in the URL
     // is always at its start, where the check on `link=self` looks for it.
@@ -95,21 +95,46 @@ pub(crate) fn resolve_url(resolver: &dyn ImageTargetResolver, target: &str) -> O
     Some(escape(url.trim()).replace(' ', "%20"))
 }
 
-/// Asks `resolver` for the default alt text of `target`, which may be escaped,
+/// Asks `resolver` for the default alt text of `target`, given as plain text,
 /// and returns it with `&`, `<` and `>` escaped.
 pub(crate) fn default_alt(resolver: &dyn ImageTargetResolver, target: &str) -> Option<String> {
-    resolver
-        .default_alt(&unescape(target))
-        .map(|alt| escape(&alt))
+    resolver.default_alt(target).map(|alt| escape(&alt))
 }
 
-/// Whether `alt`, the alt text of a block image at `target`, is the one that
-/// the parser derives from the target. It doesn't say so itself, and a style on
-/// the line above the image (`[Tiger]`) can give the alt text too.
-pub(crate) fn is_derived_alt(alt: &str, target: &str) -> bool {
+/// The target of the block image `media` as plain text.
+///
+/// The parser escapes the value of an attribute entry but not the target
+/// itself. So an `&` that the author writes in the target is left alone: an
+/// `&amp;` there is part of the name.
+pub(crate) fn plain_block_target<'a>(media: &'a MediaBlock<'_>) -> Cow<'a, str> {
+    let target = media.resolved_target();
+    if media.target().is_some_and(|raw| raw.data().contains('&')) {
+        Cow::Borrowed(target)
+    } else {
+        unescape(target)
+    }
+}
+
+/// Whether a line above `block`, the image `media`, gives its alt text with its
+/// first positional attribute (`[Tiger]`), which can also hold only shorthand
+/// (`[#id.role]`).
+pub(crate) fn has_alt_above(block: &Block<'_>, media: &MediaBlock<'_>) -> bool {
+    // An alt text that the target would not give must come from the document.
+    let target = media.resolved_target();
     let name = target.rsplit('/').next().unwrap_or(target);
     let stem = name.rsplit_once('.').map_or(name, |(stem, _)| stem);
-    alt == escape(&stem.replace(['-', '_'], " "))
+    if media.alt() != Some(&escape(&stem.replace(['-', '_'], " "))) {
+        return true;
+    }
+
+    // Even one that it would give can come from there. A value with a space in
+    // it is not a style, and has no shorthand.
+    let above = block.attrlist().and_then(|above| above.nth_attribute(1));
+    above.is_some_and(|first| {
+        first.block_style().is_some()
+            || first.value().contains(' ')
+            || !first.value().starts_with(['.', '#', '%'])
+    })
 }
 
 fn escape(text: &str) -> String {
@@ -192,6 +217,7 @@ impl InlineRenderer for ImageTargetRenderer<'_> {
     fn render_image(&self, image: &Image<'_>, context: &RenderContext, dest: &mut String) {
         let resolver = self.resolver.as_ref();
         let target = image.target.as_ref();
+        let plain_target = unescape(target);
         let mut image = Cow::Borrowed(image);
 
         if image
@@ -199,7 +225,7 @@ impl InlineRenderer for ImageTargetRenderer<'_> {
             .named_or_positional_attribute("alt", 1)
             .is_none()
         {
-            if let Some(alt) = default_alt(resolver, target) {
+            if let Some(alt) = default_alt(resolver, &plain_target) {
                 image.to_mut().alt = Some(alt.into());
             }
         }
@@ -207,7 +233,7 @@ impl InlineRenderer for ImageTargetRenderer<'_> {
         let url = if embeds_svg(&image, context) {
             None
         } else {
-            resolve_url(resolver, target)
+            resolve_url(resolver, &plain_target)
         };
         let Some(url) = url else {
             self.inner.render_image(&image, context, dest);
@@ -448,6 +474,8 @@ mod tests {
             "[alt=Mine]\nimage::api:pic.png[]",
             "[Mine]\nimage::api:pic.png[]",
             "[Mine#id.role]\nimage::api:pic.png[]",
+            "[Mine]\n[.role]\nimage::api:pic.png[]",
+            "[.role]\n[Mine]\nimage::api:pic.png[]",
             "image:api:pic.png[alt=Mine]",
         ] {
             check(source, &options(), r#"pic.png" alt="Mine""#);
@@ -459,6 +487,17 @@ mod tests {
             r#"pic.png" alt="My own""#,
         );
 
+        check(
+            "[My own]\n[.role]\nimage::api:pic.png[]",
+            &options(),
+            r#"pic.png" alt="My own""#,
+        );
+        check(
+            "[.role]\n[My own]\nimage::api:pic.png[]",
+            &options(),
+            r#"pic.png" alt="My own""#,
+        );
+
         // An empty one counts as given.
         check(
             "image::api:pic.png[alt=\"\"]",
@@ -466,12 +505,23 @@ mod tests {
             r#"pic.png" alt="""#,
         );
 
-        // A line above that has a role but no style gives no alt text.
-        check(
-            "[.wide]\nimage::api:pic.png[]",
-            &options(),
-            r#"pic.png" alt="pic""#,
-        );
+        // It wins even if it is what the target would give.
+        for alt in ["api:pic", "api:my pic"] {
+            check(
+                &format!("[{alt}]\nimage::{}.png[]", alt.replace(' ', "_")),
+                &options(),
+                &format!(r#"alt="{alt}""#),
+            );
+        }
+
+        // Lines above that have only shorthand or named attributes give none.
+        for above in ["[.wide]", "[#a%b]", "[caption=x]", "[width=20]\n[.wide]"] {
+            check(
+                &format!("{above}\nimage::api:pic.png[]"),
+                &options(),
+                r#"pic.png" alt="pic""#,
+            );
+        }
     }
 
     // The resolver sees and returns plain text, whether or not the parser has
@@ -490,6 +540,14 @@ mod tests {
                 r#"<img src="../api/_images/a&amp;b&lt;c.png" alt="a&amp;b&lt;c">"#,
             );
         }
+
+        // What looks escaped in the target of a block image is part of the
+        // name.
+        check(
+            "image::api:a&amp;b.png[]",
+            &options(),
+            r#"<img src="../api/_images/a&amp;amp;b.png" alt="a&amp;amp;b">"#,
+        );
 
         for colons in ["::", ":"] {
             check(
