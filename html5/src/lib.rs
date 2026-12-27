@@ -1199,6 +1199,15 @@ mod load_tests {
         assert_eq!(doc.warnings().count(), 0);
         assert!(convert_document(&doc).contains("two"));
 
+        // With no limit, a file of any size is read.
+        let options = Options::new()
+            .safe_mode(SafeMode::Safe)
+            .base_dir(&dir)
+            .unset_attribute("max-include-size");
+        let doc = load_with("include::lines.adoc[]\n", &options);
+        assert_eq!(doc.warnings().count(), 0);
+        assert!(convert_document(&doc).contains("three"));
+
         // A directory is still "not found", even if its size is over the limit.
         std::fs::create_dir_all(dir.join("folder.adoc")).expect("create folder");
         let doc = load("include::folder.adoc[]\n");
