@@ -1,0 +1,372 @@
+= Errors and Warnings
+:navtitle: Errors and Warnings
+:description: The messages that the adoc command prints about a document, their levels, and what to do about each.
+
+`adoc` prints a message to standard error when something in a document looks wrong,
+or when it cannot do what you asked. This page lists those messages by level. To
+silence them, to see more of them, or to make them fail a build, see
+xref:cli:control-warnings.adoc[].
+
+[NOTE]
+====
+The explanations on this page are non-normative documentation. The messages it
+lists are normative: they are verified against the implementation, except where the
+page says otherwise.
+====
+
+== Levels
+
+A message about a document gives its level, the name of the document, usually the
+line, and what was found:
+
+ adoc: WARNING: guide.adoc: line 2: list item index: expected 2, got 3
+
+The levels have the same names and meanings as in Asciidoctor:
+
+`DEBUG`:: Something that may be intended, such as a block style for an extension.
+Only shown with `-v`.
+
+`INFO`:: A possible problem. Only shown with `-v`.
+
+`WARNING`:: A likely problem. The document is still converted, but the output is
+probably not what you expected.
+
+`ERROR`:: A definite problem, such as a missing file. The document is still
+converted, but something is missing or out of place.
+
+A failure stops `adoc` with exit code 1. Its message has no level. Asciidoctor labels
+it `FAILED`. The failures listed below happen before anything is written. If a file
+cannot be written later on, there can be output already, such as an HTML file whose
+stylesheet could not be copied.
+
+In the messages below, `<x>` and `<y>` stand for a detail of the document, `<file>`
+for the name or path of a file, and `<uri>` for a web address. The messages are
+always in English, and their wording can change in a new version.
+
+== Debug messages
+
+[cols="1,1"]
+|===
+|Message |What it means
+
+|`unknown style for <y> block: <x>`
+|The block or paragraph has a style that `adoc` does not know, so the style is
+ignored. The style may be meant for an Asciidoctor extension, which `adoc` cannot
+run.
+|===
+
+== Info messages
+
+[cols="1,1"]
+|===
+|Message |What it means
+
+|`possible invalid reference: <x>`
+|A cross reference names an ID that is not in the document.
+
+|`dropping line containing reference to missing attribute: <x>`
+|The attribute is not set, and `attribute-missing` is `drop-line`.
+|===
+
+== Warnings
+
+=== Structure
+
+[cols="1,1"]
+|===
+|Message |What it means
+
+|`closing marker for delimited block not found`
+|The block runs to the end of the document. Look for a delimiter that is missing or
+has another length than the first one.
+
+|`section heading level skipped (expected <x>, found <y>)`
+|A section is more than one level below the section that it is in, whose level is the
+first number.
+
+|`section heading level exceeds maximum (maximum 5, found <x>)`
+|The deepest section has six equals signs.
+
+|`section heading level <x> is outside the supported range 1-5; clamped to <y>`
+|The `leveloffset` attribute moves the section too far down. If it moves the section
+too far up, this is an error.
+
+|`leveloffset <x> places every section heading outside the supported range 1-5`
+|No section can have a valid level with this `leveloffset`.
+
+|`document header wasn't terminated by a blank line (this line can't be parsed as part of a document header)`
+|Put a blank line between the document header and the text.
+
+|`a block title or attribute list was found without a subsequent block`
+|A block title, an ID or an attribute list is the last thing in the document or in a
+block. It has no effect.
+
+|`unsupported doctype '<x>': adoc only produces the article doctype`
+|The document sets another `doctype`. It is converted as an article.
+|===
+
+=== Block attributes and IDs
+
+[cols="1,1"]
+|===
+|Message |What it means
+
+|`duplicate ID: "<x>" is already registered`
+|Two blocks or anchors have the same ID. Links go to the first one. The second one may
+be in an included file.
+
+|`multiple IDs were found in a shorthand element attribute; only the last one is used`
+|An attribute list such as `[#cat#dog]` sets more than one ID.
+
+|`a shorthand element attribute marker ('.', '#', or '%') was found with no subsequent text`
+|An attribute list such as `[quote#]` has a marker without a name.
+
+|`block anchor name is empty`
+|There is nothing between the double square brackets of an anchor.
+
+|`block anchor name contains invalid name characters`
+|An ID starts with a letter, an underscore or a colon, and has no spaces.
+
+|`an attribute value is missing its terminating quote`
+|Add the second quote to the attribute list.
+
+|`missing comma after quoted attribute value`
+|Put a comma between a quoted value and the next attribute.
+|===
+
+=== Text
+
+[cols="1,1"]
+|===
+|Message |What it means
+
+|`skipping reference to missing attribute: <x>`
+|The attribute is not set, and `attribute-missing` is `warn`.
+
+|`invalid substitution type for <y>: <x>`
+|The name of the substitution is wrong, in the `subs` attribute of a block or in
+a `pass` or `stem` macro.
+
+|`invalid footnote reference: <x>`
+|No earlier footnote has this ID.
+
+|`found deprecated footnoteref macro: <x>; use footnote macro with target instead`
+|Give the ID as the target of a `footnote` macro.
+
+|`rejected link with potentially unsafe scheme (rendered as text): <x>`
+|A link to a `javascript:` or `data:` address stays text.
+|===
+
+=== Lists and tables
+
+[cols="1,1"]
+|===
+|Message |What it means
+
+|`list item index: expected <x>, got <y>`
+|The numbers of an ordered list are not in sequence. The output is, because the
+browser numbers the items.
+
+|`callout list item index: expected <x>, got <y>`
+|The numbers of a callout list are not in sequence.
+
+|`no callout found for <1>`
+|The block above has no callout with this number. A callout only counts at the end of
+a line.
+
+|`total column width must not exceed 100% when using autowidth columns; got <x>%`
+|The other columns leave no width for a column of width `~`.
+|===
+
+=== Includes
+
+[cols="1,1"]
+|===
+|Message |What it means
+
+|`tag '<x>' not found in include file`
+|The included file has no region with this tag. If there are several such tags, the
+message starts with `tags`.
+
+|`detected unclosed tag in include file: '<x>'`
+|The region has no `end::<x>[]` line.
+
+|`mismatched end tag in include file (expected '<x>' but found '<y>')`
+|Regions overlap. A region that starts inside another one must end inside it.
+
+|`unexpected end tag in include file: '<x>'`
+|A region ends that did not start.
+
+|`include dropped due to missing attribute: <x>`
+|The path uses an attribute that is not set, and `attribute-missing` is `warn`.
+
+|`include encoding is not supported (only UTF-8 is supported): <x>`
+|Convert the file to UTF-8.
+
+|`include file has illegal reference to ancestor of jail; recovering automatically`
+|The safe mode does not let the path leave the base directory. `adoc` looks for the
+file inside the base directory. The same message about an `image`, an `SVG`, a
+`stylesheet` or a `path` means the same.
+
+|`include file is outside of jail; recovering automatically`
+|The same, for an absolute path.
+|===
+
+=== Files for the output
+
+These messages have no line. See also
+xref:cli:control-warnings.adoc#_files_that_cannot_be_read[Files that cannot be read].
+
+[cols="1,1"]
+|===
+|Message |What it means
+
+|`image to embed not found or not readable: <file>`
+|The `data-uri` attribute is set, but the image cannot be read.
+
+|`stylesheet does not exist or cannot be read: <file>`
+|Check the `stylesheet` and `stylesdir` attributes.
+
+|`stylesheet not copied to <file>: the safe mode only allows a relative path within the output directory`
+|The page links to a stylesheet that `adoc` may not put there. Copy it yourself.
+
+|`SVG does not exist or cannot be read: <file>`
+|The image has the `inline` option, but cannot be read.
+
+|`contents of SVG is empty: <file>`
+|The image has the `inline` option, but there is nothing in the file.
+
+|`cannot retrieve contents of <x> at URI: <uri> (allow-uri-read attribute not enabled)`
+|`adoc` never reads over the network. If you set `allow-uri-read`, the message ends
+with `(allow-uri-read attribute not supported)` instead.
+|===
+
+=== Limits
+
+These limits keep a small document from using up all time or memory.
+
+[cols="1,1"]
+|===
+|Message |How to change the limit
+
+|`table column count exceeds the limit of 1000; clamping to the limit`
+|It is fixed.
+
+|`<x> value exceeds the maximum of 256; using 256`
+|It is fixed. It applies to `indent` and `tabsize`.
+
+|`maximum block nesting depth of 32 exceeded`
+|`-a max-block-nesting=<x>`
+
+|`maximum passthrough nesting depth of 32 exceeded`
+|It is fixed.
+
+|`maximum include count of 10000 exceeded`
+|`-a max-include-count=<x>`
+
+|`maximum include size of 67108864 bytes exceeded`
+|`-a max-include-size=<x>`
+
+|`maximum attribute expansion size of 67108864 bytes exceeded`
+|`-a max-attribute-expansion-size=<x>`
+|===
+
+== Errors
+
+[cols="1,1"]
+|===
+|Message |What it means
+
+|`include file not found: <file>`
+|Check the path. It is relative to the file that has the `include` directive. A web
+address is never read, so it gives this message too if `allow-uri-read` is set.
+
+|`include file not readable: <file>`
+|Check the permissions of the file. (This message is not verified.)
+
+|`include file not decodable (invalid byte sequence in UTF-8): <file>`
+|Convert the file to UTF-8, or name its encoding in the `encoding` attribute if that is
+ISO-8859-1 or windows-1252.
+
+|`maximum include depth of 64 exceeded`
+|Files include each other too deeply. The `max-include-depth` attribute has the limit.
+
+|`recursive include skipped: <file>`
+|A file includes itself, directly or through another file.
+
+|`malformed preprocessor directive - <x>: <y>`
+|An `ifdef`, `ifndef`, `ifeval` or `endif` directive has a mistake. `<x>` says which.
+
+|`unmatched preprocessor directive: <x>`
+|There is an `endif` without anything to end.
+
+|`mismatched preprocessor directive: <x>`
+|An `endif` names another attribute than the innermost open condition.
+
+|`detected unterminated preprocessor conditional directive: <x>`
+|The condition has no `endif`.
+
+|`level 0 section headings not supported`
+|Only the title of the document has a single equals sign.
+
+|`<x> sections do not support nested sections`
+|A `glossary`, `bibliography`, `colophon`, `dedication` or `index` section cannot have
+sections in it.
+
+|`table is missing a leading separator; recovering automatically`
+|The first cell of the table does not start with a separator, normally a vertical
+bar.
+
+|`dropping table cell because it exceeds the specified number of columns`
+|A cell spans more columns than are left in the row.
+
+|`dropping cells from incomplete row; detected end of table`
+|The last row has too few cells, so it is left out. Often a row further up has too
+many or too few.
+
+|`unclosed quote in CSV data; setting cell to empty`
+|A quoted value has no second quote.
+
+|`illegal table format: <x>`
+|The `format` of a table is `psv`, `csv`, `tsv` or `dsv`.
+|===
+
+== Failures
+
+[cols="1,1"]
+|===
+|Message |What it means
+
+|`input file <file> is missing`
+|Check the name of the file. If there are several files, none is converted.
+
+|`input path <file> is a <x>, not a file`
+|Name a file, or use a pattern such as `'docs/*.adoc'` for all files in a directory.
+
+|`input file and output file cannot be the same: <file>`
+|Choose another name with `-o`, or another directory with `-D`.
+
+|`unsupported backend '<x>': adoc only produces the html5 backend`
+|Use Asciidoctor for other formats.
+|===
+
+There are more failures, for an option that is not valid or a file that cannot be
+read or written. Their messages name the option or the file, and the cause.
+
+== Messages that adoc does not have
+
+Asciidoctor has some messages that `adoc` never prints:
+
+* `unknown name for block macro: <x>`, at the `DEBUG` level. In `adoc`, such a macro
+stays text without a message.
+* `optional include dropped because include file not found: <file>`, at the `INFO` level.
+`adoc` drops an include with `opts=optional` without a message.
+* `could not retrieve image data from URI: <uri>`. With `data-uri`, `adoc` links to an
+image on the web, whether or not `allow-uri-read` is set.
+* Messages about the parts of a book and about man pages, since `adoc` only converts
+articles. A block with the style `partintro` is in the output. Asciidoctor leaves it
+out of an article, with an error.
+* Messages about Ruby gems, converter templates and other backends.
+
+The xref:differences.adoc#_warnings[list of differences] compares the wording of the
+messages that both have.

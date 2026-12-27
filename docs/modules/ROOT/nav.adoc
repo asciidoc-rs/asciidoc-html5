@@ -1,4 +1,6 @@
 * xref:index.adoc[Introduction]
+* xref:features.adoc[Features]
+* xref:install.adoc[Install and Update]
 * xref:convert-your-first-file.adoc[Convert Your First File]
 * xref:collapsible.adoc[Collapsible Blocks]
 * Lists
@@ -17,9 +19,11 @@
 ** xref:generate-html:default-stylesheet.adoc[Default Stylesheet]
 ** xref:generate-html:stylesheet-modes.adoc[Stylesheet Modes]
 ** xref:generate-html:custom-stylesheet.adoc[Custom Stylesheet]
+* xref:localization-support.adoc[Localization Support]
 * xref:safe-modes.adoc[Safe Modes]
 ** xref:reference-safe-mode.adoc[Safe Mode Specific Content]
 * xref:differences.adoc[Differences from Asciidoctor]
+* xref:errors-and-warnings.adoc[Errors and Warnings]
 * xref:cli:index.adoc[Use the CLI]
 ** xref:cli:options.adoc[CLI Options]
 ** xref:cli:set-safe-mode.adoc[Set Safe Mode]
