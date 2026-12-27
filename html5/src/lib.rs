@@ -59,6 +59,13 @@
 //! For the files that each mode can read and write, and for limits on time and
 //! memory, see [Safe Modes].
 //!
+//! # Stability
+//!
+//! The HTML for a given document can change in any release, to bring it closer
+//! to that of Asciidoctor. See [Stability and versioning] for what the version
+//! number covers.
+//!
+//! [Stability and versioning]: https://github.com/asciidoc-rs/asciidoc-html5#stability-and-versioning
 //! [Safe Modes]: https://github.com/asciidoc-rs/asciidoc-html5/blob/main/docs/modules/ROOT/pages/safe-modes.adoc
 //! [Asciidoctor]: https://asciidoctor.org
 
