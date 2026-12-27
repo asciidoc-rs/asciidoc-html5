@@ -1146,7 +1146,7 @@ mod load_tests {
     // needs it read, whatever its size.
     #[test]
     fn an_oversized_include_is_refused_without_being_read() {
-        use asciidoc_parser::warnings::WarningKind;
+        use asciidoc_parser::warnings::{WarningKind, WarningSeverity};
 
         let dir = std::env::temp_dir().join(format!("adoc-inc-size-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("create dir");
@@ -1164,6 +1164,15 @@ mod load_tests {
             load_with(input, &options)
         };
 
+        // The directive stays in the text, which a debug message also points
+        // out.
+        let warnings_of = |doc: &crate::Document| -> Vec<_> {
+            doc.warnings()
+                .filter(|w| w.severity >= WarningSeverity::Warning)
+                .map(|w| w.kind.clone())
+                .collect()
+        };
+
         let doc = load("include::fits.adoc[]\n");
         assert_eq!(doc.warnings().count(), 0);
         assert!(convert_document(&doc).contains("12345678"));
@@ -1174,14 +1183,14 @@ mod load_tests {
         assert!(convert_document(&doc).contains("12345678"));
 
         let doc = load("include::bom-big.adoc[]\n");
-        let warnings: Vec<_> = doc.warnings().map(|w| w.kind.clone()).collect();
+        let warnings = warnings_of(&doc);
         assert!(matches!(
             warnings[..],
             [WarningKind::MaxIncludeSizeExceeded { limit: 8, .. }]
         ));
 
         let doc = load("include::big.adoc[]\n");
-        let warnings: Vec<_> = doc.warnings().map(|w| w.kind.clone()).collect();
+        let warnings = warnings_of(&doc);
         assert!(matches!(
             warnings[..],
             [WarningKind::MaxIncludeSizeExceeded { limit: 8, .. }]
@@ -1189,7 +1198,7 @@ mod load_tests {
 
         // The first include leaves too little for the second.
         let doc = load("include::fits.adoc[]\n\ninclude::fits.adoc[]\n");
-        let warnings: Vec<_> = doc.warnings().map(|w| w.kind.clone()).collect();
+        let warnings = warnings_of(&doc);
         assert!(matches!(
             warnings[..],
             [WarningKind::MaxIncludeSizeExceeded { limit: 8, .. }]

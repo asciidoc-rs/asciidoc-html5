@@ -533,6 +533,10 @@ treats it.
 * `stem`, `docinfo` and `icons` have a default value if the document sets them
 without one, so that `\{stem}` gives `asciimath`. In Asciidoctor they are empty.
 * An empty `toc-class` counts as unset.
+* `version-label`, `last-update-label`, `toc-title` and `untitled-label` count only in
+the document header. In Asciidoctor, the body of a document can change them too.
+* An email address in an `:author:` entry, as in `:author: Jane <jane@example.org>`, is
+the email of the author. Asciidoctor makes it part of the name.
 * With `copycss`, a `stylesdir` that a document sets with a `&`, `<` or `>` in it
 names the directory of the copied stylesheet as it is, so that the link works.
 Asciidoctor writes `+&amp;+` into the name of the directory.
@@ -566,6 +570,17 @@ Asciidoctor writes `+&amp;+` into the name of the directory.
 
     let html = page("= T\n:toc:\n:toc-class:\n\n== S");
     assert!(html.contains("<div id=\"toc\" class=\"toc\">"));
+
+    let labels = ":version-label: V\n:last-update-label: L\n:toc-title: C\n:untitled-label: U\n";
+    let uses = "{version-label} {last-update-label} {toc-title} {untitled-label}";
+    assert!(convert(&format!("= T\n{labels}\n{uses}")).contains("<p>V L C U</p>"));
+    assert!(convert(&format!("= T\n\na\n\n{labels}\n{uses}"))
+        .contains("<p>Version Last updated Table of Contents Untitled</p>"));
+
+    let html = page("= T\n:author: Jane <jane@example.org>\n\n{email}");
+    assert!(html.contains("<meta name=\"author\" content=\"Jane\">"));
+    assert!(html.contains("<span id=\"author\" class=\"author\">Jane</span>"));
+    assert!(html.contains("<p><a href=\"mailto:jane@example.org\">jane@example.org</a></p>"));
 
     // The path of each asset that a conversion writes.
     #[derive(Default)]
