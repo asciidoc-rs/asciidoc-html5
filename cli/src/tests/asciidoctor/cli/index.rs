@@ -1,4 +1,4 @@
-use clap::Parser as _;
+use clap::{CommandFactory as _, Parser as _};
 
 use crate::{run, tests::sdd::*, Cli};
 
@@ -8,11 +8,9 @@ track_file!("ref/asciidoctor/docs/modules/cli/pages/index.adoc");
 // crate. It walks through confirming the CLI is installed (`--version`),
 // converting a file, and printing help (`--help`). This crate's `adoc` command
 // supports the same three invocations, so each is driven by a test below, as is
-// the `syntax` help topic (`adoc --help syntax`). The parts with no `adoc`
-// counterpart are non-normative here: the Ruby runtime banner `asciidoctor
-// --version` prints (adoc is a native binary with no such banner), the option
-// catalog reached through the man page, and the `manpage` help topic, which
-// `adoc` does not provide.
+// the `syntax` and `manpage` help topics. The part with no `adoc` counterpart
+// is non-normative here: the Ruby runtime banner `asciidoctor --version` prints
+// (adoc is a native binary with no such banner).
 
 non_normative!(
     r#"
@@ -135,9 +133,8 @@ xref:man1/asciidoctor.adoc#options[CLI Options] describes the available options 
 }
 
 // The "Help topics" section: `asciidoctor --help`, and its `-h` shorthand,
-// print the usage statement. `adoc --help` and `adoc -h` do the same. The topic
-// grouping, and the `manpage` and `syntax` topics, are Asciidoctor features
-// this native binary does not provide, so they are tracked as non-normative.
+// print the usage statement. `adoc --help` and `adoc -h` do the same, and
+// `adoc` has the `manpage` and `syntax` topics too.
 #[test]
 fn help_flag_prints_the_usage_statement() {
     verifies!(
@@ -166,16 +163,23 @@ Alternately, you can shorten the `--help` CLI option flag to `-h`:
 "#
     );
 
-    // The `manpage` topic has no `adoc` counterpart — `adoc` is a native binary
-    // with no man page to dump — so it stays non-normative here. Generating one
-    // is tracked in <https://github.com/asciidoc-rs/asciidoc-html5/issues/94>.
-    non_normative!(
+    // `adoc --help manpage` prints the manual page of `adoc`.
+    verifies!(
         r#"
 You can generate the full documentation (i.e., man page) for the `asciidoctor` command by passing the `manpage` topic to the `--help` option.
 You can pipe that output to the `man` pager to view it:
 
  $ asciidoctor --help manpage | man -l -
 
+"#
+    );
+
+    let manpage_args = ["adoc", "--help", "manpage"].map(std::ffi::OsString::from);
+    assert!(crate::requests_help_topic(&manpage_args, "manpage"));
+    assert!(crate::man_page::render(Cli::command()).starts_with(".TH ADOC 1 "));
+
+    non_normative!(
+        r#"
 You can also find the man page for the `asciidoctor` command rendered as HTML in this documentation, which you can view in a browser instead.
 See xref:man1/asciidoctor.adoc[asciidoctor(1)].
 
@@ -186,7 +190,7 @@ See xref:man1/asciidoctor.adoc[asciidoctor(1)].
     // the crib sheet is itself AsciiDoc, `adoc --help syntax | adoc -o -`
     // renders it with this crate's own renderer — the `adoc` counterpart of
     // Asciidoctor's `--help syntax` and its `| asciidoctor -o syntax.html
-    // -` preview. Driven below through `syntax_help_topic` (the pre-clap
+    // -` preview. Driven below through `requests_help_topic` (the pre-clap
     // topic detector) and the embedded crib sheet.
     verifies!(
         r#"
@@ -210,7 +214,7 @@ Navigate to the [.path]_syntax.html_ file in your browser to see what the exampl
         .iter()
         .map(std::ffi::OsString::from)
         .collect();
-    assert!(crate::syntax_help_topic(&syntax_args));
+    assert!(crate::requests_help_topic(&syntax_args, "syntax"));
 
     let rendered = asciidoc_html5::convert(crate::SYNTAX_CRIB_SHEET);
     assert!(

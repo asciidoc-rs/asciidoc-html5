@@ -6,10 +6,10 @@
 //! object: it parses `argv` straight into a clap `Cli` struct, then validates
 //! and applies the result in `run`. So each ported `#[test]` drives `adoc`'s
 //! real machinery — `Cli::parse_from`/`try_parse_from`, the `check_doctype` /
-//! `resolve_safe_mode` / `parse_failure_level` helpers, the `syntax_help_topic`
-//! crib-sheet path, and (for attribute effects) an end-to-end `run_with_input`
-//! conversion — and re-expresses the Ruby assertions against what `adoc`
-//! exposes.
+//! `resolve_safe_mode` / `parse_failure_level` helpers, the
+//! `requests_help_topic` crib-sheet path, and (for attribute effects) an
+//! end-to-end `run_with_input` conversion — and re-expresses the Ruby
+//! assertions against what `adoc` exposes.
 //!
 //! `main` turns clap's usage errors into the Ruby CLI's exit code of 1. The
 //! tests here see only the error, so they verify that it is raised and names
@@ -18,8 +18,8 @@
 //! Kept `non_normative!` are the tests for behavior `adoc` does not have,
 //! grouped by why:
 //!
-//! - Ruby CLI features with no `adoc` analog: the `-h manpage` help topic (and
-//!   its `ASCIIDOCTOR_MANPAGE_PATH` lookup), the `-r`/`--require` library
+//! - Ruby CLI features with no `adoc` analog: the `ASCIIDOCTOR_MANPAGE_PATH`
+//!   lookup of the `-h manpage` help topic, the `-r`/`--require` library
 //!   loader, and the `-I`/`--load-path` `$LOAD_PATH` manipulation.
 //! - Out of scope for this html5-only, article-only renderer: other backends
 //!   (`-b docbook`, `-b my_custom_backend`), the non-`article` doctypes
@@ -29,11 +29,11 @@
 use std::{ffi::OsString, path::PathBuf};
 
 use asciidoc_html5::SafeMode;
-use clap::{error::ErrorKind, Parser as _};
+use clap::{error::ErrorKind, CommandFactory as _, Parser as _};
 
 use crate::{
-    check_doctype, parse_failure_level, resolve_safe_mode, run_with_input, syntax_help_topic,
-    tests::sdd::*, AttributeSpec, Cli, LogLevel, SYNTAX_CRIB_SHEET,
+    check_doctype, man_page, parse_failure_level, requests_help_topic, resolve_safe_mode,
+    run_with_input, tests::sdd::*, AttributeSpec, Cli, LogLevel, SYNTAX_CRIB_SHEET,
 };
 
 track_file!("ref/asciidoctor/test/options_test.rb");
@@ -60,7 +60,8 @@ fn help_text() -> String {
 }
 
 /// Builds an `argv` of `OsString`s for the raw-args helpers such as
-/// [`syntax_help_topic`], which inspect the command line before clap parses it.
+/// [`requests_help_topic`], which inspect the command line before clap parses
+/// it.
 fn argv<const N: usize>(args: [&str; N]) -> Vec<OsString> {
     args.iter().map(OsString::from).collect()
 }
@@ -149,7 +150,10 @@ fn help_flag_with_unknown_topic_prints_usage_and_returns_zero() {
     // falls through to clap, where the `-h` flag still wins over the
     // trailing word and displays usage with exit code 0 — matching Ruby's
     // fallback to the usage statement for an unknown topic.
-    assert!(!syntax_help_topic(&argv(["adoc", "-h", "unknown"])));
+    assert!(!requests_help_topic(
+        &argv(["adoc", "-h", "unknown"]),
+        "syntax"
+    ));
 
     let err = Cli::try_parse_from(["adoc", "-h", "unknown"]).expect_err("`-h` displays help");
     assert_eq!(err.kind(), ErrorKind::DisplayHelp);
@@ -161,11 +165,10 @@ fn help_flag_with_unknown_topic_prints_usage_and_returns_zero() {
         .any(|line| line.starts_with("Usage:")));
 }
 
-// No analog: `-h manpage` dumps Asciidoctor's own troff man page, a Ruby CLI
-// help topic `adoc` does not implement (its only topic is `syntax`, below), so
-// there is no man-page output to assert against.
-non_normative!(
-    r#"
+#[test]
+fn help_topic_manpage_prints_the_manual_page() {
+    verifies!(
+        r#"
   test 'should dump man page and return error code 0 when help topic is manpage' do
     exitval, output = redirect_streams do |out, _|
       [Asciidoctor::Cli::Options.parse!(%w(-h manpage)), out.string]
@@ -176,7 +179,17 @@ non_normative!(
   end
 
 "#
-);
+    );
+
+    assert!(requests_help_topic(
+        &argv(["adoc", "-h", "manpage"]),
+        "manpage"
+    ));
+
+    let page = man_page::render(Cli::command());
+    assert!(page.starts_with(".TH ADOC 1 "));
+    assert!(page.contains("\"adoc Manual\"\n"));
+}
 
 #[test]
 fn help_topic_syntax_prints_syntax_overview() {
@@ -199,16 +212,22 @@ fn help_topic_syntax_prints_syntax_overview() {
     // embedded as `SYNTAX_CRIB_SHEET`, and — as the Ruby test checks — it opens
     // with the `= AsciiDoc Syntax` title and carries a `== Text Formatting`
     // section.
-    assert!(syntax_help_topic(&argv(["adoc", "-h", "syntax"])));
-    assert!(syntax_help_topic(&argv(["adoc", "--help", "syntax"])));
+    assert!(requests_help_topic(
+        &argv(["adoc", "-h", "syntax"]),
+        "syntax"
+    ));
+    assert!(requests_help_topic(
+        &argv(["adoc", "--help", "syntax"]),
+        "syntax"
+    ));
 
     assert!(SYNTAX_CRIB_SHEET.contains("= AsciiDoc Syntax"));
     assert!(SYNTAX_CRIB_SHEET.contains("== Text Formatting"));
 }
 
 // No analog: the failure path of the `-h manpage` topic — looking the man page
-// up via `ASCIIDOCTOR_MANPAGE_PATH` and failing when it is missing. `adoc` has
-// no man-page help topic (see above), so there is no such lookup to fail.
+// up via `ASCIIDOCTOR_MANPAGE_PATH` and failing when it is missing. `adoc`
+// makes its manual page itself (see above), so there is no such lookup to fail.
 non_normative!(
     r#"
   test 'should print message and return error code 1 when manpage is not found' do

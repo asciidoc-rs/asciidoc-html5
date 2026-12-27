@@ -80,6 +80,9 @@ It prints its name and version, such as `adoc 0.5.0`.
 
 non_normative!(
     r#"
+Cargo does not install the manual page. To make `man adoc` work, see
+xref:cli:man1/adoc.adoc#install[Install the manual page].
+
 Next, xref:convert-your-first-file.adoc[convert your first file].
 
 == Update the command
