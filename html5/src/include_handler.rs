@@ -34,6 +34,13 @@
 //! resolve against the base directory, matching Asciidoctor's recovery
 //! behavior.
 //!
+//! # Size limit
+//!
+//! A file that is larger than what the document's `max-include-size` limit
+//! still allows is reported via [`IncludeResolution::TooLarge`] without being
+//! read, unless the directive asks for only part of it. The parser refuses it
+//! just as if it had been read.
+//!
 //! # Encoding
 //!
 //! Include files are read as UTF-8 by default. When an `include::` directive's
@@ -435,6 +442,33 @@ fn confined_target(base_dir: &Path, safe: SafeMode, path: &Path) -> Option<PathB
     real.starts_with(real_base).then_some(real)
 }
 
+/// Whether the file at `path` is too large for its content to fit in `limit`
+/// bytes, judged from its metadata alone, without reading it.
+///
+/// The file can have a byte-order mark, which [`strip_utf8_bom`] removes, so it
+/// may be larger than `limit` by that much.
+///
+/// A path that the jail forbids, that is not a regular file, or whose metadata
+/// is unavailable is not oversized: the read that follows classifies it.
+fn is_oversized(base_dir: &Path, safe: SafeMode, path: &Path, limit: usize) -> bool {
+    let limit = limit.saturating_add('\u{feff}'.len_utf8());
+
+    confined_target(base_dir, safe, path)
+        .and_then(|real| fs::metadata(real).ok())
+        .is_some_and(|metadata| {
+            metadata.is_file() && usize::try_from(metadata.len()).map_or(true, |len| len > limit)
+        })
+}
+
+/// Whether the directive has an attribute that can make the merged content
+/// much smaller than the file, so that the file's size says little about
+/// whether it fits the `max-include-size` limit.
+fn may_shrink_content(attrlist: &Attrlist) -> bool {
+    ["lines", "tag", "tags", "indent"]
+        .iter()
+        .any(|name| attrlist.named_attribute(name).is_some())
+}
+
 /// Reads `path` as UTF-8 text, classifying failure the way Asciidoctor does: a
 /// path that is not a regular file is [`ReadOutcome::NotFound`] (Asciidoctor
 /// gates on `File.file?` before reading). A regular file that then fails to
@@ -561,6 +595,16 @@ impl IncludeFileHandler for FsIncludeFileHandler {
         let attrlist = context.attrlist();
         self.report_breach(context.source(), context.target());
         let path = self.resolve(context.source(), context.target());
+
+        // The parser would refuse a file over the document's size limit after
+        // reading it, so don't load it at all.
+        if let Some(limit) = context.remaining_include_size() {
+            if !may_shrink_content(attrlist)
+                && is_oversized(&self.base_dir, self.safe, &path, limit)
+            {
+                return IncludeResolution::TooLarge;
+            }
+        }
 
         // A non-UTF-8 `encoding` this handler recognizes (e.g. `iso-8859-1`) is
         // honored by reading the raw bytes and transcoding them to UTF-8; the
