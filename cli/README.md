@@ -50,7 +50,9 @@ The options follow those of the `asciidoctor` command. These are the most common
 | `-n`, `--section-numbers` | Number the section titles.                                      |
 
 Run `adoc -h` for a summary of all options, or `adoc --help` for the full
-description. [CLI Options](https://github.com/asciidoc-rs/asciidoc-html5/blob/main/docs/modules/cli/pages/options.adoc)
+description. `adoc --help manpage | man -l -` shows the manual page, and
+[adoc(1)](https://github.com/asciidoc-rs/asciidoc-html5/blob/main/docs/modules/cli/pages/man1/adoc.adoc)
+tells you how to install it. [CLI Options](https://github.com/asciidoc-rs/asciidoc-html5/blob/main/docs/modules/cli/pages/options.adoc)
 compares them with those of `asciidoctor`. The output is meant to match
 that of Asciidoctor 2.0.26.
 [Differences from Asciidoctor](https://github.com/asciidoc-rs/asciidoc-html5/blob/main/docs/modules/ROOT/pages/differences.adoc)

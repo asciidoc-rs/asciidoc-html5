@@ -1,6 +1,6 @@
 //! Coverage for `main.rs`'s `--help syntax` topic: `adoc --help syntax` prints
 //! an AsciiDoc syntax crib sheet, matching Asciidoctor's `--help syntax`. The
-//! `syntax_help_topic` detector is driven directly for the argument forms it
+//! `requests_help_topic` detector is driven directly for the argument forms it
 //! recognizes (and the ones it must not), and the embedded crib sheet is
 //! confirmed to be valid AsciiDoc that this crate renders without falling back
 //! to any `unsupported` marker — the guarantee that lets
@@ -8,9 +8,9 @@
 
 use std::ffi::OsString;
 
-use crate::{syntax_help_topic, SYNTAX_CRIB_SHEET};
+use crate::{requests_help_topic, SYNTAX_CRIB_SHEET};
 
-/// Builds the `OsString` argument vector `syntax_help_topic` inspects.
+/// Builds the `OsString` argument vector `requests_help_topic` inspects.
 fn args(argv: &[&str]) -> Vec<OsString> {
     argv.iter().map(OsString::from).collect()
 }
@@ -29,7 +29,7 @@ fn recognizes_the_syntax_topic_in_every_form() {
         ["adoc", "-hsyntax", "--", "document.adoc"].as_slice(),
     ] {
         assert!(
-            syntax_help_topic(&args(argv)),
+            requests_help_topic(&args(argv), "syntax"),
             "should detect the syntax topic in {argv:?}"
         );
     }
@@ -51,7 +51,7 @@ fn leaves_other_invocations_to_clap() {
         ["adoc"].as_slice(),
     ] {
         assert!(
-            !syntax_help_topic(&args(argv)),
+            !requests_help_topic(&args(argv), "syntax"),
             "should not detect the syntax topic in {argv:?}"
         );
     }

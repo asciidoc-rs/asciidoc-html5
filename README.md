@@ -64,7 +64,7 @@ The goal is to produce the HTML that [Asciidoctor](https://asciidoctor.org) does
 * **The HTML for a given input.** It can change in a patch release if the change brings it closer to Asciidoctor. A change to one of the deliberate [differences from Asciidoctor](docs/modules/ROOT/pages/differences.adoc) is made in a minor version. If you compare output with saved copies, expect to update them. The `generator` element of a standalone page contains the version, so it changes in every release.
 * **The default stylesheet.** It is a copy of Asciidoctor's, and changes with the Asciidoctor version.
 * **Warnings.** A document can start or stop producing a warning in a patch release, which can change the exit status of `adoc --failure-level`.
-* **Text for people:** the wording of warnings, errors, help and timing reports.
+* **Text for people:** the wording of warnings, errors, help, the manual page and timing reports.
 * **Shortened option names.** A new option can make an abbreviation ambiguous, so write long options in full in scripts.
 * **The line numbers in `data-source-line`,** which depend on how the parser preprocesses the source.
 

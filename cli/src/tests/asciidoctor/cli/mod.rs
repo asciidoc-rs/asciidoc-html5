@@ -5,8 +5,7 @@
 //! `adoc` command is a thin, native front end that mirrors the parts of that
 //! interface it supports — converting a file, reporting its version, and
 //! printing help — so it verifies those invocations here. Ruby-specific details
-//! (the runtime-environment banner) and features `adoc` does not provide (the
-//! `manpage` and `syntax` help topics) are tracked as non-normative.
+//! (the runtime-environment banner) are tracked as non-normative.
 
 mod index;
 mod io_piping;

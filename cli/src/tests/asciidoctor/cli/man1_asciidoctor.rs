@@ -7,7 +7,8 @@
 // runtime, every option flag, and man-page-only sections such as SYNOPSIS,
 // AUTHORS, and COPYING — none of which states a rendering rule for this HTML5
 // renderer to satisfy, so the whole page is tracked as non-normative. See
-// `sdd/README.md`.
+// `sdd/README.md`. The counterpart for the `adoc` command is tracked in
+// `docs/cli/man1_adoc.rs`.
 //
 // Only the two literal lines of this wrapper page are tracked: the sdd tool
 // measures coverage against the tracked file's own lines and does not expand

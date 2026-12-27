@@ -241,6 +241,11 @@ itself AsciiDoc, so you can pipe it back through `adoc` to preview it as HTML5:
 
  $ adoc --help syntax | adoc -o syntax.html -
 
+Pass the `manpage` topic to print the manual page, which you can pipe to the `man`
+command. See xref:man1/adoc.adoc[] for how to install it:
+
+ $ adoc --help manpage | man -l -
+
 "#
     );
 
@@ -250,8 +255,7 @@ itself AsciiDoc, so you can pipe it back through `adoc` to preview it as HTML5:
 .Known limitations
 ====
 The `adoc` command does not have every option of `asciidoctor`. See
-xref:options.adoc[] for those that it has and those that it leaves out. The
-`manpage` help topic is not available.
+xref:options.adoc[] for those that it has and those that it leaves out.
 The short form of `--version` is `-V`. As with `asciidoctor`, `-v` on its own also
 prints the version, but only if standard input is a terminal; otherwise `adoc`
 converts standard input.
@@ -281,6 +285,10 @@ converts standard input.
         .iter()
         .map(std::ffi::OsString::from)
         .collect();
-    assert!(crate::syntax_help_topic(&syntax_args));
+    assert!(crate::requests_help_topic(&syntax_args, "syntax"));
     assert!(!asciidoc_html5::convert(crate::SYNTAX_CRIB_SHEET).contains("unsupported"));
+
+    // The `manpage` topic is recognized in the same way.
+    let manpage_args = ["adoc", "--help", "manpage"].map(std::ffi::OsString::from);
+    assert!(crate::requests_help_topic(&manpage_args, "manpage"));
 }

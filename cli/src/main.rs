@@ -23,6 +23,7 @@
 )]
 
 mod input_pattern;
+mod man_page;
 
 use std::{
     ffi::OsString,
@@ -65,9 +66,15 @@ output. Given a file and no -o option, adoc derives the output file name from \
 the input, replacing its extension with .html, so `adoc document.adoc` writes \
 document.html. The output aims to be compatible with Asciidoctor's default html5 \
 backend.",
-    after_help = "Pass `--help syntax` for an AsciiDoc syntax crib sheet. \
+    after_help = "Pass `--help manpage` for the manual page, or `--help syntax` for an AsciiDoc \
+syntax crib sheet. \
 Use -h for a short summary or --help for the full description.",
-    after_long_help = "Examples:\n  \
+    // `man_page` turns this text into sections, so keep to the layout that it
+    // describes.
+    after_long_help = "\
+A long option can be shortened to any unambiguous prefix. When an option is \
+repeated, or given with its opposite, the last one wins; only -a accumulates.\n\n\
+Examples:\n  \
 adoc document.adoc              Convert a file; write the HTML to document.html\n  \
 adoc a.adoc b.adoc              Convert several files, each to its own .html\n  \
 adoc '*.adoc'                   Convert every .adoc file in the directory\n  \
@@ -77,17 +84,18 @@ adoc document.adoc -o -         Convert a file; write the HTML to stdout\n  \
 cat document.adoc | adoc        Convert AsciiDoc from stdin; write to stdout\n  \
 cat document.adoc | adoc -e     Convert stdin; write just the body (embedded)\n  \
 adoc --help syntax              Print an AsciiDoc syntax crib sheet (itself AsciiDoc)\n  \
-adoc --help syntax | adoc -o -  Render that crib sheet to HTML5 on stdout\n\n\
-A long option can be shortened to any unambiguous prefix. When an option is \
-repeated, or given with its opposite, the last one wins; only -a accumulates.\n\n\
+adoc --help syntax | adoc -o -  Render that crib sheet to HTML5 on stdout\n  \
+adoc --help manpage | man -l -  Show the manual page\n\n\
 Environment:\n  \
 SOURCE_DATE_EPOCH  Seconds since the Unix epoch (UTC), used in place of the\n                     \
 current time and of each input's modification time, for\n                     \
 reproducible output\n\n\
-Exit status is 0 on success. It is 1 if an option is unknown or its value is not \
-supported, if an input cannot be read, if an output cannot be written, if \
-SOURCE_DATE_EPOCH is not an integer, if a diagnostic reaches --failure-level, or \
-if there is nothing to convert (no FILE, and standard input is a terminal)."
+Exit status:\n  \
+0  Success\n  \
+1  An option is unknown or its value is not supported, an input cannot be\n     \
+read, an output cannot be written, SOURCE_DATE_EPOCH is not an integer, a\n     \
+diagnostic reaches --failure-level, or there is nothing to convert (no\n     \
+FILE, and standard input is a terminal)"
 )]
 struct Cli {
     // This comes first because it reads the matches that the fields below take
@@ -547,16 +555,24 @@ const SYNTAX_CRIB_SHEET: &str = include_str!("../assets/syntax.adoc");
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().collect();
 
-    // Asciidoctor's `--help syntax` prints an AsciiDoc syntax crib sheet.
-    // clap's derived `--help` is a plain flag that ignores any trailing
-    // topic, so the topic is handled here, before clap parses the rest.
-    if syntax_help_topic(&args) {
+    // Asciidoctor's `--help syntax` prints an AsciiDoc syntax crib sheet, and
+    // its `--help manpage` prints the manual page. clap's derived `--help` is a
+    // plain flag that ignores any trailing topic, so the topics are handled
+    // here, before clap parses the rest.
+    let topic = if requests_help_topic(&args, "syntax") {
+        Some(SYNTAX_CRIB_SHEET.to_string())
+    } else if requests_help_topic(&args, "manpage") {
+        Some(man_page::render(Cli::command()))
+    } else {
+        None
+    };
+    if let Some(text) = topic {
         let mut stdout = io::stdout().lock();
 
         // Ignore a broken pipe, so `adoc --help syntax | head` (or piping into
         // a reader that closes early) exits cleanly rather than
         // panicking.
-        let _ = stdout.write_all(SYNTAX_CRIB_SHEET.as_bytes());
+        let _ = stdout.write_all(text.as_bytes());
         return ExitCode::SUCCESS;
     }
 
@@ -627,16 +643,17 @@ fn log(message: impl std::fmt::Display) {
     let _ = writeln!(io::stderr(), "adoc: {message}");
 }
 
-/// Whether the raw command-line `args` request the `syntax` help topic — the
-/// way Asciidoctor's `--help syntax` prints its AsciiDoc syntax crib sheet.
+/// Whether the raw command-line `args` request the help topic `name` — the way
+/// Asciidoctor's `--help syntax` prints its AsciiDoc syntax crib sheet, and its
+/// `--help manpage` prints its manual page.
 ///
 /// The topic may follow the help flag as its own argument (`--help syntax`,
 /// `-h syntax`) or be joined to it (`--help=syntax`, `-h=syntax`, `-hsyntax`).
-/// Only the `syntax` topic is recognized; any other trailing word falls through
-/// to clap, which renders the usage statement (matching Asciidoctor, which
-/// shows usage for an unrecognized topic). An argument after `--` is a file
-/// name, not a flag.
-fn syntax_help_topic(args: &[OsString]) -> bool {
+/// The caller asks only for the topics that exist; any other trailing word
+/// falls through to clap, which renders the usage statement (matching
+/// Asciidoctor, which shows usage for an unrecognized topic). An argument after
+/// `--` is a file name, not a flag.
+fn requests_help_topic(args: &[OsString], name: &str) -> bool {
     let options_end = args.iter().position(|arg| arg == "--");
     let args = options_end.and_then(|end| args.get(..end)).unwrap_or(args);
 
@@ -648,7 +665,7 @@ fn syntax_help_topic(args: &[OsString]) -> bool {
                 .or_else(|| arg.strip_prefix("-h="))
                 .or_else(|| arg.strip_prefix("-h").filter(|topic| !topic.is_empty()))
         }) {
-            return topic == "syntax";
+            return topic == name;
         }
 
         // `--help syntax` / `-h syntax`: the topic is the following argument.
@@ -656,7 +673,7 @@ fn syntax_help_topic(args: &[OsString]) -> bool {
         (flag == "--help" || flag == "-h")
             && args
                 .get(i + 1)
-                .is_some_and(|topic| topic.as_os_str() == "syntax")
+                .is_some_and(|topic| topic.as_os_str() == name)
     })
 }
 
