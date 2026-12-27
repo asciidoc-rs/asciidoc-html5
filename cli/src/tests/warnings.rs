@@ -195,6 +195,30 @@ fn a_warning_from_an_included_directive_names_its_origin_file() {
     assert!(stderr.contains("unterminated preprocessor conditional directive"));
 }
 
+// An include that can't be found, in a file that a table cell includes, is
+// reported at the directive in that file, not at the cell.
+#[test]
+fn a_missing_include_below_a_table_cell_names_its_own_file() {
+    let dir = std::env::temp_dir().join(format!("adoc-cli-warn-nested-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+    let main = dir.join("main.adoc");
+    std::fs::write(&main, "|===\na|include::cell.adoc[]\n|===\n").expect("write main");
+    std::fs::write(
+        dir.join("cell.adoc"),
+        "one\n\ntwo\n\ninclude::missing.adoc[]\n",
+    )
+    .expect("write include");
+
+    let (_failed, stderr) = run_file(&[main.to_str().unwrap(), "-o", "-"]);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert_eq!(
+        stderr,
+        "adoc: ERROR: cell.adoc: line 5: include file not found: missing.adoc\n"
+    );
+}
+
 // With `-B`, an included file can have the same name as the input. The line of
 // a warning in it is still a line of the included file, not an offset from the
 // table cell that includes it.
