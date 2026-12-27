@@ -70,6 +70,13 @@ See [Safe Modes](https://github.com/asciidoc-rs/asciidoc-html5/blob/main/docs/mo
 each mode allows, and for limits on time and memory. To report a vulnerability, see
 the [security policy](https://github.com/asciidoc-rs/asciidoc-html5/blob/main/SECURITY.md).
 
+## Stability
+
+After 1.0, a breaking change to the command line needs a new major version, but the HTML
+for a given document can change in any release, to bring it closer to that of
+Asciidoctor. See [Stability and versioning](https://github.com/asciidoc-rs/asciidoc-html5#stability-and-versioning)
+for what the version number covers.
+
 ## Development
 
 To run from a checkout of the workspace:

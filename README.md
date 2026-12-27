@@ -13,7 +13,7 @@ A Rust HTML5 renderer for [AsciiDoc](https://asciidoc.org), built on the [`ascii
 
 ## Status of this project
 
-The renderer handles every kind of block and inline markup of an AsciiDoc article, and its output is meant to match that of Asciidoctor 2.0.26. [Differences from Asciidoctor](docs/modules/ROOT/pages/differences.adoc) lists where it deliberately does not. It has not reached 1.0, so a new minor version (0.x) can change the API of the library. I am building this based on [`asciidoc-parser`](https://github.com/asciidoc-rs/asciidoc-parser).
+The renderer handles every kind of block and inline markup of an AsciiDoc article, and its output is meant to match that of Asciidoctor 2.0.26. [Differences from Asciidoctor](docs/modules/ROOT/pages/differences.adoc) lists where it deliberately does not. It has not reached 1.0, so a new minor version (0.x) can change the API of the library; see [Stability and versioning](#stability-and-versioning). I am building this based on [`asciidoc-parser`](https://github.com/asciidoc-rs/asciidoc-parser).
 
 This project targets HTML5 output only. Asciidoctor's other backends are out of scope; in particular, **DocBook and man page output are not planned**, and the renderer emits HTML5 syntax only — **Asciidoctor's XHTML syntax (the `xhtml`/`xhtml5` backends) is not supported.** If you need to generate DocBook, man pages, or XHTML from AsciiDoc, use [Asciidoctor](https://asciidoctor.org) itself. Neither the library nor the `adoc` CLI reads over the network: **fetching a remote resource to embed it (for example, a remote stylesheet via `allow-uri-read`) is not planned** — a remote reference is linked, never inlined.
 
@@ -43,6 +43,38 @@ So for input that you do not trust:
 * Lower the limits of the parser if you need to, with `Options::attribute` or `-a`: `max-attribute-value-size` and `max-attribute-expansion-size`, for example. A document cannot change them.
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
+## Stability and versioning
+
+This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Until 1.0.0, a breaking change increments the minor version (0.x.0) and anything else increments the patch version (0.x.y). From 1.0.0 on, the rules below apply. The `asciidoc-html5` library and the `adoc` command always have the same version, and [`CHANGELOG.md`](CHANGELOG.md) covers both.
+
+The goal is to produce the HTML that [Asciidoctor](https://asciidoctor.org) does. Most releases fix a difference from Asciidoctor for some input, so the promise covers the _Rust API_ and the _command line_, not the exact HTML for a particular document. The documentation describes the release that it comes with.
+
+**Covered by semver (a breaking change needs a major version):**
+
+* **The public Rust API,** as defined by the [Cargo SemVer reference](https://doc.rust-lang.org/cargo/reference/semver.html). Enums marked `#[non_exhaustive]` can gain variants in a minor version, and enum variants marked that way can gain fields.
+* **The defaults of the library:** `SafeMode::Secure`, embedded output from the functions that take a string, and standalone output from those that take a file.
+* **The command line of `adoc`:** the names, short flags and meaning of its options, `unsafe` as the default safe mode, the rules for naming the output file, and the exit status (0 for success, 1 for failure).
+* **The limits of the safe modes.** No mode will let a document read or write more than [Safe Modes](docs/modules/ROOT/pages/safe-modes.adoc) describes. A mode can become stricter in a minor version.
+* **Attributes:** `asciidoc-html5-version` is available to documents, and a document cannot change `backend` or `doctype`.
+* **`data-source-line`:** the name of the attribute that `Options::source_locations` adds, and its meaning.
+
+**Not covered by semver:**
+
+* **The HTML for a given input.** It can change in a patch release if the change brings it closer to Asciidoctor. A change to one of the deliberate [differences from Asciidoctor](docs/modules/ROOT/pages/differences.adoc) is made in a minor version. If you compare output with saved copies, expect to update them. The `generator` element of a standalone page contains the version, so it changes in every release.
+* **The default stylesheet.** It is a copy of Asciidoctor's, and changes with the Asciidoctor version.
+* **Warnings.** A document can start or stop producing a warning in a patch release, which can change the exit status of `adoc --failure-level`.
+* **Text for people:** the wording of warnings, errors, help and timing reports.
+* **Shortened option names.** A new option can make an abbreviation ambiguous, so write long options in full in scripts.
+* **The line numbers in `data-source-line`,** which depend on how the parser preprocesses the source.
+
+**Security fixes.** A security fix can break any of these rules in any release. The changelog will say so.
+
+**`asciidoc-parser`.** The API includes types from [`asciidoc-parser`](https://crates.io/crates/asciidoc-parser), such as the contents of a `Document`. Each major version of this project uses one major version of the parser, whose own [stability rules](https://github.com/asciidoc-rs/asciidoc-parser#stability-and-versioning) apply to those types. A parser update can change the HTML even if the version of this project stays the same. To get the dependency versions that a release of `adoc` was published with, install it with `cargo install --locked adoc`.
+
+**Asciidoctor version.** The project tracks one Asciidoctor release (currently 2.0.26, reported as the `asciidoctor-version` attribute). Moving to a newer 2.x release is a minor version change. Moving to a new major version of Asciidoctor is a major version change.
+
+**Minimum supported Rust version (MSRV).** It is set by `rust-version` in [`Cargo.toml`](Cargo.toml) and tested in CI. After 1.0.0, raising it is a minor version change, never a patch, and the new one will be at least two minor versions behind the current stable release of Rust.
 
 ## Why do this?
 
