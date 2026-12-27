@@ -92,6 +92,13 @@ cannot read or write files. (The default of the `adoc` command is `unsafe`.) See
 each mode allows, and for limits on time and memory. To report a vulnerability, see
 the [security policy](https://github.com/asciidoc-rs/asciidoc-html5/blob/main/SECURITY.md).
 
+## Stability
+
+After 1.0, a breaking change to the Rust API needs a new major version, but the HTML
+for a given document can change in any release, to bring it closer to that of
+Asciidoctor. See [Stability and versioning](https://github.com/asciidoc-rs/asciidoc-html5#stability-and-versioning)
+for what the version number covers.
+
 ## Scope
 
 This crate renders HTML5 only. Asciidoctor's other backends are out of scope;

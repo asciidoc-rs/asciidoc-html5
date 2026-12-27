@@ -26,6 +26,13 @@ true`. Bump versions and dependency versions in the root `Cargo.toml`.
   subject imperative and scoped, start the description with a capital letter,
   and omit the trailing period — CI enforces this on PR titles. For example,
   `feat(html5): Render section headings`.
+- **Commit type decides the version:** release-plz derives the next version from
+  the commit types, and checks only the library's Rust API for breaking changes.
+  It can't tell that the HTML, the command line or a safe mode changed. So follow
+  *Stability and versioning* in `README.md`: use `fix` for a change that brings
+  the HTML closer to Asciidoctor, `feat` for a change to anything on the
+  *Differences from Asciidoctor* page, a stricter safe mode or a higher
+  `rust-version`, and add `!` to anything that needs a major version.
 - **Comments:** put a blank line before a code comment (unless it is the first
   line of its block), so the comment visually attaches to the code it precedes.
 - **Edition:** Rust 2021. **License:** `MIT OR Apache-2.0` (dual, matching

@@ -19,7 +19,7 @@ If the problem is in [`asciidoc-parser`](https://github.com/asciidoc-rs/asciidoc
 
 ## Supported versions
 
-Until 1.0, security fixes are made on the latest release only; there are no backports to older 0.x minor versions. Please upgrade to the newest published version of [`asciidoc-html5`](https://crates.io/crates/asciidoc-html5) or [`adoc`](https://crates.io/crates/adoc) before reporting.
+Security fixes are made on the latest release only; there are no backports to older versions. Please upgrade to the newest published version of [`asciidoc-html5`](https://crates.io/crates/asciidoc-html5) or [`adoc`](https://crates.io/crates/adoc) before reporting.
 
 ## What counts as a vulnerability
 
