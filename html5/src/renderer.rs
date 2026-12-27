@@ -43,6 +43,7 @@ use crate::{
     attributes::{entry_name, locked_in_cell, Attributes, HeaderState},
     file_reader::FileReader,
     html::{class_attribute, escape_quote, id_attribute, source_line_attribute, strip_tags},
+    image_target_resolver::{self, ImageTargetResolver},
     svg_file_handler,
 };
 
@@ -1496,12 +1497,14 @@ fn toc_container(class: &str, title: &str, outline: &str) -> String {
 /// `files` reads the files that the render needs: a block image's
 /// inline-embedded SVG (`image::…[opts=inline]`), and the images and image-mode
 /// icons embedded under `data-uri`. If it can't read one, the SVG falls back to
-/// its alt text and the image is embedded as an empty data URI.
+/// its alt text and the image is embedded as an empty data URI. `image_targets`
+/// maps the targets of block images to URLs.
 pub(crate) fn render_document<'a>(
     header: &'a HeaderState<'a>,
     custom_stylesheet: Option<&'a str>,
     standalone: bool,
     files: &'a FileReader,
+    image_targets: Option<&'a dyn ImageTargetResolver>,
     source_locations: bool,
 ) -> String {
     let document = header.document;
@@ -1558,6 +1561,7 @@ pub(crate) fn render_document<'a>(
         default_icontype: icontype.as_deref().unwrap_or("png"),
         svg_below_secure: !header.attributes.safe_mode_at_least(SafeMode::Secure),
         files,
+        image_targets,
         source_locations,
     };
     renderer.document(header);
@@ -1836,6 +1840,10 @@ struct Renderer<'a> {
     /// embedded under `data-uri`. Inherited by a document-less sub-renderer (an
     /// AsciiDoc table cell) so its block images embed the same way.
     files: &'a FileReader,
+
+    /// Maps the targets of block images to URLs, if the caller supplied a
+    /// resolver. A sub-renderer inherits this too.
+    image_targets: Option<&'a dyn ImageTargetResolver>,
 }
 
 impl<'a> Renderer<'a> {
@@ -4629,7 +4637,13 @@ impl<'a> Renderer<'a> {
 
         // Left uncalled for an inline SVG, which must not be read (and reported
         // if that fails) a second time under `data-uri`.
-        let src = || escape_quote(&self.image_uri(target, &self.imagesdir()));
+        let src = || {
+            let url = self
+                .image_targets
+                .and_then(|resolver| image_target_resolver::resolve_url(resolver, target))
+                .unwrap_or_else(|| self.image_uri(target, &self.imagesdir()));
+            escape_quote(&url)
+        };
 
         // Asciidoctor's `attributes['alt'] ||= style || default-alt`: an
         // explicit alt from the macro (or block attribute line) wins;
@@ -4642,7 +4656,14 @@ impl<'a> Renderer<'a> {
         // while `alt_span` stays raw for a `<span class="alt">`
         // (matching Asciidoctor's `encode_attribute_value node.alt` vs.
         // bare `node.alt`).
-        let alt_span = media.alt().unwrap_or_default();
+        // A caller's resolver can supply another auto-derived alt.
+        let parsed_alt = media.alt().unwrap_or_default();
+        let default_alt = self
+            .image_targets
+            .filter(|_| attrs.positional("alt", 1).is_none())
+            .filter(|_| image_target_resolver::is_derived_alt(parsed_alt, target))
+            .and_then(|resolver| image_target_resolver::default_alt(resolver, target));
+        let alt_span = default_alt.as_deref().unwrap_or(parsed_alt);
         let alt_attr = alt_span.replace('"', "&quot;");
 
         let mut dimensions = String::new();
@@ -5402,6 +5423,7 @@ fn render_cell_document<'s>(
         default_icontype: parent.default_icontype,
         svg_below_secure: parent.svg_below_secure,
         files: parent.files,
+        image_targets: parent.image_targets,
         source_locations: parent.source_locations,
     };
     if let Some(title) = title {
@@ -10272,6 +10294,7 @@ mod tests {
             default_icontype: "png",
             svg_below_secure: false,
             files,
+            image_targets: None,
             source_locations: false,
         }
     }
