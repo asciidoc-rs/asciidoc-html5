@@ -168,7 +168,8 @@ https://docs.rs/asciidoc-parser/latest/asciidoc_parser/parser/struct.SourceLine.
 whose `file` field is the include's path (or, for the top-level input, the base
 name of the file) and whose `line` field is the 1-based line within that file.
 For a source string, the top-level input is named `<stdin>` if the string
-contains `include::`, and is `None` otherwise.
+contains `include::`, and is `None` otherwise. An include can have the same path
+as the top-level input, so the `included` field says which of the two it is.
 
 Include resolution runs only outside the most restrictive safe modes, so load the
 file under {url-api}/enum.SafeMode.html#variant.Safe[`SafeMode::Safe`] (the counterpart to Asciidoctor's `safe: :safe`):
@@ -231,6 +232,12 @@ sourcemap reports `partials/section.adoc`, line 3.
     let origin = doc.source_map().original_file_and_line(line).unwrap();
     assert_eq!(origin.file.as_deref(), Some("partials/section.adoc"));
     assert_eq!(origin.line, 3);
+    assert!(origin.included);
+
+    // The document title is in the top-level input.
+    let title = doc.source_map().original_file_and_line(1).unwrap();
+    assert_eq!(title.file.as_deref(), Some("doc.adoc"));
+    assert!(!title.included);
 
     let _ = fs::remove_dir_all(&dir);
 }
