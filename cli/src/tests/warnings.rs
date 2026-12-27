@@ -195,6 +195,44 @@ fn a_warning_from_an_included_directive_names_its_origin_file() {
     assert!(stderr.contains("unterminated preprocessor conditional directive"));
 }
 
+// With `-B`, an included file can have the same name as the input. The line of
+// a warning in it is still a line of the included file, not an offset from the
+// table cell that includes it.
+#[test]
+fn a_warning_from_an_include_named_like_the_input_has_its_own_line() {
+    let dir = std::env::temp_dir().join(format!("adoc-cli-warn-same-name-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (input_dir, base_dir) = (dir.join("input"), dir.join("base"));
+    std::fs::create_dir_all(&input_dir).expect("create input dir");
+    std::fs::create_dir_all(&base_dir).expect("create base dir");
+    let input = input_dir.join("doc.adoc");
+    std::fs::write(
+        &input,
+        "= Title\n\ntext\n\n|===\na|include::doc.adoc[]\n|===\n",
+    )
+    .expect("write input");
+    std::fs::write(
+        base_dir.join("doc.adoc"),
+        "one\n\ntwo\n\nifdef::never[]\nbody\n",
+    )
+    .expect("write include");
+
+    let (_failed, stderr) = run_file(&[
+        input.to_str().unwrap(),
+        "-B",
+        base_dir.to_str().unwrap(),
+        "-o",
+        "-",
+    ]);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert_eq!(
+        stderr,
+        "adoc: ERROR: doc.adoc: line 5: detected unterminated preprocessor conditional \
+         directive: ifdef::never[]\n"
+    );
+}
+
 /// Pipes `source` through `adoc` with `args`, returning whether the run reached
 /// its failure level and what it wrote to standard error.
 fn run_piped(args: &[&str], source: &str) -> (bool, String) {
