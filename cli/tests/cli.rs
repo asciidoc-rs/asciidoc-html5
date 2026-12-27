@@ -128,6 +128,19 @@ fn help_syntax_prints_the_crib_sheet() {
     );
 }
 
+/// Runs `adoc --help manpage` and checks that it prints the manual page.
+#[test]
+fn help_manpage_prints_the_manual_page() {
+    let output = Command::new(env!("CARGO_BIN_EXE_adoc"))
+        .args(["--help", "manpage"])
+        .output()
+        .expect("run the adoc binary");
+
+    assert!(output.status.success());
+    assert!(output.stdout.starts_with(b".TH ADOC 1 "));
+    assert!(output.stderr.is_empty());
+}
+
 /// Runs the documented `adoc --help syntax | adoc -o -` pipeline end to end:
 /// the crib sheet the first command prints is valid AsciiDoc that the second
 /// renders to HTML5 without any `unsupported` fallback marker.

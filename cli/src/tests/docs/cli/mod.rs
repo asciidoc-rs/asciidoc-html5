@@ -7,6 +7,7 @@
 mod control_warnings;
 mod index;
 mod io_piping;
+mod man1_adoc;
 mod options;
 mod output_file;
 mod process_multiple_files;

@@ -46,7 +46,9 @@ fn help_lists_the_options() {
         r#"
  $ adoc --help
 
-You can shorten the `--help` flag to `-h`.
+You can shorten the `--help` flag to `-h`. The options are also listed on the
+xref:man1/adoc.adoc#options[adoc(1)] page, which tells you how to view and install the
+manual page.
 
 "#
     );
@@ -307,10 +309,7 @@ non_normative!(
 .Known limitations
 ====
 `adoc` implements a focused subset of the `asciidoctor` CLI. It does not accept
-the full option catalog that `asciidoctor` documents in its man page, and it has
-no `asciidoctor(1)` man page of its own, so `adoc --help` is the authoritative
-list of the options it supports. Generating a man(1) page for `adoc` is tracked
-in https://github.com/asciidoc-rs/asciidoc-html5/issues/94[issue #94].
+the full option catalog that `asciidoctor` documents in its man page.
 
 These differences from `asciidoctor` are deliberate or not yet resolved:
 
