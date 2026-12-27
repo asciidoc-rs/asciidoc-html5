@@ -53,7 +53,7 @@ The goal is to produce the HTML that [Asciidoctor](https://asciidoctor.org) does
 **Covered by semver (a breaking change needs a major version):**
 
 * **The public Rust API,** as defined by the [Cargo SemVer reference](https://doc.rust-lang.org/cargo/reference/semver.html). Enums marked `#[non_exhaustive]` can gain variants in a minor version, and enum variants marked that way can gain fields.
-* **The defaults of the library:** `SafeMode::Secure`, embedded output from the functions that take a string, and standalone output from those that take a file.
+* **The defaults of the library:** `SafeMode::Secure`, standalone output from the `convert_file` functions, and embedded output from everything else, including a document that you load from a file and then convert.
 * **The command line of `adoc`:** the names, short flags and meaning of its options, `unsafe` as the default safe mode, the rules for naming the output file, and the exit status (0 for success, 1 for failure).
 * **The limits of the safe modes.** No mode will let a document read or write more than [Safe Modes](docs/modules/ROOT/pages/safe-modes.adoc) describes. A mode can become stricter in a minor version.
 * **Attributes:** `asciidoc-html5-version` is available to documents, and a document cannot change `backend` or `doctype`.
