@@ -181,7 +181,6 @@ fn every_context_is_rendered() {
         ),
         ("inline_footnote", "a footnote:[b]", "p > sup.footnote"),
         ("inline_image", "a image:b.png[]", "p > span.image > img"),
-        ("inline_indexterm", "((a))", ".paragraph > p"),
         ("inline_kbd", "kbd:[a]", "p > kbd"),
         ("inline_menu", "menu:a[b]", "p > span.menuseq"),
         ("inline_quoted", "*a*", "p > strong"),
@@ -208,6 +207,11 @@ fn every_context_is_rendered() {
         ("verse", "[verse]\na", ".verseblock > pre"),
         ("video", "video::a.mp4[]", ".videoblock video"),
     ]);
+
+    // An index term has no element of its own. A visible one leaves its text,
+    // and a hidden one nothing.
+    let html = convert_with("((a)) b(((c)))", &Options::new());
+    assert!(html.contains("<p>a b</p>"), "{html}");
 }
 
 non_normative!(

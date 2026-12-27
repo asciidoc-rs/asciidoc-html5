@@ -61,8 +61,10 @@ probably not what you expected.
 `ERROR`:: A definite problem, such as a missing file. The document is still
 converted, but something is missing or out of place.
 
-A failure stops `adoc` with exit code 1 and without output for that document. Its
-message has no level. Asciidoctor labels it `FAILED`.
+A failure stops `adoc` with exit code 1. Its message has no level. Asciidoctor labels
+it `FAILED`. The failures listed below happen before anything is written. If a file
+cannot be written later on, there can be output already, such as an HTML file whose
+stylesheet could not be copied.
 
 In the messages below, `<x>` and `<y>` stand for a detail of the document, `<file>`
 for the name or path of a file, and `<uri>` for a web address. The messages are
@@ -101,6 +103,15 @@ always in English, and their wording can change in a new version.
     assert_eq!(messages.len(), 1);
     assert!(messages[0].starts_with("unsupported backend"));
     assert!(!std::path::Path::new(&failed).exists());
+
+    // One that comes after the HTML was written does leave it: here, a
+    // directory is where the copy of the stylesheet should go.
+    std::fs::create_dir(dir.path("asciidoctor.css")).expect("create a directory");
+    let late = dir.path("late.html");
+    let messages = dir.messages(&["-a", "linkcss", "-o", &late], "a\n");
+    assert_eq!(messages.len(), 1);
+    assert!(messages[0].starts_with("could not copy the stylesheet"));
+    assert!(std::path::Path::new(&late).exists());
 }
 
 #[test]
