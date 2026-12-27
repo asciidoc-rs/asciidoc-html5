@@ -9,12 +9,16 @@
 //! specifies — is tracked as non-normative.
 
 mod api;
+mod convert;
 mod docbook_backend;
 mod docinfo;
 mod extensions;
+mod features;
 mod get_started;
 mod html_backend;
 mod index;
+mod install;
+mod localization_support;
 mod manpage_backend;
 mod migrate;
 mod reference_safe_mode;

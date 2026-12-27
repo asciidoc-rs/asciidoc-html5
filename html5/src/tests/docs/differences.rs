@@ -118,6 +118,8 @@ and every footnote has its own number. Asciidoctor can give two footnotes the sa
 number and id.
 * An empty `table-caption` or `appendix-caption` turns the numbered label off, like
 an unset one. Asciidoctor drops the word but keeps the number.
+* A block with the style `partintro` is in the output. Asciidoctor leaves it out of a
+document whose doctype is not `book`, with an error.
 * An `include` directive for a file that is already being included with the same
 attributes stays text, with an error. This is so even if a condition in the file
 would end the repetition. A document that includes itself is therefore repeated
@@ -128,6 +130,8 @@ include depth stops it.
     );
 
     assert_css(&convert("a\n\n  ---"), ".literalblock pre", 1);
+
+    assert!(convert("[partintro]\na").contains("<p>a</p>"));
 
     let html = convert("== A footnote:[x]\n\nb footnote:[y]");
     assert!(html.contains("<h2 id=\"_a\">"));

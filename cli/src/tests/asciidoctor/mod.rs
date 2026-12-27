@@ -8,6 +8,8 @@
 //! two crates' coverage of each page.
 
 mod cli;
+mod convert;
+mod errors_and_warnings;
 mod get_started;
 mod html_backend;
 mod index;
