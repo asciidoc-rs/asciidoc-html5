@@ -1133,6 +1133,61 @@ mod load_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // An include file over what `max-include-size` still allows is refused
+    // without being read. The file here is not valid UTF-8, so reading it would
+    // give a different warning. A directive that asks for only part of a file
+    // needs it read, whatever its size.
+    #[test]
+    fn an_oversized_include_is_refused_without_being_read() {
+        use asciidoc_parser::warnings::WarningKind;
+
+        let dir = std::env::temp_dir().join(format!("adoc-inc-size-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create dir");
+        std::fs::write(dir.join("fits.adoc"), "12345678").expect("write fits");
+        std::fs::write(dir.join("big.adoc"), b"\xff23456789").expect("write big");
+        std::fs::write(dir.join("lines.adoc"), "one\ntwo\nthree\n").expect("write lines");
+
+        let load = |input: &str| {
+            let options = Options::new()
+                .safe_mode(SafeMode::Safe)
+                .base_dir(&dir)
+                .attribute("max-include-size", "8");
+            load_with(input, &options)
+        };
+
+        let doc = load("include::fits.adoc[]\n");
+        assert_eq!(doc.warnings().count(), 0);
+        assert!(convert_document(&doc).contains("12345678"));
+
+        let doc = load("include::big.adoc[]\n");
+        let warnings: Vec<_> = doc.warnings().map(|w| w.kind.clone()).collect();
+        assert!(matches!(
+            warnings[..],
+            [WarningKind::MaxIncludeSizeExceeded { limit: 8, .. }]
+        ));
+
+        // The first include leaves too little for the second.
+        let doc = load("include::fits.adoc[]\n\ninclude::fits.adoc[]\n");
+        let warnings: Vec<_> = doc.warnings().map(|w| w.kind.clone()).collect();
+        assert!(matches!(
+            warnings[..],
+            [WarningKind::MaxIncludeSizeExceeded { limit: 8, .. }]
+        ));
+
+        let doc = load("include::lines.adoc[lines=2]\n");
+        assert_eq!(doc.warnings().count(), 0);
+        assert!(convert_document(&doc).contains("two"));
+
+        // A directory is still "not found", even if its size is over the limit.
+        std::fs::create_dir_all(dir.join("folder.adoc")).expect("create folder");
+        let doc = load("include::folder.adoc[]\n");
+        assert!(doc
+            .warnings()
+            .any(|w| matches!(w.kind, WarningKind::IncludeFileNotFound { .. })));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     // A *block* image's inline SVG (`image::…[opts=inline]`) is read at render
     // time, so it needs a base directory. A document loaded from a file has
     // that of the file. One loaded from a string has none unless its options

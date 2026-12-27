@@ -2224,7 +2224,7 @@ mod nesting {
             count_warnings(input, |w| matches!(
                 w,
                 WarningKind::SectionHeadingLevelSkipped {
-                    expected: 1,
+                    expected: 2,
                     found: 3,
                     ..
                 }
@@ -2319,7 +2319,7 @@ mod nesting {
                 .filter(|w| matches!(
                     w.kind,
                     WarningKind::SectionHeadingLevelSkipped {
-                        expected: 2,
+                        expected: 3,
                         found: 4,
                         ..
                     }
