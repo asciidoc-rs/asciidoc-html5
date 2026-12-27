@@ -14,7 +14,7 @@ the implementation.
 
 == Requirements
 
-You need Rust 1.88.0 or later, with its package manager Cargo. The
+You need Rust 1.97.0 or later, with its package manager Cargo. The
 https://www.rust-lang.org/tools/install[Rust website] explains how to install both.
 Once `adoc` is installed, it runs without them.
 

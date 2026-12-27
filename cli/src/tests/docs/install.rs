@@ -31,11 +31,11 @@ the implementation.
 fn required_rust_version() {
     verifies!(
         r#"
-You need Rust 1.88.0 or later, with its package manager Cargo. The
+You need Rust 1.97.0 or later, with its package manager Cargo. The
 "#
     );
 
-    assert_eq!(env!("CARGO_PKG_RUST_VERSION"), "1.88.0");
+    assert_eq!(env!("CARGO_PKG_RUST_VERSION"), "1.97.0");
 }
 
 non_normative!(
