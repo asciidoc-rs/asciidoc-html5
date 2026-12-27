@@ -8,6 +8,65 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [0.6.0](https://github.com/asciidoc-rs/asciidoc-html5/compare/asciidoc-html5-v0.5.0...asciidoc-html5-v0.6.0)
 _27 December 2026_
 
+### Breaking changes
+
+This release settles the library's API and the `adoc` command line before 1.0, and moves to asciidoc-parser 0.37.0.
+
+#### Rust API
+
+The compiler points out all of these, except for the two marked **(silent)**. To move from 0.5.x:
+
+* **Rust 1.97 is required** ([#490](https://github.com/asciidoc-rs/asciidoc-html5/pull/490)). The minimum was 1.88. This applies to `adoc` too.
+* **The `load*` functions return `asciidoc_html5::Document`** ([#475](https://github.com/asciidoc-rs/asciidoc-html5/pull/475)). This is a new type that holds an `asciidoc_parser::Document` and the `Options` it was loaded with. It dereferences to the parser's type, so methods such as `warnings()` and `attribute_value()` work as before. Where you name the parser's type, take `&asciidoc_parser::Document`, or use the new type. A generic function over `IsBlock` needs `&*document`. To render a document from your own `Parser`, wrap it: `convert_document(&Document::from(parsed))`. The parser crate itself is now available as `asciidoc_html5::asciidoc_parser`.
+* **Documents render under the options they were loaded with (silent)** ([#475](https://github.com/asciidoc-rs/asciidoc-html5/pull/475)). `convert_document` returns a complete page if the document was loaded with `standalone(true)`; it used to return only the body. `convert_document_with` and `convert_document_with_writer` take only `standalone`, `stylesheet_content`, `source_locations` and `render_warning_handler` from their `options`. Set everything else, including the safe mode, base directory and attributes, when you load the document.
+* **`load_deferred` takes no options** ([#475](https://github.com/asciidoc-rs/asciidoc-html5/pull/475)). Replace `load_deferred(source, &options)` with `load_deferred_with(source, &options)`.
+* **Some `Options` methods were renamed, removed or changed** ([#475](https://github.com/asciidoc-rs/asciidoc-html5/pull/475)):
+
+  | 0.5.x | 0.6.0 |
+  |---|---|
+  | `set("linkcss")` | `set_attribute("linkcss")` |
+  | `unset("webfonts")` | `unset_attribute("webfonts")` |
+  | `embedded(true)` | `standalone(false)` |
+  | `doctype("inline")` | `doctype(Doctype::Inline)` |
+
+* **Functions that read or write files return `Result<_, asciidoc_html5::Error>`** ([#475](https://github.com/asciidoc-rs/asciidoc-html5/pull/475)) instead of `io::Result<_>`. The error names the file. It converts to `io::Error`, so `?` still works in a function that returns `io::Result`. Elsewhere, use `error.io_error()` to get the cause.
+* **`AssetWriter::write_asset` takes an `Asset`** ([#475](https://github.com/asciidoc-rs/asciidoc-html5/pull/475)). It still returns `io::Result<()>`.
+
+  ```rust
+  // 0.5.x
+  fn write_asset(&mut self, path: &Path, content: &[u8]) -> io::Result<()> { … }
+
+  // 0.6.0: use asset.path() and asset.content()
+  fn write_asset(&mut self, asset: &Asset<'_>) -> io::Result<()> { … }
+  ```
+
+* **asciidoc-parser moves from 0.34 to 0.37** ([#463](https://github.com/asciidoc-rs/asciidoc-html5/pull/463), [#491](https://github.com/asciidoc-rs/asciidoc-html5/pull/491), [#495](https://github.com/asciidoc-rs/asciidoc-html5/pull/495)). If you also depend on it directly, use the same version. `WarningKind::EmptyAttributeValue` was removed. **(silent)** `WarningSeverity` has a new `Info` level, so `Warning as i32` is now 2 instead of 1. See the [asciidoc-parser changelog](https://github.com/asciidoc-rs/asciidoc-parser/blob/main/CHANGELOG.md#0370).
+
+#### Library behavior
+
+The compiler does not point these out:
+
+* **Relative includes resolve against `Options::base_dir`** ([#464](https://github.com/asciidoc-rs/asciidoc-html5/pull/464)) when you set one, instead of the directory of the input file. This applies to `include::` directives in the input file itself; those in an included file are still relative to that file. Without `base_dir`, nothing changes.
+* **`IncludeContext::source` gives the base name of the input file** ([#464](https://github.com/asciidoc-rs/asciidoc-html5/pull/464)) instead of its absolute path, and `<stdin>` instead of `None` for a directive in a source string. This matters if you have your own `IncludeFileHandler`. Input paths also keep symbolic links instead of resolving them.
+* **The returned HTML no longer ends with a line feed** ([#474](https://github.com/asciidoc-rs/asciidoc-html5/pull/474)).
+* **`Document::warnings()` has different entries.** It can now include `Debug` and `Info` entries for unknown block macros and dropped includes ([#495](https://github.com/asciidoc-rs/asciidoc-html5/pull/495)), and no longer reports that a document tried to set an attribute locked by `Options` ([#457](https://github.com/asciidoc-rs/asciidoc-html5/pull/457)). If you treat any warning as a failure, keep only those with `severity >= WarningSeverity::Warning`.
+* **Under `SafeMode::Server`, a document can no longer turn on `copycss`** ([#458](https://github.com/asciidoc-rs/asciidoc-html5/pull/458)). Set it through `Options` if you want the stylesheet copied.
+
+#### The `adoc` command
+
+These changes can affect scripts:
+
+* **Usage errors exit with status 1** ([#466](https://github.com/asciidoc-rs/asciidoc-html5/pull/466)) instead of 2.
+* **`-a doctype=` and `-a backend=` reject unsupported values** ([#466](https://github.com/asciidoc-rs/asciidoc-html5/pull/466)). For example, `-a doctype=book` is now an error, as `-d book` already was. It used to be ignored.
+* **`--failure-level` can fail or pass different builds.** Problems such as a missing include are now `ERROR` instead of `WARNING` ([#457](https://github.com/asciidoc-rs/asciidoc-html5/pull/457), [#482](https://github.com/asciidoc-rs/asciidoc-html5/pull/482)). Images to embed and stylesheets that can't be read, and paths outside the base or output directory, now give a `WARNING` ([#476](https://github.com/asciidoc-rs/asciidoc-html5/pull/476), [#479](https://github.com/asciidoc-rs/asciidoc-html5/pull/479)). At `INFO`, an undefined cross reference counts only with `-v` ([#466](https://github.com/asciidoc-rs/asciidoc-html5/pull/466)).
+* **`-B` also applies to relative includes in the input file** ([#464](https://github.com/asciidoc-rs/asciidoc-html5/pull/464)), which used to resolve beside that file.
+* **Some output files get a different name** ([#459](https://github.com/asciidoc-rs/asciidoc-html5/pull/459)). `:outfilesuffix:` in the document header now counts, and the suffix is used exactly as given: `-a outfilesuffix=htm` turns `a.adoc` into `ahtm`, so write `.htm`.
+* **Nothing is converted if any input is missing** ([#459](https://github.com/asciidoc-rs/asciidoc-html5/pull/459)). The inputs before the missing one used to be converted. Wildcards that `adoc` expands also skip files whose name starts with a dot.
+* **A linked stylesheet can be copied outside the output directory** ([#458](https://github.com/asciidoc-rs/asciidoc-html5/pull/458)) in the default `unsafe` mode, if `stylesdir` or `stylesheet` points there. It used to be skipped. If the copy fails, `adoc` exits with status 1. For documents you don't trust, use `-S secure`.
+* **Dates and times are in the local time zone** ([#469](https://github.com/asciidoc-rs/asciidoc-html5/pull/469)) instead of UTC. To keep UTC, set `TZ=UTC`. With `SOURCE_DATE_EPOCH`, the output is still in UTC.
+
+The HTML for a given document can change in other ways too, each of them to match Asciidoctor more closely. If you compare output with saved copies, expect to update them. See *Fixed* below.
+
 ### Added
 
 * Raise the minimum supported Rust version to 1.97 ([#490](https://github.com/asciidoc-rs/asciidoc-html5/pull/490))
