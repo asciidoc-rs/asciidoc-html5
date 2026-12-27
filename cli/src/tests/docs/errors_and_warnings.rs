@@ -192,8 +192,8 @@ fn structure() {
 has another length than the first one.
 
 |`section heading level skipped (expected <x>, found <y>)`
-|A section is more than one level below the section that it is in, whose level is the
-first number.
+|A section is more than one level below the section that it is in. The first number is
+the level that it can have at most.
 
 |`section heading level exceeds maximum (maximum 5, found <x>)`
 |The deepest section has six equals signs.
@@ -229,7 +229,7 @@ block. It has no effect.
             ),
             (
                 "== A\n\n==== B\n",
-                "WARNING: <stdin>: line 3: section heading level skipped (expected 1, found 3)",
+                "WARNING: <stdin>: line 3: section heading level skipped (expected 2, found 3)",
             ),
             (
                 "== A\n\n======= B\n",
