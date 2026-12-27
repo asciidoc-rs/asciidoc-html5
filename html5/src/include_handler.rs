@@ -442,12 +442,17 @@ fn confined_target(base_dir: &Path, safe: SafeMode, path: &Path) -> Option<PathB
     real.starts_with(real_base).then_some(real)
 }
 
-/// Whether the file at `path` has more than `limit` bytes, judged from its
-/// metadata alone, without reading it.
+/// Whether the file at `path` is too large for its content to fit in `limit`
+/// bytes, judged from its metadata alone, without reading it.
+///
+/// The file can have a byte-order mark, which [`strip_utf8_bom`] removes, so it
+/// may be larger than `limit` by that much.
 ///
 /// A path that the jail forbids, that is not a regular file, or whose metadata
 /// is unavailable is not oversized: the read that follows classifies it.
 fn is_oversized(base_dir: &Path, safe: SafeMode, path: &Path, limit: usize) -> bool {
+    let limit = limit.saturating_add('\u{feff}'.len_utf8());
+
     confined_target(base_dir, safe, path)
         .and_then(|real| fs::metadata(real).ok())
         .is_some_and(|metadata| {

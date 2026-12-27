@@ -1151,7 +1151,9 @@ mod load_tests {
         let dir = std::env::temp_dir().join(format!("adoc-inc-size-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("create dir");
         std::fs::write(dir.join("fits.adoc"), "12345678").expect("write fits");
-        std::fs::write(dir.join("big.adoc"), b"\xff23456789").expect("write big");
+        std::fs::write(dir.join("big.adoc"), b"\xff23456789abc").expect("write big");
+        std::fs::write(dir.join("bom.adoc"), "\u{feff}12345678").expect("write bom");
+        std::fs::write(dir.join("bom-big.adoc"), "\u{feff}123456789").expect("write bom-big");
         std::fs::write(dir.join("lines.adoc"), "one\ntwo\nthree\n").expect("write lines");
 
         let load = |input: &str| {
@@ -1165,6 +1167,18 @@ mod load_tests {
         let doc = load("include::fits.adoc[]\n");
         assert_eq!(doc.warnings().count(), 0);
         assert!(convert_document(&doc).contains("12345678"));
+
+        // A byte-order mark is removed, so it doesn't count.
+        let doc = load("include::bom.adoc[]\n");
+        assert_eq!(doc.warnings().count(), 0);
+        assert!(convert_document(&doc).contains("12345678"));
+
+        let doc = load("include::bom-big.adoc[]\n");
+        let warnings: Vec<_> = doc.warnings().map(|w| w.kind.clone()).collect();
+        assert!(matches!(
+            warnings[..],
+            [WarningKind::MaxIncludeSizeExceeded { limit: 8, .. }]
+        ));
 
         let doc = load("include::big.adoc[]\n");
         let warnings: Vec<_> = doc.warnings().map(|w| w.kind.clone()).collect();
