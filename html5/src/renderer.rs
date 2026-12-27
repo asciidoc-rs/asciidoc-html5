@@ -279,28 +279,57 @@ fn is_line_comment_paragraph(source: &str) -> bool {
 /// `:author:` entry, which still needs its special characters escaped (see
 /// [`is_unsubstituted_author_entry`]).
 ///
-/// Asciidoctor additionally runs the replacements step on the name (its
-/// `sub_replacements` helper), so e.g. `O'Brien` becomes `O&#8217;Brien` and
-/// `(C)` becomes `&#169;`; this mirrors that with the parser's per-string
-/// substitution API (asciidoc-parser #1077).
+/// Each name then gets the replacements step (see [`author_replacements`]).
 fn byline_author_names(header: &Header<'_>) -> Vec<String> {
-    let steps = if is_unsubstituted_author_entry(header) {
-        vec![
-            SubstitutionStep::SpecialCharacters,
-            SubstitutionStep::CharacterReplacements,
-        ]
-    } else {
-        vec![SubstitutionStep::CharacterReplacements]
-    };
-
-    let group = SubstitutionGroup::Custom(steps);
-    let parser = Parser::default();
+    let needs_escaping = is_unsubstituted_author_entry(header);
 
     header
         .authors()
         .iter()
-        .map(|author| parser.apply_substitutions(author.name(), &group))
+        .map(|author| {
+            if needs_escaping {
+                author_replacements(&Parser::default().apply_substitutions(
+                    author.name(),
+                    &SubstitutionGroup::Custom(vec![SubstitutionStep::SpecialCharacters]),
+                ))
+            } else {
+                author_replacements(author.name())
+            }
+        })
         .collect()
+}
+
+/// The name of the document's one author, as HTML ready for the byline, if an
+/// `:author:` entry in the header can have decided it.
+///
+/// The `authors` attribute then has the same name, with one exception: if the
+/// caller locks `author` and the entry holds an email, the parser takes
+/// `authors` from the entry, though the caller's value wins (asciidoc-parser
+/// #1866).
+fn author_entry_name(header: &Header<'_>) -> Option<String> {
+    let [author] = header.authors() else {
+        return None;
+    };
+
+    let has_entry = header
+        .attributes()
+        .any(|attr| attr.name().data().eq_ignore_ascii_case("author"));
+
+    if author.name().is_empty() || header.author_line().is_some() || !has_entry {
+        return None;
+    }
+
+    byline_author_names(header).pop()
+}
+
+/// Runs the replacements step on the names of authors, as Asciidoctor does with
+/// its `sub_replacements` helper, so e.g. `O'Brien` becomes `O&#8217;Brien` and
+/// `(C)` becomes `&#169;`.
+fn author_replacements(names: &str) -> String {
+    Parser::default().apply_substitutions(
+        names,
+        &SubstitutionGroup::Custom(vec![SubstitutionStep::CharacterReplacements]),
+    )
 }
 
 /// Whether the document's one author is named by an `:author:` attribute entry
@@ -1912,15 +1941,19 @@ impl<'a> Renderer<'a> {
         self.meta(attributes, "app-name", "application-name");
         self.meta(attributes, "description", "description");
         self.meta(attributes, "keywords", "keywords");
-        if !document.authors().is_empty() {
-            // Mirror Asciidoctor's `html5.rb`: take the names as the byline
-            // shows them, then remove (rather than escape) any tags, which can
-            // only come from markup the author meant to be live, such as a
-            // `pass:[…]` macro. As with the values above, `escape_quote` then
-            // covers the one character that is still literal.
-            let joined = byline_author_names(document.header()).join(", ");
-            let joined = escape_quote(&strip_tags(&joined));
-            self.line(&format!("<meta name=\"author\" content=\"{joined}\">"));
+        if let Some(authors) = attributes.text_if_set("authors") {
+            // Mirror Asciidoctor's `html5.rb`: take the `authors` attribute,
+            // run the replacements step on it as on the names in the byline,
+            // then remove (rather than escape) any tags, which can only come
+            // from markup the author meant to be live, such as a `pass:[…]`
+            // macro. As with the values above, `escape_quote` then covers the
+            // one character that is still literal.
+            let authors = match author_entry_name(document.header()) {
+                Some(name) if !authors.is_empty() => name,
+                _ => author_replacements(&authors),
+            };
+            let authors = escape_quote(&strip_tags(&authors));
+            self.line(&format!("<meta name=\"author\" content=\"{authors}\">"));
         }
         self.meta(attributes, "copyright", "copyright");
 
@@ -2258,11 +2291,22 @@ impl<'a> Renderer<'a> {
         let title = header.title().filter(|_| state.show_title());
 
         // The byline is driven entirely by resolved attributes, matching
-        // Asciidoctor's `html5` backend: `authors` (from the author line *or*
+        // Asciidoctor's `html5` backend: the authors (from the author line *or*
         // the `author`/`author_N` attribute entries) and the `revnumber`,
         // `revdate`, and `revremark` document attributes (set by the revision
         // line *or* by attribute entries).
-        let authors = header.authors();
+        let mut authors: Vec<(String, Option<Cow<'_, str>>)> = byline_author_names(header)
+            .into_iter()
+            .zip(header.authors())
+            .map(|(name, author)| (name, author.email().map(Cow::Borrowed)))
+            .collect();
+
+        // The parser counts no author if `author` is set to nothing, but
+        // Asciidoctor's byline then has one whose name is empty.
+        if authors.is_empty() && attributes.is_set("author") {
+            authors.push((String::new(), attributes.text_if_set("email")));
+        }
+
         let revnumber = attributes.text_if_set("revnumber");
         let revdate = attributes.text_if_set("revdate");
         let revremark = attributes.text_if_set("revremark");
@@ -2288,9 +2332,7 @@ impl<'a> Renderer<'a> {
         if has_details {
             self.line("<div class=\"details\">");
 
-            for (index, (author, name)) in
-                authors.iter().zip(byline_author_names(header)).enumerate()
-            {
+            for (index, (name, email)) in authors.iter().enumerate() {
                 let suffix = if index == 0 {
                     String::new()
                 } else {
@@ -2300,7 +2342,7 @@ impl<'a> Renderer<'a> {
                 self.line(&format!(
                     "<span id=\"author{suffix}\" class=\"author\">{name}</span><br>",
                 ));
-                if let Some(email) = author.email() {
+                if let Some(email) = email {
                     // This may be a URL instead of an email address. The macros
                     // substitution turns either one into a link, and leaves
                     // anything else as text. The parser has already escaped the
@@ -7705,6 +7747,73 @@ mod tests {
             let html = convert(&format!("= Doc\n{header}\n\nBody."));
             let expected = format!("<meta name=\"author\" content=\"{expected}\">\n");
             assert!(html.contains(&expected), "{header}: {html}");
+        }
+    }
+
+    #[test]
+    fn empty_or_unset_author_attributes_match_asciidoctor() {
+        // Each expected value is the output of Asciidoctor 2.0.26. The meta tag
+        // follows the `authors` attribute, and the byline follows `author`.
+        const EMPTY_AUTHOR: &str = "<span id=\"author\" class=\"author\"></span><br>\n";
+        const A_B: &str = "<span id=\"author\" class=\"author\">A B</span><br>\n";
+
+        for (header, meta, byline) in [
+            (":author:", None, Some(EMPTY_AUTHOR.to_owned())),
+            (":authors:", Some(""), None),
+            (":!author:", None, None),
+            ("A B\n:author:", Some("A B"), Some(EMPTY_AUTHOR.to_owned())),
+            ("A B\n:authors:", Some(""), Some(A_B.to_owned())),
+            ("A B\n:!author:", Some("A B"), None),
+            ("A B\n:!authors:", None, Some(A_B.to_owned())),
+            (
+                "A B; C D\n:author:",
+                Some("A B, C D"),
+                Some(format!(
+                    "{EMPTY_AUTHOR}<span id=\"author2\" class=\"author\">C D</span><br>\n"
+                )),
+            ),
+            (
+                ":author:\n:email: a@b.org",
+                None,
+                Some(format!(
+                    "{EMPTY_AUTHOR}<span id=\"email\" class=\"email\">\
+                     <a href=\"mailto:a@b.org\">a@b.org</a></span><br>\n"
+                )),
+            ),
+        ] {
+            let html = convert(&format!("= Doc\n{header}\n\nBody."));
+
+            match meta {
+                Some(meta) => {
+                    let expected = format!("<meta name=\"author\" content=\"{meta}\">\n");
+                    assert!(html.contains(&expected), "{header}: {html}");
+                }
+                None => assert!(!html.contains("<meta name=\"author\""), "{header}: {html}"),
+            }
+
+            match byline {
+                Some(byline) => {
+                    let expected = format!("<div class=\"details\">\n{byline}</div>");
+                    assert!(html.contains(&expected), "{header}: {html}");
+                }
+                None => assert!(!html.contains("class=\"details\""), "{header}: {html}"),
+            }
+        }
+    }
+
+    #[test]
+    fn author_from_the_caller_outranks_an_entry_with_an_email() {
+        // The meta tag is the output of Asciidoctor 2.0.26.
+        for (author, expected) in [("X Y", "X Y"), ("X O'Neil", "X O&#8217;Neil")] {
+            let html = crate::convert_with(
+                "= Doc\n:author: Jane <j@example.org>\n\nBody.",
+                &crate::Options::new()
+                    .standalone(true)
+                    .attribute("author", author),
+            );
+
+            let expected = format!("<meta name=\"author\" content=\"{expected}\">\n");
+            assert!(html.contains(&expected), "{author}: {html}");
         }
     }
 
